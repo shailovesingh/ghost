@@ -36,8 +36,8 @@ The developer is learning advanced AI engineering by building this. Act as archi
 
 | Role | Who | Responsibility |
 |---|---|---|
-| **Owner** | the human | Sets scope, approves plans, signs off, commits |
-| **Orchestrator** | main Claude Code session | Writes the phase plan with the owner, runs the agents, reports to the owner |
+| **Owner** | the human | Sets scope, approves plans, signs off, merges to `main` |
+| **Orchestrator** | main Claude Code session | Writes the phase plan with the owner, runs the agents, reports to the owner, commits and pushes |
 | **Senior Developer** | `ghost-developer` agent (Sonnet 5.5) | Implements the approved plan, with tests and docs |
 | **Principal Architect** | `ghost-architect` agent (Opus 5.5) | Reviews independently, finds bugs and security holes, recommends changes |
 
@@ -45,9 +45,9 @@ The developer is learning advanced AI engineering by building this. Act as archi
 2. **Implement:** `ghost-developer` implements exactly that plan and returns an implementation report.
 3. **Review:** `ghost-architect` reviews it and writes `docs/reviews/phase-<id>-review.md` with a verdict.
 4. **Fix loop:** on `CHANGES REQUIRED`, the developer fixes each finding and the architect re-reviews. **At most 2 fix rounds**; after that, or on any disputed finding, the orchestrator escalates to the owner.
-5. **Sign-off:** the orchestrator summarises the result for the owner. The owner commits.
+5. **Sign-off:** after the architect approves, the orchestrator commits the phase to the `phase-<id>` branch, pushes it and summarises the result for the owner. The owner merges it into `main`.
 
-Agents never commit or push. Only one phase is in flight at a time.
+Only the orchestrator commits and pushes, and only to the phase branch, never directly to `main`. The developer and architect agents never commit or push. Only one phase is in flight at a time.
 
 ## Commands
 
