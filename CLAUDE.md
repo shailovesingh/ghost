@@ -1,0 +1,102 @@
+# CLAUDE.md: Ghost, Personal AI Computer Agent
+
+## What this is
+
+Ghost is a personal computer-use agent. It takes natural-language instructions and **actually performs** authorized tasks on the user's computer (files, browser, desktop apps). It observes the results, verifies them and recovers from failures. It is not a chatbot.
+
+- **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
+- **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
+- **Current phase: 0 (Foundation).** The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+
+Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
+
+| Doc | Purpose |
+|---|---|
+| [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) | Vision and **current state**: what works, what's verified, next step |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Technical architecture and execution flow |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture decisions (ADRs) and risks |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Phases, progress, upcoming work |
+| [docs/LEARNING_GUIDE.md](docs/LEARNING_GUIDE.md) | Explains the project to the developer, for understanding and interviews |
+
+**At the end of every phase**, update: PROJECT_BRAIN (current state + log), ROADMAP (status), DECISIONS (any new decision) and LEARNING_GUIDE (new concepts in Part 2, new files in Part 3, new interview questions in Part 5). Mark everything as *built* or *planned*.
+
+## How to work here
+
+The developer is learning advanced AI engineering by building this. Act as architect, senior Python engineer and security reviewer, not a code generator.
+
+- **Inspect before editing.** Read the relevant code, tests and docs. Never assume a feature is missing.
+- **Plan before significant changes.** Describe the problem, the solution, affected modules, security implications, new dependencies and tests. Wait for approval on large changes.
+- **Teach the important parts.** When introducing a technology, explain what it is, why the project needs it, how it works internally, how it fits the architecture and its trade-offs. Skip line-by-line commentary on obvious code.
+- **Never silently change an architectural decision.** Propose it, explain why and record it in `docs/DECISIONS.md` once approved.
+- **Report honestly.** Distinguish *implemented*, *tested* (actually executed), *manually verified* and *not yet verified*. Never invent test results.
+
+## Commands
+
+```bash
+uv sync                      # create .venv (Python 3.12) and install deps
+uv run pytest                # tests
+uv run ruff check .          # lint
+uv run ruff format .         # format
+uv run ghost info --json     # platform / config diagnostics
+```
+
+## Stack
+
+- Python 3.12 (`requires-python >=3.11`), managed with **uv**; `src/ghost/` package layout.
+- Pydantic + pydantic-settings for every structured input/output and for configuration.
+- **LLM access via the `openai` SDK against an OpenAI-compatible endpoint** (Groq by default). Switching provider or model is an env change, not a code change. (Phase 3)
+  - Agent model: `openai/gpt-oss-120b` (Groq Production; text only).
+  - Vision model: `qwen/qwen3.8-27b`. **Groq Preview: it can be withdrawn at short notice** (its predecessor `qwen3.6-27b` was shut down in Sept 2026). It is used only behind one `describe(screenshot, question)` function.
+  - Re-verify model IDs against console.groq.com at the start of each LLM-related phase.
+- LangGraph from Phase 4 (after a hand-rolled loop in Phase 3). **No LangChain** unless a specific piece removes real code.
+- Playwright for the browser (Phase 2). SQLite (stdlib `sqlite3`) + local files for storage.
+- CLI until Phase 6. Then a local FastAPI + WebSocket API and a React/TypeScript UI.
+- Every new dependency must be justified in the plan. Prefer stdlib.
+
+## Architecture rules
+
+```
+User → Interface → Agent loop ↔ LLM
+                      │ tool_name + raw JSON args
+                      ▼
+   Executor: validate → policy → approve → run → verify → audit   ← trusted, deterministic
+                      │
+           filesystem / browser / desktop tools (platform adapters)
+                      │
+                 Observation → Agent loop
+```
+
+1. **The LLM is an untrusted caller.** Web pages, files and window titles can prompt-inject it. The **executor + policy engine are the security boundary**: they must hold even if the model is fully hijacked.
+2. **One choke point.** Every tool call (from the LLM, CLI or tests) goes through the executor. There are no side doors.
+3. **Permission decisions are deterministic code**, never LLM output.
+4. **Verify outcomes.** A tool returning successfully is not proof. Mutating tools check their post-conditions (e.g. after a move: source gone, destination exists, size equal).
+5. **Interaction priority:** native/filesystem API → browser DOM/accessibility → OS accessibility (UIA / AT-SPI) → vision → raw coordinates.
+6. **Platform code lives only in adapters** (`tools/desktop/<platform>.py`, `platform.py`). The core uses no Windows-only APIs. Don't scatter `sys.platform` checks.
+7. Model names, endpoints and keys come from environment variables (`.env`, never committed; see `.env.example`).
+
+## Security rules
+
+| Tier | Examples | Default |
+|---|---|---|
+| R0 observe-meta | system info, list dir, file metadata | auto, audited |
+| R1 observe-content | read file (size-capped), page text, local screenshot | auto in scope; **sending a screenshot to a cloud model = ask** |
+| R2 reversible change | mkdir, move/rename without overwrite, navigate, click/type | ask (batch approval allowed, bound to the exact op list) |
+| R3 consequential | delete (Recycle Bin/Trash only), overwrite, form submit, send message, purchase, system settings | always ask, per action |
+| R4 forbidden | arbitrary shell, paths outside allowed roots, credential stores, registry/dconf writes | deny |
+
+- Filesystem access is limited to explicit `GHOST_ALLOWED_ROOTS`. Resolve paths (symlinks and junctions) **before** the scope check. Reject ADS (`file:stream`), reserved device names, UNC/`\\?\` paths and 8.3 short names. The project directory is always excluded.
+- **No unrestricted shell tool, ever.** Any OS command is a named tool with a fixed argv (`shell=False`) and a timeout.
+- The browser uses a dedicated Ghost profile, never the user's real profile. Page content is wrapped as untrusted data.
+- Screenshots stay local unless the user authorizes transmission.
+- Everything goes through cancellation (a cancel token; later a Stop button and hotkey) and the SQLite audit log. An approval timeout counts as deny.
+
+## Platform notes
+
+- **Windows:** call per-monitor DPI awareness (`SetProcessDpiAwareness(2)`) before any screenshot or coordinate work. The dev machine runs at 125% scaling. Coordinates crossing module boundaries are physical pixels plus a monitor id.
+- **Linux:** never assume X11. Detect via `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY` and `XDG_CURRENT_DESKTOP`. GNOME/Wayland needs xdg-desktop-portal (screenshots, input) and AT-SPI (UI tree). Window listing needs a GNOME Shell extension. Prefer AT-SPI actions over coordinates on Wayland.
+
+## Definition of done
+
+A feature is done when its behaviour is implemented, inputs are validated, errors are handled, security rules are applied, tests are written **and executed**, docs are updated, known limitations are documented and the action is audited.
+
+Priorities: **reliability over demos, security over autonomy, verification over assumptions, understandable architecture over premature complexity.**

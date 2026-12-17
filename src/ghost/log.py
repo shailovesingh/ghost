@@ -1,0 +1,61 @@
+"""Structured (JSON-lines) logging with secret redaction, using only the stdlib.
+
+Every log line is one JSON object on stderr, so it is machine-parseable and
+stdout stays free for command output. Redaction runs on the final serialized
+line, so secrets are masked whether they appear in the message, in `extra=`
+fields or in a traceback.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Iterable
+from datetime import UTC, datetime
+
+# Attributes every LogRecord has; anything else came from `extra=`.
+_STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+
+# Token shapes worth masking even if we were never told the exact value.
+_SECRET_PATTERNS = [
+    re.compile(r"gsk_[A-Za-z0-9]{8,}"),  # Groq
+    re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),  # OpenAI-style
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}"),
+]
+
+
+def redact(text: str, secrets: Iterable[str] = ()) -> str:
+    for value in secrets:
+        if value:
+            text = text.replace(value, "***")
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(lambda m: (m.group(1) if m.groups() else "") + "***", text)
+    return text
+
+
+class JsonFormatter(logging.Formatter):
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        super().__init__()
+        self._secrets = [s for s in secrets if s]
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry: dict[str, object] = {
+            "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        entry.update({k: v for k, v in vars(record).items() if k not in _STANDARD_ATTRS})
+        if record.exc_info:
+            entry["exc"] = self.formatException(record.exc_info)
+        return redact(json.dumps(entry, default=str), self._secrets)
+
+
+def setup_logging(level: str = "INFO", secrets: Iterable[str] = ()) -> None:
+    """Configure the root logger. Safe to call more than once."""
+    handler = logging.StreamHandler()  # stderr
+    handler.setFormatter(JsonFormatter(secrets))
+    root = logging.getLogger()
+    root.handlers[:] = [handler]
+    root.setLevel(level)
