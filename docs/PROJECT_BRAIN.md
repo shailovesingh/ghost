@@ -49,11 +49,11 @@ One user, on their own machine: a personal assistant, not a multi-tenant SaaS. T
 | Can it act on the computer? | **Yes, files only**, inside `GHOST_ALLOWED_ROOTS`. No delete, overwrite or copy. No LLM, desktop or browser yet |
 | Linux | Detection logic unit-tested with simulated environments; not yet run on the real Ubuntu machine. The Linux no-overwrite rename has a small check/use gap (see Known limitations in the Phase 1a plan) |
 
-Verified on the dev machine: `ghost info` reports Windows 11 (build 26300), one monitor at **1920×1080 physical, 125% scale**, and DPI awareness confirmed by `GetSystemMetrics` matching. Phase 1a was exercised through `ghost run-tool` without a terminal (denied, exit 3, audited); the interactive `y/N` prompt is covered by tests with an injected stdin and was **not** tried by hand on a real console.
+Verified on the dev machine: `ghost info` reports Windows 11 (build 26300), one monitor at **1920×1080 physical, 125% scale**, and DPI awareness confirmed by `GetSystemMetrics` matching. Phase 1a was exercised through `ghost run-tool` without a terminal (denied, exit 3, audited); the interactive `y/N` prompt was **manually verified** by the owner on a real console (2026-12-17) on a scratch folder: `n`/Enter, Ctrl+C and the 120 s timeout all deny (exit 3); `y` moves and verifies (exit 0); every run appears in `ghost audit`. Piped `y` is refused before any prompt.
 
 ## Next step
 
-Try the `y/N` approval prompt by hand on a scratch folder (not yet done). Then **Phase 1b (Windows desktop)**: screen info, screenshots, UI Automation tree, window list/focus and input, behind a `DesktopAdapter`. A plan comes first.
+**Phase 1b (Windows desktop)**: screen info, screenshots, UI Automation tree, window list/focus and input, behind a `DesktopAdapter`. A plan comes first.
 
 ### Known limitations (Phase 1a)
 
@@ -66,6 +66,7 @@ Try the `y/N` approval prompt by hand on a scratch folder (not yet done). Then *
 - OneDrive and other cloud-placeholder files and folders are reparse points, and `is_link_like` treats every reparse point as a link. On Windows 11, Documents, Desktop and Pictures are often OneDrive-redirected, so `fs.find_files` won't descend into placeholder folders and `fs.list_dir` shows such entries as type `link` with no size. A later refinement can look at `st_reparse_tag` and treat only symlink and mount-point tags as links.
 - Tool names contain a dot (`fs.move`); OpenAI-style function names don't allow dots, so Phase 3 needs a name mapping.
 - If the final audit update fails after a tool ran, it is logged as an error and the row stays `started`.
+- On Windows, Python reports the `NUL` device as a TTY, so stdin redirected from `NUL` reaches the prompt instead of being refused up front; it still denies on end-of-input. Phase 1b should check for a real console (e.g. `GetConsoleMode`) instead of `isatty()`.
 
 ## Environment facts worth remembering
 
@@ -76,7 +77,7 @@ Try the `y/N` approval prompt by hand on a scratch folder (not yet done). Then *
 
 ## Open questions
 
-- Will the repo be pushed to GitHub? If yes, add CI (Windows + Ubuntu matrix).
+- The repo is on GitHub (`shailovesingh/ghost`). Add CI (Windows + Ubuntu matrix)?
 - In Phase 1b: `pywinauto` or `uiautomation` for Windows UI Automation (decided by a short spike).
 
 ## Log
@@ -86,3 +87,4 @@ Try the `y/N` approval prompt by hand on a scratch folder (not yet done). Then *
 - **2026-12-17**: Phase 1a fix round 1 (architect findings A1-A9): moving an ancestor of a protected location is now denied (A1); control, bidi and other invisible characters are rejected in paths and escaped in the approval prompt (A2); registration rejects `FsPath`/nested models in shapes the policy cannot see (A3); `_measure` never follows links and honours cancel (A4); a `KeyboardInterrupt` still finishes the audit row (A5); a path denial inside a tool is audited as `denied` (A6); verifier crashes after a failed batch give `verified=False` (A8); unserialisable in-process args no longer escape (A9). 219 tests pass, 1 skipped.
 - **2026-12-17**: Phase 1a fix round 2 (A3, A10): the registration guard is now an allow-list (field-level `FsPath`, scalars/`Literal`/`Enum` and list/Optional of those, `ToolArgs` and `list[ToolArgs]`); TypedDict, dataclass, NamedTuple, type aliases and anything else make `register()` raise. Executor-level tests added for `PathDenied` (denied) and `PathNotFound` (error) inside a tool, CLI exit codes, and a junction retargeted between batch items. 235 tests pass, 1 skipped.
 - **2026-12-17**: Architect review round 3: **APPROVED**. Optional follow-ups (A11: require `ToolArgs` as the top-level args base; the review's Later list) carried to Phase 1b. Committed to branch `phase-1a`.
+- **2026-12-17**: Owner manually verified the `y/N` approval prompt on a real console (deny, approve + verify, Ctrl+C, timeout, audit rows). Found: Windows `NUL` counts as a TTY for `isatty()` (still denies on EOF); carried to Phase 1b.
