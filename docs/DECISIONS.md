@@ -15,6 +15,10 @@ Short decision records. Change a decision only by proposing it, getting approval
 | D8 | Packaging: uv, `pyproject.toml` + `uv.lock`, `src/ghost/` layout, Python 3.12 (`>=3.11` supported) | Reproducible installs; Windows/Linux automation libraries lag on CPython 3.14 | 2026-12-17 |
 | D9 | The project lives in `C:\Users\shail\dev\ghost`, not `Downloads` | The agent will be asked to organize Downloads; the parent `Downloads\CLAUDE.md` belonged to another project | 2026-12-17 |
 | D10 | Executor + policy engine are the security boundary; the LLM is treated as an untrusted caller | Prompt injection via web pages/files cannot be prevented at the model level | 2026-12-17 |
+| D11 | **Timeouts are cooperative**: tools check `ctx.cancel` and `ctx.deadline` between units of work (per entry, per batch item) | A thread with a timeout can't be killed safely, and reporting "timed out" while the move silently completes would be a lie | 2026-12-17 |
+| D12 | **Audit before act**: for R2+ tools the `started` audit row is written before running; if it can't be written, the tool doesn't run | Best-effort logging allows unaudited mutations | 2026-12-17 |
+| D13 | **Moves are same-volume only and never overwrite.** Cross-volume moves (copy, verify, remove source) come later | `shutil.move` moves *into* an existing directory and silently copies across volumes | 2026-12-17 |
+| D14 | **Non-TTY stdin denies every approval; there is no `--yes` flag** | An auto-approve flag is one flag away from an agent approving itself | 2026-12-17 |
 
 ## Known risks
 

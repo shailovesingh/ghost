@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phase 0 (Foundation).** Ghost can describe its platform and configuration; it cannot act on your computer yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phase 1a (secured file tools).** Ghost can list, find, read, create folders and move files inside the folders you allow, through one executor that validates, asks, verifies and audits. No LLM, desktop or browser yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
@@ -18,6 +18,23 @@ cp .env.example .env         # optional for now; the API key is needed from Phas
 uv run ghost info            # platform + configuration diagnostics
 uv run ghost info --json     # same, machine-readable
 ```
+
+## Using the tools (Phase 1a)
+
+Nothing outside `GHOST_ALLOWED_ROOTS` can be touched, and that list is empty by default. Set it first, for example `GHOST_ALLOWED_ROOTS=["C:/Users/you/Downloads"]` in `.env`.
+
+```bash
+uv run ghost tools                                   # list tools and their risk tiers
+uv run ghost run-tool fs.list_dir '{"path": "C:/Users/you/Downloads"}'
+uv run ghost run-tool fs.find_files '{"root": "C:/Users/you/Downloads", "pattern": "*.pdf"}'
+uv run ghost run-tool fs.move '{"src": "C:/Users/you/Downloads/a.pdf", "dst": "C:/Users/you/Downloads/Docs/a.pdf"}'
+uv run ghost audit --limit 20                        # latest audit rows (data/ghost.db)
+```
+
+- `run-tool` takes a tool name and a JSON object of arguments. It prints the result as JSON. Exit codes: `0` ok, `1` tool error or failed verification, `2` invalid configuration, `3` denied.
+- Paths must be absolute. Moves never overwrite and stay on one volume.
+- Mutating tools (R2) show the exact operations and ask `y/N` on the terminal. Anything but `y` is a deny, as is a timeout. If stdin is not a terminal it denies immediately; there is no `--yes` flag.
+- Ctrl+C stops a running batch before its next item; a second Ctrl+C aborts.
 
 ## Development
 

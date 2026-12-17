@@ -1,4 +1,4 @@
-"""System information. A plain function in Phase 0; registered as an R0 tool in Phase 1a."""
+"""System information: a plain function (used by `ghost info`) and the R0 tool `sys.info`."""
 
 from __future__ import annotations
 
@@ -6,10 +6,12 @@ import os
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel
 
 from ghost.platform import PlatformInfo, detect_platform
+from ghost.tools.base import RiskTier, Tool, ToolArgs, ToolContext, ToolRegistry
 
 
 class DiskUsage(BaseModel):
@@ -37,3 +39,17 @@ def system_info(paths: Iterable[Path] = ()) -> SystemInfo:
             )
         )
     return SystemInfo(platform=detect_platform(), cpu_count=os.cpu_count(), disks=disks)
+
+
+class NoArgs(ToolArgs):
+    pass
+
+
+def _run(args: NoArgs, ctx: ToolContext) -> dict[str, Any]:
+    return system_info(ctx.roots).model_dump(mode="json")
+
+
+def register(registry: ToolRegistry) -> None:
+    registry.register(
+        Tool("sys.info", "Platform, monitors and disk space.", NoArgs, RiskTier.R0, _run)
+    )
