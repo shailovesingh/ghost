@@ -1,6 +1,8 @@
-# CLAUDE.md: Ghost, Personal AI Computer Agent
+# CLAUDE.md
 
-## What this is
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is: Ghost, a personal AI computer agent
 
 Ghost is a personal computer-use agent. It takes natural-language instructions and **actually performs** authorized tasks on the user's computer (files, browser, desktop apps). It observes the results, verifies them and recovers from failures. It is not a chatbot.
 
@@ -30,15 +32,41 @@ The developer is learning advanced AI engineering by building this. Act as archi
 - **Never silently change an architectural decision.** Propose it, explain why and record it in `docs/DECISIONS.md` once approved.
 - **Report honestly.** Distinguish *implemented*, *tested* (actually executed), *manually verified* and *not yet verified*. Never invent test results.
 
+## Team workflow (one cycle per phase)
+
+| Role | Who | Responsibility |
+|---|---|---|
+| **Owner** | the human | Sets scope, approves plans, signs off, commits |
+| **Orchestrator** | main Claude Code session | Writes the phase plan with the owner, runs the agents, reports to the owner |
+| **Senior Developer** | `ghost-developer` agent (Sonnet 5.5) | Implements the approved plan, with tests and docs |
+| **Principal Architect** | `ghost-architect` agent (Opus 5.5) | Reviews independently, finds bugs and security holes, recommends changes |
+
+1. **Plan:** the orchestrator writes `docs/plans/phase-<id>.md`; the owner approves it.
+2. **Implement:** `ghost-developer` implements exactly that plan and returns an implementation report.
+3. **Review:** `ghost-architect` reviews it and writes `docs/reviews/phase-<id>-review.md` with a verdict.
+4. **Fix loop:** on `CHANGES REQUIRED`, the developer fixes each finding and the architect re-reviews. **At most 2 fix rounds**; after that, or on any disputed finding, the orchestrator escalates to the owner.
+5. **Sign-off:** the orchestrator summarises the result for the owner. The owner commits.
+
+Agents never commit or push. Only one phase is in flight at a time.
+
 ## Commands
 
 ```bash
 uv sync                      # create .venv (Python 3.12) and install deps
 uv run pytest                # tests
+uv run pytest tests/test_config.py::test_name   # one test (or -k <expr>)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run ghost info --json     # platform / config diagnostics
 ```
+
+## Code facts that span files (Phase 0)
+
+- **Settings** (`config.py`): `get_settings()` is `lru_cache`d. Env prefix `GHOST_`, plus the `GROQ_API_KEY` alias. `allowed_roots` must be existing absolute dirs, or startup fails. The CLI turns a `ValidationError` into exit code 2.
+- **Test isolation** (`tests/conftest.py`, autouse): it strips every `GHOST_*`/`GROQ_*` env var, `chdir`s to `tmp_path` (so no `.env` is read) and clears the settings cache. In tests, set config with `monkeypatch.setenv` and call `main([...])` directly.
+- **Logging** (`log.py`): JSON lines on **stderr**, with secret redaction on the serialized line. stdout is reserved for command output.
+- **Platform** (`platform.py`): `detect_platform()` takes `env`, `sys_platform` and `proc_version` as parameters, so tests can fake Linux/Wayland/WSL on Windows. On Windows, querying monitors **sets process DPI awareness as a side effect**. Pass `query_monitors=False` in unit tests.
+- `tools/system.py` is a plain function for now. It becomes an R0 executor tool in Phase 1a. The executor, policy and audit log do not exist yet.
 
 ## Stack
 
