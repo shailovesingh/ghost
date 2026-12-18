@@ -10,6 +10,11 @@ screenshot has the physical resolution; and the safety rules hold on a real app.
 
 **Before you start**
 
+- **Phase 3 change:** input into any app now needs the app on the allow-list. Put
+  `GHOST_DESKTOP_APPS=["notepad"]` in `.env` (process name, no path; Windows 11's Notepad runs
+  as `notepad`). Without it steps 3 and the `set_value` experiment are denied with
+  "input is allowed only in apps listed in GHOST_DESKTOP_APPS". Reading (steps 1, 2 and 4) still
+  works for you without it.
 - Use Windows PowerShell 7 (`pwsh`) or Windows Terminal, from the repo root. In Windows
   PowerShell 5.1 the JSON quotes need escaping: write `'{\"window\":\"w:123\"}'`.
 - Open **Notepad** with an empty document: a new file, nothing you care about. Leave it open and

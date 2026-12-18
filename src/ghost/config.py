@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import AliasChoices, Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
@@ -27,7 +28,7 @@ class Settings(BaseSettings):
     env: Literal["development", "test", "production"] = "development"
     log_level: LogLevel = "INFO"
 
-    # LLM access (used from Phase 3). Any OpenAI-compatible endpoint.
+    # LLM access (Phase 3). Any OpenAI-compatible endpoint; https only, except for localhost.
     llm_base_url: HttpUrl = HttpUrl("https://api.groq.com/openai/v1")
     # Accept the conventional GROQ_API_KEY name as well as GHOST_GROQ_API_KEY.
     groq_api_key: SecretStr | None = Field(
@@ -40,11 +41,43 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     # Directories the agent may touch. Enforced by the policy layer from Phase 1a.
     allowed_roots: list[Path] = Field(default_factory=list)
+    # Process names (JSON list, e.g. ["notepad"]) of the desktop apps Ghost may type or click
+    # into, and that the agent may read. Empty by default: no desktop input at all (D22). An app
+    # on the fixed deny list in `security/desktop.py` can't be listed.
+    desktop_apps: list[str] = Field(default_factory=list)
 
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper(cls, v: object) -> object:
         return v.upper() if isinstance(v, str) else v
+
+    @field_validator("llm_base_url")
+    @classmethod
+    def _safe_llm_url(cls, v: HttpUrl) -> HttpUrl:
+        # Prompts and tool results travel to this URL with the API key: no clear text, and no
+        # credentials in the URL itself (it is printed by `ghost info` and appears in errors).
+        if v.username or v.password:
+            raise ValueError("llm_base_url must not contain a user name or password")
+        host = (v.host or "").strip("[]").lower()
+        if v.scheme != "https" and host not in _LOCAL_HOSTS:
+            raise ValueError("llm_base_url must use https (http is allowed only for localhost)")
+        return v
+
+    @field_validator("desktop_apps", mode="before")
+    @classmethod
+    def _check_apps(cls, apps: object) -> object:
+        if not isinstance(apps, list):
+            return apps  # pydantic reports the type error
+        from ghost.security.desktop import listable_app  # lazy: pulls in the desktop models
+
+        checked: list[str] = []
+        for name in apps:
+            if not isinstance(name, str):
+                raise ValueError(f"desktop_apps entries must be strings, got {name!r}")
+            key = listable_app(name)
+            if key not in checked:
+                checked.append(key)
+        return checked
 
     @field_validator("data_dir")
     @classmethod

@@ -76,12 +76,32 @@ sequenceDiagram
     E-->>A: Observation{12 ok, verified}
     A->>L: history + observation
     L-->>A: finish{summary, evidence}
-    A->>A: accept only if evidence references verified observations
+    A->>A: accept done only if the evidence is successful calls of this task that did not fail their check
     A-->>U: summary
 ```
 
 ### How tool calling works internally
 The request to the model includes tool definitions: name, description and a JSON Schema generated from each tool's Pydantic `Args` model. The model is trained to reply either with text or with a `tool_calls` entry: a tool name plus a JSON string of arguments. **Nothing executes on the model side.** Our code validates those arguments, runs the tool through the executor and appends a `role: "tool"` message containing the result, then calls the model again. That loop *is* the agent. Tool-selection quality depends mostly on clear tool names and descriptions and on offering a small, relevant tool set.
+
+### The loop as built (Phase 3)
+`ghost do "<task>"` runs `agent/loop.py:run_task`. It is about 210 lines of plain Python:
+
+```
+messages = [system prompt, task]          # the prompt names the allowed folders
+repeat:
+    stop if cancelled / 15 model calls / 10 min (not counting approval waits) / 60,000 tokens
+    shrink old tool results (and the arguments of their calls) if the request would pass ~5,000 tokens
+    reply = llm.chat(messages, tools)       # tools = those offered + finish
+    no tool call     -> remind once; the second time stop as "unfinished"
+    finish(...)      -> done: accept only with audit ids of successful calls of this task that did not fail their check (none: accepted, labelled)
+    tool call(s)     -> executor.execute(name, raw_json, caller="agent"), one at a time, in order
+    answer every tool_call_id exactly once (skipped after a denial, a timeout or a cancel)
+```
+
+- **The caller changes the policy** (`security/policy.py`): R0 allow; R1 (file text, window contents) is *ask* for the agent, and the prompt says the content goes to the provider's host; desktop input needs the app in `GHOST_DESKTOP_APPS` for every caller, and desktop reads need it for the agent. A tool the loop did not offer is denied by the policy even if the model names it. Anything that is not clearly a person (`cli`, `test`) gets the agent's rules.
+- **Stopping**: `Observation.denied_by` tells `policy`, `user` or `timeout`. A timeout (or no console) ends the task; asking again for an action the user denied ends it, and so do 3 denials in total; three identical calls, three failures in a row, or any limit ends it as *unfinished*. An unexpected exception inside the loop also ends it as *unfinished* with the record intact. The time limit is checked between model calls, so a slow request (the SDK's retries included) can overrun it. The loop only does bookkeeping: it grants nothing.
+- **Honest completion**: after the model's summary Ghost prints its own record (every call with its status, `verified` and audit id, including denied and not-checked ones, and how many operations were approved). Ghost does not compare it with the model's summary: the summary is printed with a `  | ` marker beside it, and a note appears only when a `done` task had a failed or denied action.
+- **The gateway** (`llm.py`) sends redacted messages to the configured `https` endpoint with the key from settings only; the SDK's retry handles 429, 5xx and connection errors and honours `retry-after`.
 
 ### Failure handling: three levels
 1. **Transient** (429/5xx, timeouts): retried with backoff inside the gateway or tool. The model never sees them.
@@ -89,7 +109,7 @@ The request to the model includes tool definitions: name, description and a JSON
 3. **Stuck** (repeated failures, step/time/token limit): stop, report failure honestly and ask the user.
 
 ### Completion and cancellation
-The model ends a task with `finish(summary, evidence)`. It is accepted only if the evidence refers to verified observations. A `CancelToken` is checked between steps and inside long tools (Ctrl+C now, a hotkey in Phase 4, a Stop button in Phase 6).
+The model ends a task with `finish(outcome, summary, evidence)` (a loop-level tool, not a registry tool). It is accepted only if the evidence cites audit ids of calls of this task that succeeded and did not fail their own verification (`verified: null` is accepted; `done` with no evidence is an answer only). A `CancelToken` is checked between steps and inside long tools (Ctrl+C now, a hotkey in Phase 4, a Stop button in Phase 6).
 
 ## Model strategy
 

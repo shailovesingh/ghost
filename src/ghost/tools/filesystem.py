@@ -208,6 +208,10 @@ def _read_text(args: ReadTextArgs, ctx: ToolContext) -> dict[str, Any]:
     }
 
 
+def _describe_read_text(args: ReadTextArgs, paths: Mapping[str, str]) -> list[str]:
+    return [f"read up to {args.max_bytes} bytes of text from {paths['path']}"]
+
+
 # --- fs.make_dir (R2) ---------------------------------------------------------------------
 
 
@@ -399,6 +403,7 @@ def register(registry: ToolRegistry) -> None:
             ReadTextArgs,
             RiskTier.R1,
             _read_text,
+            describe=_describe_read_text,
         )
     )
     registry.register(

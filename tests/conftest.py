@@ -1,4 +1,5 @@
 import os
+import socket
 
 import pytest
 
@@ -6,8 +7,21 @@ from ghost.config import get_settings
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(monkeypatch, tmp_path):
-    """Each test sees no GHOST_*/GROQ_* variables and no .env file."""
+def isolated_env(request, monkeypatch, tmp_path):
+    """Each test sees no GHOST_*/GROQ_* variables and no .env file, and no network.
+
+    Tests marked `llm` (opt-in, they call the real API) are the one exception: they need the
+    owner's real environment, so they build their own settings and keep the network.
+    """
+    if request.node.get_closest_marker("llm"):
+        yield
+        return
+
+    def no_network(self, *args, **kwargs):
+        raise RuntimeError("the network is off in tests: use a fake LLM or a fake transport")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", no_network)
     for key in list(os.environ):
         if key.startswith(("GHOST_", "GROQ_")):
             monkeypatch.delenv(key)
@@ -57,6 +71,8 @@ class Env:
     registry: ToolRegistry = field(default_factory=default_registry)
 
     def ctx(self, **kw) -> ToolContext:
+        kw.setdefault("caller", "test")
+        kw.setdefault("desktop_apps", frozenset(TEST_DESKTOP_APPS))
         return ToolContext(
             roots=(self.root,),
             cancel=self.cancel,
@@ -72,13 +88,24 @@ class Env:
         return list(reversed(self.audit.latest(1000)))
 
 
-def make_env(tmp_path: Path, registry: ToolRegistry | None = None, **executor_kw) -> Env:
+# Apps the shared fixtures allow desktop input into: the FakeAdapter's default window and the
+# Ghost-owned helper window of the live tests (it runs as python.exe).
+TEST_DESKTOP_APPS = ("notes", "python")
+
+
+def make_env(
+    tmp_path: Path,
+    registry: ToolRegistry | None = None,
+    *,
+    desktop_apps: tuple[str, ...] = TEST_DESKTOP_APPS,
+    **executor_kw,
+) -> Env:
     root = (tmp_path / "root").resolve()
     outside = (tmp_path / "outside").resolve()
     data = (tmp_path / "data").resolve()
     for d in (root, outside):
         d.mkdir()
-    settings = Settings(allowed_roots=[root], data_dir=data)
+    settings = Settings(allowed_roots=[root], data_dir=data, desktop_apps=list(desktop_apps))
     audit = AuditLog(data / "ghost.db")
     approver, cancel = FakeApprover(), CancelToken()
     registry = registry or default_registry()

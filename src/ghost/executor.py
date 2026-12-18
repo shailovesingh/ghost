@@ -20,12 +20,14 @@ from pydantic import BaseModel, ValidationError
 
 from ghost.config import Settings
 from ghost.platform import process_chain
-from ghost.security.approval import Approver, make_request
+from ghost.security.approval import ApprovalRequest, Approver, make_request
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
 from ghost.storage import AuditLog
 from ghost.tools.base import (
+    TRUSTED_CALLERS,
     CancelToken,
+    DeniedBy,
     Interrupted,
     Observation,
     RiskTier,
@@ -61,6 +63,7 @@ class _Call:
     verified: bool | None = None
     error: str | None = None
     row_id: int | None = None
+    denied_by: DeniedBy | None = None  # set by whoever refuses; "policy" is the default
 
     def fields(self) -> dict[str, Any]:
         return {
@@ -96,12 +99,13 @@ class Executor:
         timeout_s: float = 60.0,
         desktop: Callable[[], DesktopAdapter] | None = None,
         ghost_pids: frozenset[int] | None = None,
+        agent_tools: frozenset[str] = frozenset(),
     ) -> None:
         self.registry = registry
         self.audit = audit
         self.approver = approver
         self.cancel = cancel or CancelToken()
-        self._roots = tuple(settings.allowed_roots)
+        self.roots = tuple(settings.allowed_roots)  # public: the agent's prompt names them
         self._denied = (settings.data_dir,)  # holds the audit DB
         self._timeout_s = timeout_s
         self._data_dir = settings.data_dir
@@ -109,18 +113,40 @@ class Executor:
         self._desktop = desktop or get_adapter
         # This process and its ancestors: the desktop policy never allows input into them.
         self._ghost_pids = process_chain() if ghost_pids is None else ghost_pids | {os.getpid()}
+        self.desktop_apps = frozenset(settings.desktop_apps)
+        # What the agent may call; anything else it names is denied by the policy (default: none).
+        self.agent_tools = agent_tools
+        # Where an agent's reads are sent, for the approval text (D21).
+        url = settings.llm_base_url
+        self._llm_host = (url.host or "?") + (f":{url.port}" if url.port not in (80, 443) else "")
 
-    def _context(self, decided: dict[str, str] | None = None) -> ToolContext:
+    def _context(self, caller: str, decided: dict[str, str] | None = None) -> ToolContext:
         return ToolContext(
-            roots=self._roots,
+            roots=self.roots,
             cancel=self.cancel,
             deadline=time.monotonic() + self._timeout_s,
+            caller=caller,
             denied=self._denied,
             decided=decided or {},
             data_dir=self._data_dir,
             desktop_factory=self._desktop,
             ghost_pids=self._ghost_pids,
+            desktop_apps=self.desktop_apps,
+            agent_tools=self.agent_tools,
         )
+
+    def _request(
+        self, call: _Call, tool: Tool, args: BaseModel, decision: Decision
+    ) -> ApprovalRequest:
+        """The approval request for this decision. Built the same way before and after the
+        prompt, so the binding hash covers exactly what is shown (including where reads go)."""
+        assert tool.describe is not None  # R2+ by Tool.__post_init__; agent R1 by the policy
+        ops = list(tool.describe(args, decision.paths))
+        operations = len(ops)  # before the note about where a read goes
+        if decision.egress:
+            ops.append(f"the content read will be sent to {self._llm_host} (the LLM provider)")
+        source = "" if call.caller in TRUSTED_CALLERS else "the AI agent"
+        return make_request(tool.name, tool.risk, ops, source, operations)
 
     # -- public -------------------------------------------------------------------------
 
@@ -159,13 +185,16 @@ class Executor:
 
     def _fail(self, call: _Call, status: Status, error: str, **data: Any) -> Observation:
         call.status, call.error = status, error
-        return Observation(ok=False, tool=call.tool, status=status, error=error, data=data)
+        denied_by = (call.denied_by or "policy") if status == "denied" else None
+        return Observation(
+            ok=False, tool=call.tool, status=status, error=error, data=data, denied_by=denied_by
+        )
 
     def _execute(self, call: _Call, raw_args: str | dict[str, Any]) -> Observation:
         # 1. look up
         tool = self.registry.get(call.tool)
         if tool is None:
-            decision = decide(None, None, self._context())
+            decision = decide(None, None, self._context(call.caller))
             return self._deny(call, decision)
         call.risk = int(tool.risk)
 
@@ -179,15 +208,16 @@ class Executor:
             return self._fail(call, "invalid", _format_validation(e))
 
         # 3. policy
-        decision = decide(tool, args, self._context())
+        decision = decide(tool, args, self._context(call.caller))
         call.decision, call.reason = decision.verdict.value, decision.reason
         if decision.verdict is Verdict.DENY:
             return self._deny(call, decision)
 
         # 4. approval, bound to the exact resolved operations
         if decision.verdict is Verdict.ASK:
-            assert tool.describe is not None  # guaranteed for R2+ by Tool.__post_init__
-            request = make_request(tool.name, tool.risk, tool.describe(args, decision.paths))
+            # R2+ tools always have `describe` (Tool.__post_init__); an R1 read asked for the
+            # agent has one too, or the policy would have denied it.
+            request = self._request(call, tool, args, decision)
             call.ops_hash = request.ops_hash
             try:
                 answer = self.approver.ask(request)
@@ -196,16 +226,16 @@ class Executor:
                 return self._fail(call, "denied", f"approval failed: {type(e).__name__}: {e}")
             call.approved = answer.approved
             if not answer.approved:
+                call.denied_by = "timeout" if answer.unattended else "user"
                 return self._fail(call, "denied", f"not approved: {answer.reason or 'denied'}")
             if answer.ops_hash != request.ops_hash:
                 call.approved = False
                 return self._fail(call, "denied", "approval does not match operations")
             # Re-resolve now: if anything moved since the prompt, the hash changes.
-            decision = decide(tool, args, self._context())
+            decision = decide(tool, args, self._context(call.caller))
             if (
                 decision.verdict is not Verdict.ASK
-                or make_request(tool.name, tool.risk, tool.describe(args, decision.paths)).ops_hash
-                != request.ops_hash
+                or self._request(call, tool, args, decision).ops_hash != request.ops_hash
             ):
                 call.approved = False
                 return self._fail(call, "denied", "approval does not match operations")
@@ -213,8 +243,9 @@ class Executor:
         if self.cancel.cancelled:
             return self._fail(call, "cancelled", "cancelled")
 
-        # 5. audit before acting: mutating tools do not run unaudited (decision D12)
-        if tool.risk >= RiskTier.R2:
+        # 5. audit before acting: mutating tools, and reads that needed approval, do not run
+        # unaudited (decision D12)
+        if tool.risk >= RiskTier.R2 or decision.verdict is Verdict.ASK:
             try:
                 call.row_id = self.audit.record(**(call.fields() | {"status": "started"}))
             except Exception as e:
@@ -231,7 +262,7 @@ class Executor:
         return self._fail(call, "denied", f"denied: {decision.reason}")
 
     def _run(self, call: _Call, tool: Tool, args: BaseModel, decision: Decision) -> Observation:
-        ctx = self._context(decision.paths)
+        ctx = self._context(call.caller, decision.paths)
         data: dict[str, Any] = {}
         try:
             data = tool.run(args, ctx)

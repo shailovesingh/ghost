@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ghost.log import redact
+from ghost.log import redact, scrub
 
 _COLUMNS = (
     "caller",
@@ -65,7 +65,9 @@ class AuditLog:
         unknown = set(fields) - set(_COLUMNS)
         if unknown:
             raise ValueError(f"unknown audit columns: {sorted(unknown)}")
-        out = dict(fields)
+        # Any text may come from the model or a file name; a lone surrogate would make the
+        # insert fail and leave the call without a row.
+        out = {k: scrub(v) if isinstance(v, str) else v for k, v in fields.items()}
         for key in ("args_json", "reason", "error"):
             if isinstance(out.get(key), str):
                 out[key] = redact(out[key], self._secrets)

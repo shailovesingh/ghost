@@ -26,7 +26,8 @@ from ghost.security.desktop import (
     check_target,
     describe_target,
     lookup_target,
-    readable_process,
+    process_key,
+    read_denial,
 )
 from ghost.tools.base import (
     DesktopAction,
@@ -54,16 +55,32 @@ _NOT_CHECKED = "effect not checked; observe with desktop.ui_tree"
 # --- shared helpers ------------------------------------------------------------------------
 
 
-def _window_view(w: WindowInfo, ctx: ToolContext) -> dict[str, Any]:
-    """A window as the caller may see it. One a read rule refuses is shown only as a stub."""
+def _readable(w: WindowInfo, ctx: ToolContext) -> bool:
     try:
-        check_target(w, None, "read", ctx.ghost_pids)
+        check_target(w, None, "read", ctx.ghost_pids, agent=ctx.is_agent, apps=ctx.desktop_apps)
     except TargetDenied:
-        return {"ref": w.ref, "process_name": w.process_name, "hidden": True}
-    return w.model_dump(mode="json")
+        return False
+    return True
 
 
-def _element_view(e: ElementInfo) -> dict[str, Any]:
+def _window_view(w: WindowInfo, ctx: ToolContext) -> dict[str, Any]:
+    """A window as the caller may see it. One a read rule refuses is shown only as a stub; for
+    the agent not even its name is shown (what is running is data too)."""
+    if _readable(w, ctx):
+        return w.model_dump(mode="json")
+    if ctx.is_agent:
+        return {"hidden": True}
+    return {"ref": w.ref, "process_name": w.process_name, "hidden": True}
+
+
+def _element_view(e: ElementInfo, ctx: ToolContext) -> dict[str, Any]:
+    """An element's content belongs to its *own* process, which can differ from its window's
+    (a UWP frame): the read rules apply to it again. The stub that stands for an owned window
+    has no process and no content, only the `w:` ref to ask about, and that ask is checked."""
+    if e.owned_window is None and read_denial(
+        process_key(e.process_name), agent=ctx.is_agent, apps=ctx.desktop_apps
+    ):
+        return {"ref": e.ref, "depth": e.depth, "hidden": True}
     data = e.model_dump(mode="json", exclude={"ancestor_refs"})
     if e.is_password:  # belt and braces: the adapter already leaves it out
         data["value"] = None
@@ -83,7 +100,9 @@ def _recheck(
     adapter = ctx.desktop()
     window, element = lookup_target(adapter, kind, ref)  # ToolError if it is gone
     try:
-        check_target(window, element, action, ctx.ghost_pids)
+        check_target(
+            window, element, action, ctx.ghost_pids, agent=ctx.is_agent, apps=ctx.desktop_apps
+        )
     except TargetDenied as e:
         raise ToolError(f"{kind} is now denied: {e}", denied=True) from None
     if ctx.decided.get(loc) != describe_target(window, element):
@@ -118,13 +137,18 @@ def _check_text(text: str, allowed: str) -> str:
 
 def _screen_info(args: NoArgs, ctx: ToolContext) -> dict[str, Any]:
     adapter = ctx.desktop()
-    foreground = adapter.foreground()
-    return {
+    info: dict[str, Any] = {
         "adapter": type(adapter).__name__,
         "dpi_awareness": adapter.dpi_awareness(),
         "monitors": [m.model_dump(mode="json") for m in adapter.monitors()],
-        "foreground": _window_view(foreground, ctx) if foreground else None,
     }
+    if not ctx.is_agent:
+        # A window title is content (a document name, sometimes a line of an unsaved note) and
+        # this tool is R0, run without a prompt. For the agent `desktop.list_windows` (R1,
+        # asked) is the only way to see titles, so the foreground window is left out (A22).
+        foreground = adapter.foreground()
+        info["foreground"] = _window_view(foreground, ctx) if foreground else None
+    return info
 
 
 # --- desktop.list_windows (R1) -------------------------------------------------------------
@@ -137,10 +161,21 @@ class ListWindowsArgs(ToolArgs):
 def _list_windows(args: ListWindowsArgs, ctx: ToolContext) -> dict[str, Any]:
     windows = ctx.desktop().windows()
     ctx.check()
+    if ctx.is_agent:  # only the apps the owner listed, and how many were left out
+        shown = [w for w in windows if _readable(w, ctx)]
+        return {
+            "windows": [w.model_dump(mode="json") for w in shown[: args.limit]],
+            "truncated": len(shown) > args.limit,
+            "hidden_windows": len(windows) - len(shown),
+        }
     return {
         "windows": [_window_view(w, ctx) for w in windows[: args.limit]],
         "truncated": len(windows) > args.limit,
     }
+
+
+def _describe_list_windows(args: ListWindowsArgs, paths: Mapping[str, str]) -> list[str]:
+    return [f"list the open windows (titles, application names), up to {args.limit}"]
 
 
 # --- desktop.ui_tree (R1) ------------------------------------------------------------------
@@ -153,13 +188,20 @@ class UiTreeArgs(ToolArgs):
 
 
 def _ui_tree(args: UiTreeArgs, ctx: ToolContext) -> dict[str, Any]:
+    # The same rules again on what is there now (the agent's allow-list included), and it must
+    # still be the window that was approved, as for input.
+    adapter, _, _ = _recheck(ctx, "window", "window", args.window, "read")
     # Ask for one more than the cap: an extra node proves the tree was cut off.
-    nodes = ctx.desktop().ui_tree(args.window, args.max_depth, args.max_nodes + 1, ctx.check)
+    nodes = adapter.ui_tree(args.window, args.max_depth, args.max_nodes + 1, ctx.check)
     return {
         "window": args.window,
-        "nodes": [_element_view(n) for n in nodes[: args.max_nodes]],
+        "nodes": [_element_view(n, ctx) for n in nodes[: args.max_nodes]],
         "truncated": len(nodes) > args.max_nodes,
     }
+
+
+def _describe_ui_tree(args: UiTreeArgs, paths: Mapping[str, str]) -> list[str]:
+    return [f"read the UI tree of {paths['window']} (up to {args.max_nodes} elements)"]
 
 
 # --- desktop.screenshot (R1) ---------------------------------------------------------------
@@ -263,12 +305,14 @@ class ClickArgs(ToolArgs):
     element: ElementRef.click
 
 
-def _describe_cover(hit: ElementInfo | None) -> str:
+def _describe_cover(hit: ElementInfo | None, ctx: ToolContext) -> str:
     """Say what is on top without echoing its (untrusted, possibly secret) name: only its
-    control type, and its process unless that is one the read rules hide."""
+    control type, and its process unless the read rules hide it from this caller."""
     if hit is None:
         return "nothing"
-    owner = f" of {hit.process_name!r}" if readable_process(hit.process_name) else ""
+    hidden = read_denial(process_key(hit.process_name), agent=ctx.is_agent, apps=ctx.desktop_apps)
+    # Not even a listed program's name for the agent: this text goes to the provider (A30).
+    owner = "" if hidden or ctx.is_agent else f" of {hit.process_name!r}"
     return f"another {hit.control_type} element{owner}"
 
 
@@ -285,7 +329,7 @@ def _click(args: ClickArgs, ctx: ToolContext) -> dict[str, Any]:
     hit = adapter.element_at(x, y)
     if not is_target_or_inside(hit, element.ref):
         raise ToolError(
-            f"the click point ({x},{y}) is covered by {_describe_cover(hit)}; not clicking"
+            f"the click point ({x},{y}) is covered by {_describe_cover(hit, ctx)}; not clicking"
         )
     adapter.click(args.element, x, y)  # the adapter checks this same point again
     return {"element": args.element, "point": [x, y], "effect": _NOT_CHECKED}
@@ -374,7 +418,8 @@ def register(registry: ToolRegistry) -> None:
     for tool in (
         Tool(
             "desktop.screen_info",
-            "Monitors (physical pixels, scale), DPI awareness and the foreground window.",
+            "Monitors (physical pixels, scale) and DPI awareness. A person also gets the "
+            "foreground window; the AI agent uses desktop.list_windows for windows.",
             NoArgs,
             RiskTier.R0,
             _screen_info,
@@ -385,6 +430,7 @@ def register(registry: ToolRegistry) -> None:
             ListWindowsArgs,
             RiskTier.R1,
             _list_windows,
+            describe=_describe_list_windows,
         ),
         Tool(
             "desktop.ui_tree",
@@ -393,6 +439,7 @@ def register(registry: ToolRegistry) -> None:
             UiTreeArgs,
             RiskTier.R1,
             _ui_tree,
+            describe=_describe_ui_tree,
         ),
         Tool(
             "desktop.screenshot",

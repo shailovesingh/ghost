@@ -8,7 +8,8 @@ import logging
 import signal
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, suppress
 
 from pydantic import ValidationError
 
@@ -39,6 +40,7 @@ def _info(settings: Settings, as_json: bool) -> int:
             "groq_api_key": "set" if settings.groq_api_key else "not set",
             "data_dir": str(settings.data_dir),
             "allowed_roots": [str(p) for p in settings.allowed_roots],
+            "desktop_apps": settings.desktop_apps,
         },
     }
     if as_json:
@@ -65,6 +67,7 @@ def _info(settings: Settings, as_json: bool) -> int:
     print(f"  API key:   {c['groq_api_key']}")
     print(f"  Data dir:  {c['data_dir']}")
     print(f"  Allowed:   {', '.join(c['allowed_roots']) or '(none)'}")
+    print(f"  Desktop apps: {', '.join(c['desktop_apps']) or '(none: no desktop input)'}")
     return 0
 
 
@@ -85,6 +88,25 @@ def _audit(settings: Settings, secret: str, limit: int) -> int:
     return 0
 
 
+@contextmanager
+def _ctrl_c_cancels(cancel: CancelToken) -> Iterator[None]:
+    """The first Ctrl+C sets the cancel token (work stops at its next checkpoint); a second one
+    raises KeyboardInterrupt to stop at once."""
+
+    def on_sigint(signum: int, frame: object) -> None:
+        if cancel.cancelled:
+            raise KeyboardInterrupt
+        cancel.cancel()
+
+    in_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, on_sigint) if in_main else None
+    try:
+        yield
+    finally:
+        if in_main:
+            signal.signal(signal.SIGINT, previous)
+
+
 def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
     """Run one tool through the full executor path, asking for approval on the terminal."""
     cancel = CancelToken()
@@ -95,23 +117,76 @@ def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
         CliApprover(cancel=cancel),
         cancel=cancel,
     )
-
-    def on_sigint(signum: int, frame: object) -> None:
-        if cancel.cancelled:  # second Ctrl+C: stop waiting for cooperative cancellation
-            raise KeyboardInterrupt
-        cancel.cancel()
-
-    in_main = threading.current_thread() is threading.main_thread()
-    previous = signal.signal(signal.SIGINT, on_sigint) if in_main else None
-    try:
+    with _ctrl_c_cancels(cancel):
         obs = executor.execute(name, raw_json, caller="cli")
-    finally:
-        if in_main:
-            signal.signal(signal.SIGINT, previous)
     print(obs.model_dump_json(indent=2))
     if obs.ok:
         return 0
     return 3 if obs.status == "denied" else 1
+
+
+def _make_llm(settings: Settings):  # -> LLM, or None after printing why not
+    from ghost.llm import LLM, LLMError  # lazy: importing the SDK is slow and `info` needs none
+
+    try:
+        return LLM(settings)
+    except LLMError as e:
+        print(f"Cannot use the model: {e}", file=sys.stderr)
+        return None
+
+
+def _llm_check(settings: Settings) -> int:
+    from ghost.agent.check import run_check
+
+    llm = _make_llm(settings)
+    if llm is None:
+        return 2
+    print(f"Checking tool calling with {llm.model} at {settings.llm_base_url.host} ...")
+    ok = run_check(llm, default_registry())
+    print("llm-check: " + ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+def _do(settings: Settings, secret: str, task: str) -> int:
+    """Run a task with the agent loop. Every tool call still goes through the executor."""
+    from ghost.agent.loop import format_report, run_task
+    from ghost.agent.messages import agent_tool_names
+
+    for stream in (sys.stdout, sys.stderr):  # file names can hold characters a console lacks
+        with suppress(AttributeError, ValueError):
+            stream.reconfigure(errors="replace")  # type: ignore[union-attr]
+    if not settings.allowed_roots:
+        print(
+            "GHOST_ALLOWED_ROOTS is empty, so the agent could not touch any file. "
+            'Set it first, for example GHOST_ALLOWED_ROOTS=["C:/Users/you/scratch"].',
+            file=sys.stderr,
+        )
+        return 2
+    llm = _make_llm(settings)
+    if llm is None:
+        return 2
+    registry = default_registry()
+    cancel = CancelToken()
+    executor = Executor(
+        registry,
+        settings,
+        AuditLog(settings.data_dir / "ghost.db", [secret]),
+        CliApprover(cancel=cancel),
+        cancel=cancel,
+        agent_tools=agent_tool_names(registry, settings),
+    )
+    desktop = ", ".join(sorted(executor.desktop_apps)) or "off"
+    print(
+        f"Ghost agent: model {llm.model} at {settings.llm_base_url.host}; "
+        f"{len(executor.agent_tools)} tools; desktop apps: {desktop}.\n"
+        "Anything it reads is sent to that provider, only after you approve each read. "
+        "Ctrl+C stops it.",
+        file=sys.stderr,
+    )
+    with _ctrl_c_cancels(cancel):
+        result = run_task(task, llm, executor, registry)
+    print(format_report(result))
+    return result.exit_code
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -124,6 +199,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     run = sub.add_parser("run-tool", help="run one tool through the executor (asks to approve)")
     run.add_argument("name", help="tool name, e.g. fs.move")
     run.add_argument("json_args", help="arguments as a JSON object")
+    do = sub.add_parser("do", help="give the agent a task (it asks before reads and changes)")
+    do.add_argument("task", help="what to do, in plain language")
+    sub.add_parser("llm-check", help="check that the model can call tools (two small requests)")
     audit = sub.add_parser("audit", help="show the latest audit log rows")
     audit.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
@@ -144,6 +222,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _tools()
     if args.command == "run-tool":
         return _run_tool(settings, secret, args.name, args.json_args)
+    if args.command == "do":
+        return _do(settings, secret, args.task)
+    if args.command == "llm-check":
+        return _llm_check(settings)
     if args.command == "audit":
         return _audit(settings, secret, args.limit)
     return 1  # unreachable: argparse enforces known commands

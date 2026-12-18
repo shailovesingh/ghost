@@ -78,15 +78,20 @@ def process_key(name: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _input_denial(w: WindowInfo, process: str, own_pids: frozenset[int]) -> str | None:
-    """Why input into a window of `process` is refused, or None."""
-    if not process:
-        return "the owning process is unknown (it may be elevated)"
-    if w.pid in own_pids:
-        return "it belongs to Ghost or the terminal that runs Ghost"
+# Generic hosts: one process that shows the windows of many programs (or runs scripts). Listing one
+# would allow all of them, so they can never be listed in GHOST_DESKTOP_APPS.
+_GENERIC_HOSTS = frozenset(
+    {"applicationframehost", "dllhost", "svchost", "rundll32", "wscript", "cscript", "mshta"}
+)
+_FORBIDDEN_NAME_CHARS = frozenset('\\/:*?"<>|')
+
+
+def _name_denial(process: str) -> str | None:
+    """Why input into any window of this *process name* is refused, or None. Shared by the
+    input rule and by the check on GHOST_DESKTOP_APPS, so the two cannot drift apart."""
     if process in _CREDENTIAL_UI:
         return "credential UI and password managers are off limits"
-    if process in _TERMINALS or w.class_name.lower() in _TERMINAL_CLASSES:
+    if process in _TERMINALS:
         return "terminals and shells are off limits for input"
     if process in _SHELL_SURFACES:
         return "the Windows shell (Explorer, Start, Search) launches programs; off limits for input"
@@ -94,8 +99,6 @@ def _input_denial(w: WindowInfo, process: str, own_pids: frozenset[int]) -> str 
         return "it forwards input to other windows or machines (keyboard, remote, launcher)"
     if process in _SYSTEM_TOOLS:
         return "system and admin tools are off limits for input"
-    if process == "applicationframehost" and w.title.strip().lower() == "settings":
-        return "system settings are off limits for input"
     if process in _REAL_BROWSERS:
         return "the user's real browser is off limits (the browser uses its own profile)"
     if process in _EDITORS_WITH_TERMINAL:
@@ -103,21 +106,72 @@ def _input_denial(w: WindowInfo, process: str, own_pids: frozenset[int]) -> str 
     return None
 
 
-def readable_process(name: str) -> bool:
-    """False for processes whose content the read rules hide (credential UI)."""
-    return process_key(name) not in _CREDENTIAL_UI
+def listable_app(name: str) -> str:
+    """Normalise one GHOST_DESKTOP_APPS entry, or raise `ValueError` with the reason.
+
+    An app on the fixed deny list can never be listed (the deny list wins over the allow-list,
+    so a listing would only be a trap), and neither can a generic host that shows other
+    programs' windows."""
+    key = process_key(name)
+    if not key or any(c in _FORBIDDEN_NAME_CHARS or ord(c) < 32 for c in key):
+        raise ValueError(f"{name!r} is not a process name (use e.g. notepad, without a path)")
+    if reason := _name_denial(key):
+        raise ValueError(f"{name!r} is on Ghost's deny list and cannot be listed: {reason}")
+    if key in _GENERIC_HOSTS:
+        raise ValueError(f"{name!r} hosts the windows of many programs and cannot be listed")
+    return key
+
+
+def _input_denial(w: WindowInfo, process: str, own_pids: frozenset[int]) -> str | None:
+    """Why input into a window of `process` is refused, or None."""
+    if not process:
+        return "the owning process is unknown (it may be elevated)"
+    if w.pid in own_pids:
+        return "it belongs to Ghost or the terminal that runs Ghost"
+    if reason := _name_denial(process):
+        return reason
+    if w.class_name.lower() in _TERMINAL_CLASSES:
+        return "terminals and shells are off limits for input"
+    if process == "applicationframehost" and w.title.strip().lower() == "settings":
+        return "system settings are off limits for input"
+    return None
+
+
+def read_denial(process: str, *, agent: bool, apps: frozenset[str]) -> str | None:
+    """Why the content of a window or element of `process` may not be read, or None.
+
+    Credential UI is hidden from everyone. The agent additionally sees only the apps the owner
+    listed in GHOST_DESKTOP_APPS: what it reads is sent to the LLM provider. An unknown owner (an
+    elevated process) is not listed, so it is refused for the agent too.
+    """
+    if process in _CREDENTIAL_UI:
+        return "credential UI and password managers cannot be read"
+    if agent and process not in apps:
+        # The name is left out: what is running is data too, and this text goes to the provider.
+        return "that application is not in GHOST_DESKTOP_APPS, so the agent cannot read it"
+    if agent and _name_denial(process):
+        # Settings refuse to list such an app; if one gets here anyway, the deny list still wins.
+        return "that application is on Ghost's deny list, so the agent cannot read it"
+    return None
 
 
 def check_target(
     window: WindowInfo,
     element: ElementInfo | None,
     action: DesktopAction,
-    own_pids: frozenset[int] = frozenset(),
+    own_pids: frozenset[int],
+    *,
+    agent: bool,
+    apps: frozenset[str],
 ) -> None:
     """Raise `TargetDenied` unless `action` on this window (and element) is allowed.
 
     Both processes are checked: in a UWP frame the window belongs to one process and the
     content to another. `own_pids` is Ghost's process and its ancestors (the terminal).
+
+    Reading: credential UI is hidden from everyone; the agent reads only `apps`, and not a file
+    dialog (it lists the whole disk). Input, for every caller: the fixed deny list first, then
+    only `apps` (the allow-list, empty by default).
     """
     owners = [(window, process_key(window.process_name))]
     if element is not None:
@@ -126,8 +180,12 @@ def check_target(
         )
     if action == "read":
         for _, process in owners:
-            if process in _CREDENTIAL_UI:
-                raise TargetDenied("credential UI and password managers cannot be read")
+            if reason := read_denial(process, agent=agent, apps=apps):
+                raise TargetDenied(reason)
+        if agent and window.hosts_shell_browser:
+            raise TargetDenied("a file dialog lists the whole disk; the agent cannot read it")
+        if agent and window.class_name.lower() in _TERMINAL_CLASSES:
+            raise TargetDenied("the agent cannot read a terminal")
         return
     for owner, process in owners:
         if reason := _input_denial(owner, process, own_pids):
@@ -144,6 +202,13 @@ def check_target(
             raise TargetDenied("terminals and shells are off limits for input")
     if element is not None and element.is_password and action in _TEXT_ACTIONS:
         raise TargetDenied("password fields cannot be set or typed into")
+    # Last, so a deny-listed program is always reported as such. Both owners must be listed.
+    for _, process in owners:
+        if process not in apps:
+            who = "the application" if agent else repr(process)  # (see read_denial)
+            raise TargetDenied(
+                f"input is allowed only in apps listed in GHOST_DESKTOP_APPS; {who} is not"
+            )
 
 
 def describe_target(window: WindowInfo, element: ElementInfo | None = None) -> str:
@@ -178,6 +243,9 @@ def resolve_target(
     marker: TargetArg,
     ref: str,
     own_pids: frozenset[int],
+    *,
+    agent: bool,
+    apps: frozenset[str],
 ) -> str:
     """Look the reference up, apply the deny rules and return the target's identity line.
 
@@ -189,5 +257,5 @@ def resolve_target(
         raise TargetDenied(str(e)) from None
     except Exception as e:
         raise TargetDenied(f"could not inspect the {marker.kind}: {type(e).__name__}") from e
-    check_target(window, element, marker.action, own_pids)
+    check_target(window, element, marker.action, own_pids, agent=agent, apps=apps)
     return describe_target(window, element)

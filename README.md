@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phase 1b (Windows desktop).** Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can list windows, read the UI Automation tree, take local screenshots and operate UI *elements* (invoke, click, set a value, type), all through one executor that validates, asks, verifies and audits. No LLM or browser yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phase 3 (LLM and the agent loop), architect-approved; the owner's live acceptance is still to do.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. No browser yet (Phase 2). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
@@ -14,7 +14,7 @@ Requires [uv](https://docs.astral.sh/uv/). It installs Python 3.12 automatically
 ```bash
 git clone <repo> ghost && cd ghost
 uv sync                      # creates .venv and installs dependencies
-cp .env.example .env         # optional for now; the API key is needed from Phase 3
+cp .env.example .env         # needed for `ghost do`: put your API key in it yourself
 uv run ghost info            # platform + configuration diagnostics
 uv run ghost info --json     # same, machine-readable
 ```
@@ -38,7 +38,7 @@ uv run ghost audit --limit 20                        # latest audit rows (data/g
 
 ## Using the desktop tools (Phase 1b, Windows)
 
-References come from the tools themselves: `list_windows` gives a window `ref` (`w:…`), `ui_tree` gives element refs (`e:…`). Input tools (`focus_window`, `invoke`, `click`, `set_value`, `type_text`) ask for approval on a real console; they refuse terminals, shells, File Explorer, Start and Search, system tools, password managers, your real browsers, VS Code and Ghost's own terminal (a fixed list, see `docs/DECISIONS.md` D17). There are no raw-coordinate clicks and no hotkeys.
+Input needs the app in `GHOST_DESKTOP_APPS` (Phase 3, decision D22). References come from the tools themselves: `list_windows` gives a window `ref` (`w:…`), `ui_tree` gives element refs (`e:…`). Input tools (`focus_window`, `invoke`, `click`, `set_value`, `type_text`) ask for approval on a real console; they refuse terminals, shells, File Explorer, Start and Search, system tools, password managers, your real browsers, VS Code and Ghost's own terminal (a fixed list, see `docs/DECISIONS.md` D17). There are no raw-coordinate clicks and no hotkeys.
 
 ```bash
 uv run ghost run-tool desktop.screen_info '{}'
@@ -50,11 +50,25 @@ uv run ghost run-tool desktop.set_value '{"element": "e:123456:42.1", "text": "h
 
 On Linux, WSL and headless sessions these tools return "needs Phase 1c". The manual Notepad check is in [docs/plans/phase-1b-acceptance.md](docs/plans/phase-1b-acceptance.md).
 
+## The agent (Phase 3)
+
+```bash
+uv run ghost llm-check                 # does the model call tools with our schemas? (2 small requests, executes nothing)
+uv run ghost do "Find all PDF files in my Downloads folder"
+```
+
+- Set `GROQ_API_KEY` and `GHOST_ALLOWED_ROOTS` in `.env` first. **Start with a scratch folder.** The full manual check is [docs/plans/phase-3-acceptance.md](docs/plans/phase-3-acceptance.md).
+- The model is an untrusted caller. It can only use the tools Ghost offers (no shell), and the same executor and policy decide, so a hijacked model gets "denied". For the model, **every read of file text or window contents asks you first**, and the prompt names the host the content will go to. File and folder names, sizes and dates are sent without asking.
+- The desktop tools are offered only for the apps in `GHOST_DESKTOP_APPS` (a JSON list of process names, empty by default). For everyone, input into an app that is not listed is denied; for the agent, so is reading it.
+- `ghost do` shows each step, then the model's summary **and Ghost's own record of what happened**. Exit codes: `0` done, `1` failed or unfinished, `2` configuration, `3` stopped by a denial or an unanswered prompt, `130` cancelled. Limits: 15 model calls, 3 failures in a row, 3 denials, 10 minutes (checked between model calls), 60,000 tokens. Ghost does not compare the summary with its record: read the record.
+- The Groq free plan for `gpt-oss-120b` is 10 requests a minute and 100 a day.
+
 ## Development
 
 ```bash
 uv run pytest                # tests
 uv run pytest -m desktop     # opt-in live tests: they drive a Ghost-owned window on your desktop (Windows)
+uv run pytest -m llm         # opt-in live tests: call the real model API with your key (about ten requests)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 ```
@@ -66,8 +80,9 @@ All settings come from environment variables or `.env` (see [.env.example](.env.
 | Variable | Purpose | Default |
 |---|---|---|
 | `GHOST_LOG_LEVEL` | Log verbosity (logs are JSON lines on stderr) | `INFO` |
-| `GROQ_API_KEY` | LLM API key (Phase 3+) | unset |
-| `GHOST_LLM_BASE_URL` | Any OpenAI-compatible endpoint | Groq |
+| `GROQ_API_KEY` | LLM API key | unset |
+| `GHOST_LLM_BASE_URL` | Any OpenAI-compatible endpoint; must be `https` (or `http` on localhost) | Groq |
+| `GHOST_DESKTOP_APPS` | JSON list of process names for desktop input and agent reads, e.g. `["notepad"]` | `[]` (none) |
 | `GHOST_AGENT_MODEL` / `GHOST_VISION_MODEL` | Model IDs | `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` |
 | `GHOST_ALLOWED_ROOTS` | JSON list of folders the agent may touch | `[]` (none) |
 

@@ -9,6 +9,8 @@ import threading
 import pytest
 from conftest import FakeApprover, make_env
 
+from ghost.config import Settings
+from ghost.executor import Executor
 from ghost.security.approval import CliApprover
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.tools import filesystem as fs_mod
@@ -497,3 +499,122 @@ def test_junction_retargeted_between_batch_items_is_denied(env, monkeypatch):
     assert (env.root / "one" / "b.txt").exists() and (env.root / "two" / "b.txt").exists()
     assert not (env.root / "moved.txt").exists()
     assert statuses(env) == ["denied"]
+
+
+# --- Phase 3: who refused, and reads asked for the agent --------------------------------------
+
+
+def agent_env(tmp_path, **kw):
+    env = make_env(tmp_path, **kw)
+    env.executor.agent_tools = frozenset({"fs.read_text", "fs.list_dir", "fs.make_dir"})
+    return env
+
+
+def test_denied_by_says_who_refused(env):
+    from ghost.security.approval import ApprovalResult
+
+    outside = env.run("fs.list_dir", {"path": str(env.outside)})
+    assert outside.denied_by == "policy"
+    env.approver.approve = False
+    assert env.run("fs.make_dir", {"path": str(env.root / "a")}).denied_by == "user"
+    env.approver.approve, env.approver.hash_override = True, "0" * 64
+    assert env.run("fs.make_dir", {"path": str(env.root / "b")}).denied_by == "policy"
+    env.approver.hash_override = None
+
+    class Away:
+        def ask(self, request):
+            return ApprovalResult(False, request.ops_hash, "timed out", unattended=True)
+
+    env.executor.approver = Away()
+    assert env.run("fs.make_dir", {"path": str(env.root / "c")}).denied_by == "timeout"
+
+    class Broken:
+        def ask(self, request):
+            raise RuntimeError("boom")
+
+    env.executor.approver = Broken()
+    assert env.run("fs.make_dir", {"path": str(env.root / "d")}).denied_by == "policy"
+    ok = env.run("fs.list_dir", {"path": str(env.root)})
+    invalid = env.run("fs.list_dir", {"path": 3})
+    assert ok.denied_by is None and invalid.denied_by is None and invalid.status == "invalid"
+
+
+def test_a_denial_found_inside_a_tool_is_a_policy_denial(tmp_path):
+    class A(ToolArgs):
+        path: FsPath.read
+
+    def run(args, ctx):
+        raise ToolError("changed", denied=True)
+
+    registry = ToolRegistry()
+    registry.register(Tool("t.denies", "d", A, RiskTier.R0, run))
+    env = make_env(tmp_path, registry)
+    obs = env.run("t.denies", {"path": str(env.root)})
+    assert obs.status == "denied" and obs.denied_by == "policy"
+
+
+def test_an_agent_read_is_asked_with_the_provider_host_and_audited_before_it_runs(tmp_path):
+    env = agent_env(tmp_path)
+    (env.root / "a.txt").write_text("hello")
+    seen = []
+    real = env.audit.record
+    env.audit.record = lambda **kw: (seen.append(kw.get("status")), real(**kw))[1]
+    obs = env.executor.execute("fs.read_text", {"path": str(env.root / "a.txt")}, caller="agent")
+    assert obs.ok and obs.data["text"] == "hello"
+    (request,) = env.approver.requests
+    assert request.source == "the AI agent"
+    assert request.ops[0].startswith("read up to 65536 bytes of text from ")
+    assert request.ops[-1] == "the content read will be sent to api.groq.com (the LLM provider)"
+    assert seen == ["started"]  # the row was written before the read, then updated
+    (row,) = env.rows()
+    assert row["caller"] == "agent" and row["approved"] == 1 and row["status"] == "ok"
+
+
+def test_an_agent_read_that_is_not_approved_returns_nothing_and_is_audited(tmp_path):
+    env = agent_env(tmp_path)
+    (env.root / "a.txt").write_text("hello")
+    env.approver.approve = False
+    obs = env.executor.execute("fs.read_text", {"path": str(env.root / "a.txt")}, caller="agent")
+    assert obs.status == "denied" and obs.denied_by == "user" and "hello" not in str(obs)
+    (row,) = env.rows()
+    assert row["status"] == "denied" and row["approved"] == 0
+
+
+def test_a_person_reading_is_not_asked_but_the_agent_listing_names_is_not_either(tmp_path):
+    env = agent_env(tmp_path)
+    (env.root / "a.txt").write_text("hello")
+    assert env.executor.execute("fs.read_text", {"path": str(env.root / "a.txt")}, caller="cli").ok
+    assert env.executor.execute("fs.list_dir", {"path": str(env.root)}, caller="agent").ok
+    assert not env.approver.requests
+
+
+def test_the_prompt_names_a_local_endpoint_with_its_port(tmp_path):
+    env = agent_env(tmp_path)
+    settings = Settings(
+        allowed_roots=[env.root], data_dir=env.data, llm_base_url="http://localhost:11434/v1"
+    )
+    executor = Executor(
+        env.registry,
+        settings,
+        env.audit,
+        env.approver,
+        agent_tools=frozenset({"fs.read_text"}),
+    )
+    (env.root / "a.txt").write_text("x")
+    executor.execute("fs.read_text", {"path": str(env.root / "a.txt")}, caller="agent")
+    assert env.approver.requests[0].ops[-1].endswith("sent to localhost:11434 (the LLM provider)")
+
+
+# --- review round 1 (A19) ------------------------------------------------------------------
+
+
+def test_text_with_a_lone_surrogate_still_gets_its_audit_row(env):
+    """The surrogate cannot be stored as UTF-8; it is written out, and the call keeps its row."""
+    a = env.executor.execute("fs.\ud800x", "{}", caller="agent")
+    b = env.executor.execute("fs.\ud801x", "{}", caller="agent")
+    raw = '{"root": "' + str(env.root) + '", "pattern": "\ud800"}'
+    c = env.executor.execute("fs.find_files", raw, caller="agent")
+    assert a.audit_id and b.audit_id and c.audit_id
+    rows = {r["id"]: r for r in env.audit.latest(10)}
+    assert rows[a.audit_id]["tool"] == "fs.\\ud800x" and rows[b.audit_id]["tool"] == "fs.\\ud801x"
+    assert "\\ud800" in rows[c.audit_id]["args_json"]

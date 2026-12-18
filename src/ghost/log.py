@@ -25,6 +25,16 @@ _SECRET_PATTERNS = [
 ]
 
 
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def scrub(text: str) -> str:
+    """Replace lone UTF-16 surrogates with a visible `\\uXXXX`. NTFS file names and model output
+    can hold them; they cannot be encoded as UTF-8 (a request body, an SQLite text value). The
+    escape keeps two different names different, which `?` or dropping the character would not."""
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
+
+
 def redact(text: str, secrets: Iterable[str] = ()) -> str:
     for value in secrets:
         if value:

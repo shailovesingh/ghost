@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 3 (LLM and agent loop),** before Phases 2 and 1c by the owner's decision (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 3 (LLM and agent loop),** before Phases 2 and 1c by the owner's decision (D20); then Phase 2 (browser). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -56,9 +56,12 @@ uv sync                      # create .venv (Python 3.12) and install deps
 uv run pytest                # tests
 uv run pytest tests/test_config.py::test_name   # one test (or -k <expr>)
 uv run pytest -m desktop     # opt-in: real desktop, Ghost-owned windows only; briefly takes focus
+uv run pytest -m llm         # opt-in: calls the real Groq API with the owner's key and quota (D25)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run ghost info --json     # platform / config diagnostics
+uv run ghost llm-check       # two small real requests: can the model call our tools? (D25)
+uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOTS)
 ```
 
 ## Code facts that span files
@@ -68,6 +71,7 @@ uv run ghost info --json     # platform / config diagnostics
 - **Logging** (`log.py`): JSON lines on **stderr**, with secret redaction on the serialized line. stdout is reserved for command output.
 - **Platform** (`platform.py`): `detect_platform()` takes `env`, `sys_platform` and `proc_version` as parameters, so tests can fake Linux/Wayland/WSL on Windows. On Windows, querying monitors **sets process DPI awareness as a side effect**. Pass `query_monitors=False` in unit tests.
 - **Adding a tool**: register it in `tools/__init__.py: default_registry()`. Its args must subclass `ToolArgs`, and every path, window or element argument must use `FsPath`, `WindowRef` or `ElementRef`, because the policy finds targets only through those markers. R2+ tools need `verify` and `describe`, and `describe` must show every argument (the approval hash covers only those lines).
+- **Agent**: only `llm.py` imports `openai`. `agent/loop.py: run_task` passes every tool call to the executor with `caller="agent"`; the policy is stricter for that caller. Tests use `tests/fake_llm.py`, and the default run blocks sockets.
 - **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
 
 ## Stack

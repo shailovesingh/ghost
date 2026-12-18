@@ -3,6 +3,7 @@ import json
 import pytest
 
 from ghost.__main__ import main
+from ghost.config import get_settings
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.storage import AuditLog
 from ghost.tools.base import FsPath, RiskTier, Tool, ToolArgs, ToolRegistry
@@ -123,3 +124,152 @@ def test_run_tool_desktop_on_a_platform_without_an_adapter(monkeypatch, tmp_path
     assert obs["error"] == "desktop tools need Phase 1c on this platform: no session"
     assert main(["run-tool", "desktop.ui_tree", json.dumps({"window": "w:1"})]) == 3
     capsys.readouterr()
+
+
+# --- Phase 3: `ghost do` and `ghost llm-check` (with a scripted model) -------------------------
+
+from fake_llm import FakeLLM, call, finish, reply  # noqa: E402
+
+
+class _Model(FakeLLM):
+    model = "fake/model"
+
+
+def _use(monkeypatch, *script):
+    llm = _Model(*script)
+    monkeypatch.setattr("ghost.__main__._make_llm", lambda settings: llm)
+    return llm
+
+
+def test_do_runs_a_read_only_task_and_prints_the_model_summary_and_ghosts_record(
+    monkeypatch, tmp_path, capsys
+):
+    root = _configure(monkeypatch, tmp_path)
+    (root / "a.pdf").write_text("x")
+    _use(
+        monkeypatch,
+        reply(call("fs__find_files", {"root": str(root), "pattern": "*.pdf"})),
+        reply(finish("done", "found a.pdf", [1])),
+    )
+    assert main(["do", "find pdfs"]) == 0
+    out = capsys.readouterr().out
+    assert "Result: DONE" in out and "found a.pdf" in out and "fs.find_files" in out
+    assert "Ghost's record" in out
+    assert main(["audit"]) == 0
+    assert "agent" in capsys.readouterr().out  # the call is in the audit log as the agent's
+
+
+def test_do_without_a_terminal_cannot_get_approvals_so_it_stops_with_exit_3(
+    monkeypatch, tmp_path, capsys
+):
+    root = _configure(monkeypatch, tmp_path)
+    _use(monkeypatch, reply(call("fs__make_dir", {"path": str(root / "new")})))
+    assert main(["do", "make a folder"]) == 3  # no console: nobody can approve
+    assert not (root / "new").exists()
+    assert "STOPPED" in capsys.readouterr().out
+
+
+def test_do_exit_code_is_1_for_a_failed_task(monkeypatch, tmp_path, capsys):
+    _configure(monkeypatch, tmp_path)
+    _use(monkeypatch, reply(finish("failed", "could not")))
+    assert main(["do", "x"]) == 1
+    capsys.readouterr()
+
+
+def test_do_needs_allowed_roots_and_a_key(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("GHOST_DATA_DIR", str(tmp_path / "data"))
+    assert main(["do", "x"]) == 2 and "GHOST_ALLOWED_ROOTS" in capsys.readouterr().err
+    _configure(monkeypatch, tmp_path)
+    get_settings.cache_clear()
+    assert main(["do", "x"]) == 2  # no key: the real _make_llm refuses
+    assert "GROQ_API_KEY" in capsys.readouterr().err
+
+
+def test_do_with_a_deny_listed_app_in_the_allow_list_fails_at_startup(
+    monkeypatch, tmp_path, capsys
+):
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("GHOST_DESKTOP_APPS", '["cmd"]')
+    assert main(["do", "x"]) == 2
+    assert "deny list" in capsys.readouterr().err
+
+
+def test_ghost_info_does_not_import_the_sdk():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from ghost.__main__ import main; main(['info', '--json']);"
+        " print('openai' in sys.modules, file=sys.stderr)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.stderr.strip().endswith("False"), done.stderr
+
+
+def test_llm_check_passes_and_fails_with_exit_codes(monkeypatch, capsys):
+    _use(
+        monkeypatch,
+        reply(call("fs__move_batch", {"moves": [{"src": "C:/s/a", "dst": "C:/s/b"}]}, id="x")),
+        reply(text="ok"),
+    )
+    assert main(["llm-check"]) == 0
+    assert "llm-check: passed" in capsys.readouterr().out
+    _use(monkeypatch, reply(text="no tool call"))
+    assert main(["llm-check"]) == 1
+    assert "FAILED" in capsys.readouterr().out
+
+
+def test_llm_check_without_a_key_is_a_configuration_error(capsys):
+    assert main(["llm-check"]) == 2
+    assert "GROQ_API_KEY" in capsys.readouterr().err
+
+
+# --- review round 1: names a console or a pipe cannot carry (A19) ---------------------------
+
+
+def _cp1252_pipe():
+    import io
+
+    raw = io.BytesIO()
+    return raw, io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+
+
+def test_do_prints_names_with_surrogates_and_foreign_letters_to_a_cp1252_pipe(
+    monkeypatch, tmp_path
+):
+    root = _configure(monkeypatch, tmp_path)
+    try:
+        (root / "bad\ud800.txt").write_text("x")
+    except (OSError, UnicodeError):
+        pytest.skip("this file system cannot hold a lone surrogate in a name")
+    (root / "\u6587\u4ef6.txt").write_text("x")  # not in cp1252
+    _use(
+        monkeypatch,
+        reply(call("fs__list_dir", {"path": str(root)})),
+        reply(call("fs__\ud800\u6587", {})),
+        reply(finish("done", "found \u6587\u4ef6", [1])),
+    )
+    out_raw, out = _cp1252_pipe()
+    err_raw, err = _cp1252_pipe()
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.stderr", err)
+    code = main(["do", "list it"])
+    out.flush()
+    text = out_raw.getvalue().decode("cp1252")
+    assert code == 0, text  # no UnicodeEncodeError anywhere
+    assert "Result: DONE" in text and "\\ud800" in text
+
+
+def test_the_approval_prompt_shows_a_surrogate_name_as_an_escape_on_a_cp1252_stream():
+    import io
+
+    from ghost.security.approval import CliApprover, make_request
+    from ghost.tools.base import RiskTier
+
+    raw, err = _cp1252_pipe()
+    request = make_request("fs.move", RiskTier.R2, ["move a\ud800 -> b"], "the AI agent")
+    result = CliApprover(
+        stdin=io.StringIO("n\n"), out=err, is_tty=lambda: True, flush=lambda: None
+    ).ask(request)
+    err.flush()
+    assert not result.approved and b"a\\ud800" in raw.getvalue()

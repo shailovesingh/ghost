@@ -47,3 +47,49 @@ def test_bad_allowed_roots_fail(monkeypatch, tmp_path, root):
     monkeypatch.setenv("GHOST_ALLOWED_ROOTS", json.dumps([root.format(tmp=tmp_path)]))
     with pytest.raises(ValidationError, match="allowed_roots"):
         Settings()
+
+
+# --- Phase 3: the desktop allow-list ----------------------------------------------------------
+
+
+def test_desktop_apps_default_to_none():
+    assert Settings().desktop_apps == []
+
+
+def test_desktop_apps_come_from_a_json_env_var_and_are_normalised(monkeypatch):
+    monkeypatch.setenv("GHOST_DESKTOP_APPS", '["Notepad.EXE", "calc", "notepad"]')
+    assert Settings().desktop_apps == ["notepad", "calc"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "cmd", "powershell", "WindowsTerminal", "explorer", "chrome", "msedge", "firefox", "Code",
+        "KeePassXC", "taskmgr", "mstsc", "osk", "regedit", "conhost", "StartMenuExperienceHost",
+    ],
+)  # fmt: skip
+def test_an_app_on_the_deny_list_cannot_be_listed(name):
+    with pytest.raises(ValidationError, match="deny list"):
+        Settings(desktop_apps=[name])
+
+
+@pytest.mark.parametrize("name", ["applicationframehost", "ApplicationFrameHost.exe", "svchost"])
+def test_generic_hosts_cannot_be_listed(name):
+    with pytest.raises(ValidationError, match="many programs"):
+        Settings(desktop_apps=[name])
+
+
+@pytest.mark.parametrize(
+    "name", ["", "  ", ".exe", "C:\\x\\notepad.exe", "a/b", "a:b", "x*", "a\nb"]
+)
+def test_names_that_are_not_process_names_are_refused(name):
+    with pytest.raises(ValidationError, match="not a process name"):
+        Settings(desktop_apps=[name])
+
+
+def test_desktop_apps_must_be_strings(monkeypatch):
+    with pytest.raises(ValidationError, match="strings"):
+        Settings(desktop_apps=[3])
+    monkeypatch.setenv("GHOST_DESKTOP_APPS", "notepad")  # not JSON
+    with pytest.raises(Exception, match="desktop_apps"):
+        Settings()

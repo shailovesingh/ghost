@@ -265,6 +265,30 @@ def stdin_is_console() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+def flush_console_input() -> None:
+    """Discard everything typed into the console but not yet read. Raises `OSError` on failure.
+
+    A no-op when stdin is not a real console (there is no type-ahead to discard then).
+    """
+    if not stdin_is_console():
+        return
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.FlushConsoleInputBuffer.argtypes = [ctypes.c_void_p]
+        if not kernel32.FlushConsoleInputBuffer(kernel32.GetStdHandle(-10)):
+            raise OSError("FlushConsoleInputBuffer failed")
+        return
+    import termios
+
+    try:
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except termios.error as e:
+        raise OSError(str(e)) from e
+
+
 def process_chain(pid: int | None = None) -> frozenset[int]:
     """`pid` (default: this process) and all its ancestors, best effort.
 

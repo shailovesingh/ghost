@@ -261,16 +261,17 @@ def test_element_renamed_during_the_prompt_is_denied(denv, fake):
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "message"),
     [
-        {"name": "Renamed"},
-        {"automation_id": "999"},
-        {"control_type": "Button"},
-        {"pid": 555},
-        {"process_name": "other"},
+        ({"name": "Renamed"}, "changed since it was approved"),
+        ({"automation_id": "999"}, "changed since it was approved"),
+        ({"control_type": "Button"}, "changed since it was approved"),
+        ({"pid": 555}, "changed since it was approved"),
+        # a different program: refused by the allow-list before the identity is even compared
+        ({"process_name": "other"}, "is now denied"),
     ],
 )
-def test_element_changed_just_before_acting_is_denied_and_audited(denv, fake, change):
+def test_element_changed_just_before_acting_is_denied_and_audited(denv, fake, change, message):
     """The window between the re-resolve and the run: the tool's own re-check catches it."""
     real_record = denv.audit.record
 
@@ -282,7 +283,7 @@ def test_element_changed_just_before_acting_is_denied_and_audited(denv, fake, ch
 
     denv.audit.record = swap_then_record
     obs = denv.run("desktop.set_value", {"element": ELEMENT, "text": "x"})
-    assert obs.status == "denied" and "changed since it was approved" in obs.error
+    assert obs.status == "denied" and message in obs.error
     assert not [c for c in fake.calls if c[0] == "set_value"]
     assert last_row(denv)["status"] == "denied"
 

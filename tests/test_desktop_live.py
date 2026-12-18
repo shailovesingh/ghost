@@ -137,6 +137,38 @@ def test_set_value_then_read_back(env, start_target):
     assert "hello from ghost" in request.ops[0] and "python" in request.ops[0]
 
 
+def test_the_allow_list_is_enforced_on_a_real_window(tmp_path, start_target):
+    """With nothing listed, input is refused for everyone and the agent sees nothing; listing
+    the helper's process (python) allows exactly that. Nothing is ever typed here."""
+    target = start_target()
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "opened").mkdir()
+    closed = make_env(tmp_path / "closed", desktop_apps=())
+    closed.approver.approve = False  # a regression would be refused here, not typed
+    closed.executor.agent_tools = frozenset({"desktop.list_windows", "desktop.ui_tree"})
+    edit = find(tree(closed, target), automation_id="100")  # a person may still read it
+    for caller in ("cli", "agent"):
+        obs = closed.executor.execute(
+            "desktop.set_value", {"element": edit["ref"], "text": "x"}, caller=caller
+        )
+        assert obs.status == "denied" and not closed.approver.requests
+    listing = closed.executor.execute("desktop.list_windows", {"limit": 200}, caller="agent")
+    assert listing.status == "denied" or target.title not in str(listing.data)
+    if listing.ok:
+        assert listing.data["hidden_windows"] >= 1
+    assert closed.executor.execute(
+        "desktop.ui_tree", {"window": target.ref}, caller="agent"
+    ).denied_by
+    assert find(tree(closed, target), automation_id="100")["value"] in ("", None)
+
+    opened = make_env(tmp_path / "opened", desktop_apps=("python",))
+    opened.executor.agent_tools = frozenset({"desktop.list_windows"})
+    obs = opened.executor.execute("desktop.list_windows", {"limit": 200}, caller="agent")
+    assert obs.ok, obs.error
+    assert target.title in [w.get("title") for w in obs.data["windows"]]
+    assert opened.approver.requests[0].source == "the AI agent"  # a window listing is asked
+
+
 def test_type_text_then_read_back_including_syntax_characters(env, start_target):
     target = start_target()
     edit = find(tree(env, target), automation_id="100")

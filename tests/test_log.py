@@ -45,3 +45,15 @@ def test_exception_traceback_included():
 
 def test_redact_leaves_normal_text_alone():
     assert redact("move report.pdf to Documents") == "move report.pdf to Documents"
+
+
+def test_scrub_writes_lone_surrogates_out_and_keeps_different_ones_different():
+    from ghost.log import scrub
+
+    assert scrub("bad\ud800.txt") == "bad\\ud800.txt"
+    assert scrub("bad\ud800.txt") != scrub("bad\ud801.txt")
+    assert scrub("a\udc80b\udfffc") == "a\\udc80b\\udfffc"
+    assert (
+        scrub("plain \u00e9 \u6587 \U0001f600") == "plain \u00e9 \u6587 \U0001f600"
+    )  # not touched
+    scrub("x\ud800").encode("utf-8")  # encodable

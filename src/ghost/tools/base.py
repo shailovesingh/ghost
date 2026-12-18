@@ -247,6 +247,11 @@ class Interrupted(ToolError):
         self.reason = reason
 
 
+# Callers that are a person (or a test) at the keyboard. Every other caller, including a value
+# nobody has heard of, is treated as the model: the strict rules are the default (fail closed).
+TRUSTED_CALLERS = frozenset({"cli", "test"})
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """Everything a tool (or the policy) may use. Tools never read settings themselves."""
@@ -254,12 +259,23 @@ class ToolContext:
     roots: tuple[Path, ...]
     cancel: CancelToken
     deadline: float  # time.monotonic() value
+    caller: str  # "cli", "agent" or "test"; required, so no context is built without one
     denied: tuple[Path, ...] = ()  # always off limits (e.g. the data dir)
     # arg location -> what the policy approved: a resolved path, or a desktop target identity
     decided: Mapping[str, str] = field(default_factory=dict)
     data_dir: Path | None = None  # Ghost's own data (the screenshot folder lives here)
     desktop_factory: Callable[[], DesktopAdapter] | None = None  # lazy: built on first use
     ghost_pids: frozenset[int] = frozenset()  # this process and its ancestors (desktop policy)
+    # GHOST_DESKTOP_APPS, normalised (empty: no desktop input at all, and no desktop reads for
+    # the agent)
+    desktop_apps: frozenset[str] = frozenset()
+    # The tools the agent may call (empty: none). Checked by the policy, so a model that names a
+    # registered tool the loop did not offer is still refused.
+    agent_tools: frozenset[str] = frozenset()
+
+    @property
+    def is_agent(self) -> bool:
+        return self.caller not in TRUSTED_CALLERS
 
     def desktop(self) -> DesktopAdapter:
         if self.desktop_factory is None:
@@ -301,6 +317,9 @@ class Verification(BaseModel):
 
 
 Status = Literal["ok", "error", "denied", "invalid", "cancelled"]
+# Who refused: the deterministic policy (or a re-check inside a tool), the person at the prompt,
+# or nobody answered the prompt (timeout, no console). The agent loop stops on the last one.
+DeniedBy = Literal["policy", "user", "timeout"]
 
 
 class Observation(BaseModel):
@@ -313,6 +332,7 @@ class Observation(BaseModel):
     error: str | None = None
     verified: bool | None = None  # None: nothing to verify
     audit_id: int | None = None
+    denied_by: DeniedBy | None = None  # set only when status == "denied"
 
 
 # --- tools and registry -------------------------------------------------------------------

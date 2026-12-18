@@ -134,3 +134,38 @@ def test_stdin_is_console_off_windows_uses_isatty(monkeypatch):
     assert p.stdin_is_console() is False
     monkeypatch.setattr(p.sys, "stdin", None)
     assert p.stdin_is_console() is False
+
+
+def test_flush_console_input_does_nothing_when_stdin_is_not_a_console(monkeypatch):
+    """There is no type-ahead to discard on a pipe or file, and nothing may be touched."""
+    from ghost import platform as p
+
+    monkeypatch.setattr(p, "stdin_is_console", lambda: False)
+    assert p.flush_console_input() is None
+
+
+def test_flush_console_input_off_windows_discards_pending_input_with_termios(monkeypatch):
+    import types
+
+    from ghost import platform as p
+
+    calls = []
+
+    class TermiosError(Exception):
+        pass
+
+    def tcflush(fd, queue):
+        if fd == 99:
+            raise TermiosError("not a tty")
+        calls.append((fd, queue))
+
+    fake = types.SimpleNamespace(tcflush=tcflush, TCIFLUSH=0, error=TermiosError)
+    monkeypatch.setitem(sys.modules, "termios", fake)
+    monkeypatch.setattr(p.sys, "platform", "linux")
+    monkeypatch.setattr(p, "stdin_is_console", lambda: True)
+    monkeypatch.setattr(p.sys, "stdin", types.SimpleNamespace(fileno=lambda: 7))
+    p.flush_console_input()
+    assert calls == [(7, 0)]
+    monkeypatch.setattr(p.sys, "stdin", types.SimpleNamespace(fileno=lambda: 99))
+    with pytest.raises(OSError, match="not a tty"):
+        p.flush_console_input()
