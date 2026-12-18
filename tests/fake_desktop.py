@@ -33,6 +33,7 @@ def make_window(
         "rect": WIN_RECT,
         "monitor": 0,
         "is_foreground": False,
+        "hosts_shell_browser": False,
     }
     return WindowInfo(**(base | kw))
 

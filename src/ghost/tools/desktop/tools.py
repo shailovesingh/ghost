@@ -4,8 +4,9 @@ Reads (R0/R1) run straight away. Every input tool (R2) follows the same three st
 
 1. the policy resolves the `WindowRef`/`ElementRef` and applies the deny rules (security/desktop);
 2. the user approves the identity line of the target and, for text, the full escaped text;
-3. just before acting the tool looks the target up *again* and refuses if its identity line
-   differs from the approved one ("changed since it was approved"), then acts, then verifies.
+3. just before acting the tool looks the target up *again*, applies the deny rules to it once
+   more, and refuses if its identity line differs from the approved one ("changed since it was
+   approved"); then it acts, then verifies.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from ghost.security.desktop import (
     readable_process,
 )
 from ghost.tools.base import (
+    DesktopAction,
     ElementRef,
     RiskTier,
     Tool,
@@ -68,10 +70,22 @@ def _element_view(e: ElementInfo) -> dict[str, Any]:
     return data
 
 
-def _recheck(ctx: ToolContext, loc: str, kind: Literal["window", "element"], ref: str):
-    """Look the target up again and compare it with what was approved (decision D14 binding)."""
+def _recheck(
+    ctx: ToolContext,
+    loc: str,
+    kind: Literal["window", "element"],
+    ref: str,
+    action: DesktopAction,
+):
+    """Look the target up again: apply the deny rules to what is there *now* and compare it
+    with what was approved (decision D14 binding). The identity line does not carry every
+    property the rules read (file browser, class chain, password), so the rules run again."""
     adapter = ctx.desktop()
     window, element = lookup_target(adapter, kind, ref)  # ToolError if it is gone
+    try:
+        check_target(window, element, action, ctx.ghost_pids)
+    except TargetDenied as e:
+        raise ToolError(f"{kind} is now denied: {e}", denied=True) from None
     if ctx.decided.get(loc) != describe_target(window, element):
         raise ToolError(f"{kind} changed since it was approved", denied=True)
     return adapter, window, element
@@ -200,7 +214,7 @@ class FocusArgs(ToolArgs):
 
 
 def _focus(args: FocusArgs, ctx: ToolContext) -> dict[str, Any]:
-    adapter, _, _ = _recheck(ctx, "window", "window", args.window)
+    adapter, _, _ = _recheck(ctx, "window", "window", args.window, "focus")
     adapter.focus(args.window)
     return {"window": args.window}
 
@@ -233,7 +247,7 @@ def _usable(element: ElementInfo) -> None:
 
 
 def _invoke(args: InvokeArgs, ctx: ToolContext) -> dict[str, Any]:
-    adapter, _, element = _recheck(ctx, "element", "element", args.element)
+    adapter, _, element = _recheck(ctx, "element", "element", args.element, "invoke")
     _usable(element)
     if "invoke" not in element.patterns:
         raise ToolError("element does not support Invoke; use desktop.click")
@@ -259,7 +273,7 @@ def _describe_cover(hit: ElementInfo | None) -> str:
 
 
 def _click(args: ClickArgs, ctx: ToolContext) -> dict[str, Any]:
-    adapter, _, element = _recheck(ctx, "element", "element", args.element)
+    adapter, _, element = _recheck(ctx, "element", "element", args.element, "click")
     _usable(element)
     if element.rect.empty:
         raise ToolError("element has no on-screen area")
@@ -300,7 +314,7 @@ class SetValueArgs(ToolArgs):
 
 
 def _set_value(args: SetValueArgs, ctx: ToolContext) -> dict[str, Any]:
-    adapter, _, element = _recheck(ctx, "element", "element", args.element)
+    adapter, _, element = _recheck(ctx, "element", "element", args.element, "set_value")
     _usable(element)
     if "value" not in element.patterns:
         raise ToolError("element has no Value pattern; use desktop.type_text")
@@ -331,7 +345,7 @@ class TypeTextArgs(ToolArgs):
 
 
 def _type_text(args: TypeTextArgs, ctx: ToolContext) -> dict[str, Any]:
-    adapter, _, element = _recheck(ctx, "element", "element", args.element)
+    adapter, _, element = _recheck(ctx, "element", "element", args.element, "type_text")
     _usable(element)
     if not element.focusable:
         raise ToolError("element cannot take keyboard focus; try desktop.set_value")

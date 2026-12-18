@@ -527,3 +527,51 @@ Probes: seven dialog variants, each in my own `python` process on an empty temp 
 1. **The owner's Notepad acceptance** (`docs/plans/phase-1b-acceptance.md`) has not been run. It is part of the phase's acceptance, and it is the only check of Notepad itself and of a desktop prompt on a real console.
 2. **A16–A18** can go in now as a small change or be carried into the next phase. A17's required field should land before the Phase 1c adapter is written.
 3. **The allow-list decision** comes before Phase 3.
+
+## Round 5 (2026-12-18)
+
+**Verdict: APPROVED** (A17 and A18 fixed, no new findings; A16, MINOR, stays open by the owner's choice).
+
+Scope: only the uncommitted follow-up on top of `ff2bb7a`.
+
+### Verification (run by the reviewer)
+
+```
+uv run ruff check .          -> All checks passed!
+uv run ruff format --check . -> 53 files already formatted
+uv run pytest -q             -> 895 passed, 1 skipped, 19 deselected in 8.84s
+uv run pytest -m desktop -q  -> 18 passed, 1 skipped, 896 deselected in 14.79s   (run alone)
+                                SKIPPED test_desktop_live.py:198: Windows' foreground rules refused the focus change here
+```
+
+These match the reported numbers. The two-window focus test skipped in my run. I did not see the 19-pass run the developer reports.
+
+### Findings
+
+| ID | Status | How I checked |
+|---|---|---|
+| A17 failed scan | **Fixed** | Round-4 probe again, with the real `EnumChildWindows`: a dead handle now gives `True` (was `False`). With a callback that raises, all 15 top-level windows that have children give `True`, including the 13 that a normal scan clears. A normal scan flags 2 of 221 top-level windows, so the stricter code has not started flagging everything. `hosts_shell_browser` has no default any more |
+| A18 re-check | **Fixed** | Round-4 probe again, through the real executor with the fake adapter, for all five tools: see below |
+| A16 older pickers | **Open**, MINOR | Left to the Phase 3 allow-list decision. PROJECT_BRAIN names both dialogs |
+
+A18, each property switched on right after the `started` audit row:
+
+| Change | focus_window | invoke | click | set_value | type_text |
+|---|---|---|---|---|---|
+| none | acts | acts | acts | acts | acts |
+| `hosts_shell_browser` | denied | denied | denied | denied | denied |
+| `is_password` | acts | acts | acts | denied | denied |
+| address band in `host_classes` | acts | denied | denied | denied | denied |
+
+The "acts" cells in the last two rows are correct: the password rule covers only text actions, and `focus_window` has no element to check.
+
+**Each caller passes its own action.** I recorded what `_recheck` hands to `check_target`: `focus`, `invoke`, `click`, `set_value` and `type_text`, each from its own tool, matching the markers in `tools/base.py`.
+
+**Docs match the code.** The "fails closed" wording is now true, the A17 and A18 limitations are gone, and the older pickers and the "can't press Cancel" consequence are listed.
+
+### Still open for the owner
+
+- **The Notepad acceptance** (`docs/plans/phase-1b-acceptance.md`) is still listed as to do in PROJECT_BRAIN, before the merge. My approval does not replace it: no review round has tested Notepad, or a desktop approval prompt on a real console.
+- **The allow-list decision** (with A16) comes before an LLM or any batch desktop approval is connected.
+
+My probe script is deleted, nothing was typed, clicked or focused by it, and no window titles are recorded.

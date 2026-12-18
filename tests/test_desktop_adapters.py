@@ -345,9 +345,11 @@ def test_ancestor_classes_refuse_a_walk_that_does_not_reach_the_window():
         adapter._ancestor_classes(loop, 100)
 
 
-def _win32_with_children(classes: list[str]):
+def _win32_with_children(classes: list[str], alive: bool = True, broken_at: int | None = None):
     """A `_Win32` whose EnumChildWindows walks fake children (handle = index) of the given
-    window classes, calling the callback until it says stop."""
+    window classes, calling the callback until it says stop. Like ctypes, it swallows an
+    exception raised by the callback and simply stops. `broken_at`: the child whose class
+    lookup raises. `alive`: what IsWindow says about the window afterwards."""
     from types import SimpleNamespace
 
     from ghost.tools.desktop.windows import _Win32
@@ -357,11 +359,20 @@ def _win32_with_children(classes: list[str]):
 
     def enum_children(_hwnd, callback, _lparam):
         for handle in range(len(classes)):
-            if not callback(handle, 0):
-                break
+            try:
+                if not callback(handle, 0):
+                    break
+            except Exception:
+                break  # what ctypes does with an exception in a callback
+
+    def class_name(handle):
+        if handle == broken_at:
+            raise OSError("GetClassNameW failed")
+        return classes[handle]
 
     w.user32 = SimpleNamespace(EnumChildWindows=enum_children)
-    w.class_name = lambda handle: classes[handle]
+    w.exists = lambda hwnd: alive
+    w.class_name = class_name
     return w
 
 
@@ -387,3 +398,38 @@ def test_a_window_too_big_to_scan_counts_as_a_browser_fail_closed():
 
     assert _win32_with_children(["Edit"] * (_BROWSER_SCAN_CAP + 1)).hosts_shell_browser(1) is True
     assert _win32_with_children(["Edit"] * _BROWSER_SCAN_CAP).hosts_shell_browser(1) is False
+
+
+def test_a_window_that_is_gone_counts_as_a_browser_fail_closed():
+    """EnumChildWindows on a dead handle visits nothing, which must not read as "no browser"."""
+    assert _win32_with_children([], alive=False).hosts_shell_browser(100) is True
+    assert _win32_with_children(["Edit"], alive=False).hosts_shell_browser(100) is True
+
+
+@pytest.mark.parametrize("broken_at", [0, 1, 2])
+def test_an_error_inside_the_scan_counts_as_a_browser_fail_closed(broken_at):
+    """ctypes swallows an exception in the callback and stops the scan early: a browser that
+    comes after the failure would be missed, so the failure itself is the answer."""
+    w = _win32_with_children(["Edit", "Static", "Button", "SHELLDLL_DefView"], broken_at=broken_at)
+    assert w.hosts_shell_browser(100) is True
+
+
+def test_window_info_must_say_whether_it_hosts_a_browser():
+    """No default: an adapter that forgets to look cannot silently report "no browser"."""
+    from pydantic import ValidationError
+
+    from ghost.tools.desktop import Rect, WindowInfo
+
+    fields = dict(
+        ref="w:1",
+        title="t",
+        class_name="c",
+        pid=1,
+        process_name="p",
+        rect=Rect(left=0, top=0, right=1, bottom=1),
+        monitor=0,
+        is_foreground=False,
+    )
+    with pytest.raises(ValidationError, match="hosts_shell_browser"):
+        WindowInfo(**fields)
+    assert WindowInfo(**fields, hosts_shell_browser=True).hosts_shell_browser is True

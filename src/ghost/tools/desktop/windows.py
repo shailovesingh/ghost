@@ -188,21 +188,23 @@ class _Win32:
 
     def hosts_shell_browser(self, hwnd: int) -> bool:
         """Does the top-level window contain a shell file browser (descendant window of class
-        `SHELLDLL_DefView` or `Address Band Root`)? Bounded; True when in doubt (fail closed)."""
+        `SHELLDLL_DefView` or `Address Band Root`)? Bounded, and True whenever the answer is in
+        doubt: too many windows, an error inside the scan, or a window that vanished."""
         state = {"seen": 0, "hit": False}
 
         def visit(child: int, _lparam: int) -> bool:
+            # ctypes swallows an exception raised in a callback and just stops the scan, so
+            # anything that goes wrong here is recorded as a hit before it can be lost.
+            state["hit"] = True
             state["seen"] += 1
-            if (
-                state["seen"] > _BROWSER_SCAN_CAP
-                or self.class_name(child).lower() in _BROWSER_CLASSES
-            ):
-                state["hit"] = True
-                return False  # stop: found, or too big to vouch for
-            return True
+            if state["seen"] <= _BROWSER_SCAN_CAP:
+                found = self.class_name(child).lower() in _BROWSER_CLASSES
+                state["hit"] = found
+                return not found
+            return False  # too big to vouch for
 
         self.user32.EnumChildWindows(hwnd, self._enum_proc(visit), 0)
-        return state["hit"]
+        return state["hit"] or not self.exists(hwnd)
 
     def exists(self, hwnd: int) -> bool:
         return bool(self.user32.IsWindow(hwnd))

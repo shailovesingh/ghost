@@ -287,6 +287,47 @@ def test_element_changed_just_before_acting_is_denied_and_audited(denv, fake, ch
     assert last_row(denv)["status"] == "denied"
 
 
+@pytest.mark.parametrize(
+    ("tool", "args", "change"),
+    [
+        # properties the identity line does not carry: only the rules, run again, see them
+        ("desktop.set_value", {"text": "x"}, "browser"),
+        ("desktop.type_text", {"text": "x"}, "browser"),
+        ("desktop.click", {}, "browser"),
+        ("desktop.invoke", {}, "browser"),
+        ("desktop.focus_window", {}, "browser"),
+        ("desktop.set_value", {"text": "x"}, "password"),
+        ("desktop.type_text", {"text": "x"}, "password"),
+        ("desktop.set_value", {"text": "x"}, "address_band"),
+        ("desktop.type_text", {"text": "x"}, "address_band"),
+        ("desktop.click", {}, "address_band"),
+        ("desktop.invoke", {}, "address_band"),
+    ],
+)
+def test_a_rule_that_starts_to_apply_just_before_acting_denies_it(denv, fake, tool, args, change):
+    """A18: the target is looked up again at the moment of acting, so the deny rules run
+    again on what is found. Each change is made right after the `started` audit row."""
+    real_record = denv.audit.record
+
+    def change_then_record(**kw):
+        row = real_record(**kw)
+        if kw.get("status") == "started":
+            if change == "browser":
+                fake.win["w:1"] = fake.win["w:1"].model_copy(update={"hosts_shell_browser": True})
+            elif change == "password":
+                fake.els[ELEMENT] = make_element(is_password=True)
+            else:
+                fake.els[ELEMENT] = make_element(host_classes=["NotesWindow", "Address Band Root"])
+        return row
+
+    denv.audit.record = change_then_record
+    target = {"window": "w:1"} if tool == "desktop.focus_window" else {"element": ELEMENT}
+    obs = denv.run(tool, target | args)
+    assert obs.status == "denied" and "is now denied" in obs.error, obs
+    assert not fake.calls  # nothing was done to the target
+    assert [r["status"] for r in denv.rows()] == ["denied"]  # exactly one audit row
+
+
 def test_window_moved_just_before_focus_is_denied(denv, fake):
     real_record = denv.audit.record
 

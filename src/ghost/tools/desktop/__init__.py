@@ -80,9 +80,9 @@ class WindowInfo(BaseModel):
     monitor: int | None
     is_foreground: bool
     # True when the window contains a shell file browser (an Open/Save/folder dialog): it
-    # browses the whole disk, so the policy refuses input there. Adapters that cannot tell
-    # must say True (fail closed).
-    hosts_shell_browser: bool = False
+    # browses the whole disk, so the policy refuses input there. Required, so that every
+    # adapter must answer; one that cannot tell must say True (fail closed).
+    hosts_shell_browser: bool
 
 
 class ElementInfo(BaseModel):
