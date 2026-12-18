@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 1b (Windows desktop).** PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 3 (LLM and agent loop),** before Phases 2 and 1c by the owner's decision (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -109,7 +109,7 @@ User → Interface → Agent loop ↔ LLM
 | Tier | Examples | Default |
 |---|---|---|
 | R0 observe-meta | system info, list dir, file metadata | auto, audited |
-| R1 observe-content | read file (size-capped), page text, local screenshot | auto in scope; **sending a screenshot to a cloud model = ask** |
+| R1 observe-content | read file (size-capped), page text, local screenshot | auto in scope for a person (CLI); **ask when the agent is the caller**, because content goes to the LLM provider (D21); **sending a screenshot to a cloud model = ask** |
 | R2 reversible change | mkdir, move/rename without overwrite, navigate, click/type | ask (batch approval allowed, bound to the exact op list) |
 | R3 consequential | delete (Recycle Bin/Trash only), overwrite, form submit, send message, purchase, system settings | always ask, per action |
 | R4 forbidden | arbitrary shell, paths outside allowed roots, credential stores, registry/dconf writes | deny |
