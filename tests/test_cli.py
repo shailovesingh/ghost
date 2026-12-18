@@ -105,3 +105,21 @@ def test_run_tool_exit_code_for_path_exceptions_inside_a_tool(monkeypatch, tmp_p
     assert main(["run-tool", "t.raises", json.dumps({"path": str(root)})]) == code
     rows = AuditLog(tmp_path / "data" / "ghost.db").latest(10)
     assert [r["status"] for r in rows] == ["denied" if code == 3 else "error"]
+
+
+def test_tools_lists_the_desktop_tools(capsys):
+    assert main(["tools"]) == 0
+    out = capsys.readouterr().out
+    assert "desktop.type_text" in out and "desktop.screenshot" in out and "R1" in out
+
+
+def test_run_tool_desktop_on_a_platform_without_an_adapter(monkeypatch, tmp_path, capsys):
+    from ghost.tools.desktop.unsupported import UnsupportedAdapter
+
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setattr("ghost.executor.get_adapter", lambda: UnsupportedAdapter("no session"))
+    assert main(["run-tool", "desktop.screen_info", "{}"]) == 1
+    obs = json.loads(capsys.readouterr().out)
+    assert obs["error"] == "desktop tools need Phase 1c on this platform: no session"
+    assert main(["run-tool", "desktop.ui_tree", json.dumps({"window": "w:1"})]) == 3
+    capsys.readouterr()

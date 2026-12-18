@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phase 1a (secured file tools).** Ghost can list, find, read, create folders and move files inside the folders you allow, through one executor that validates, asks, verifies and audits. No LLM, desktop or browser yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phase 1b (Windows desktop).** Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can list windows, read the UI Automation tree, take local screenshots and operate UI *elements* (invoke, click, set a value, type), all through one executor that validates, asks, verifies and audits. No LLM or browser yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
@@ -36,10 +36,25 @@ uv run ghost audit --limit 20                        # latest audit rows (data/g
 - Mutating tools (R2) show the exact operations and ask `y/N` on the terminal. Anything but `y` is a deny, as is a timeout. If stdin is not a terminal it denies immediately; there is no `--yes` flag.
 - Ctrl+C stops a running batch before its next item; a second Ctrl+C aborts.
 
+## Using the desktop tools (Phase 1b, Windows)
+
+References come from the tools themselves: `list_windows` gives a window `ref` (`w:…`), `ui_tree` gives element refs (`e:…`). Input tools (`focus_window`, `invoke`, `click`, `set_value`, `type_text`) ask for approval on a real console; they refuse terminals, shells, File Explorer, Start and Search, system tools, password managers, your real browsers, VS Code and Ghost's own terminal (a fixed list, see `docs/DECISIONS.md` D17). There are no raw-coordinate clicks and no hotkeys.
+
+```bash
+uv run ghost run-tool desktop.screen_info '{}'
+uv run ghost run-tool desktop.list_windows '{}'
+uv run ghost run-tool desktop.ui_tree '{"window": "w:123456", "max_depth": 6}'
+uv run ghost run-tool desktop.screenshot '{}'          # PNG under data/screenshots (newest 50 kept)
+uv run ghost run-tool desktop.set_value '{"element": "e:123456:42.1", "text": "hello"}'
+```
+
+On Linux, WSL and headless sessions these tools return "needs Phase 1c". The manual Notepad check is in [docs/plans/phase-1b-acceptance.md](docs/plans/phase-1b-acceptance.md).
+
 ## Development
 
 ```bash
 uv run pytest                # tests
+uv run pytest -m desktop     # opt-in live tests: they drive a Ghost-owned window on your desktop (Windows)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 ```

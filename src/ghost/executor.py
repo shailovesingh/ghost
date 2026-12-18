@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
 from ghost.config import Settings
+from ghost.platform import process_chain
 from ghost.security.approval import Approver, make_request
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
@@ -32,6 +35,7 @@ from ghost.tools.base import (
     ToolError,
     ToolRegistry,
 )
+from ghost.tools.desktop import DesktopAdapter, get_adapter
 
 __all__ = ["CancelToken", "Executor"]
 
@@ -90,6 +94,8 @@ class Executor:
         *,
         cancel: CancelToken | None = None,
         timeout_s: float = 60.0,
+        desktop: Callable[[], DesktopAdapter] | None = None,
+        ghost_pids: frozenset[int] | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
@@ -98,6 +104,11 @@ class Executor:
         self._roots = tuple(settings.allowed_roots)
         self._denied = (settings.data_dir,)  # holds the audit DB
         self._timeout_s = timeout_s
+        self._data_dir = settings.data_dir
+        # Lazy: the desktop adapter is built only when a desktop tool needs it.
+        self._desktop = desktop or get_adapter
+        # This process and its ancestors: the desktop policy never allows input into them.
+        self._ghost_pids = process_chain() if ghost_pids is None else ghost_pids | {os.getpid()}
 
     def _context(self, decided: dict[str, str] | None = None) -> ToolContext:
         return ToolContext(
@@ -106,6 +117,9 @@ class Executor:
             deadline=time.monotonic() + self._timeout_s,
             denied=self._denied,
             decided=decided or {},
+            data_dir=self._data_dir,
+            desktop_factory=self._desktop,
+            ghost_pids=self._ghost_pids,
         )
 
     # -- public -------------------------------------------------------------------------

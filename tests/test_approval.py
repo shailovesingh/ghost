@@ -108,3 +108,51 @@ def test_printable_keeps_normal_text():
     from ghost.security.approval import printable
 
     assert printable("move C:\\a b\\résumé.txt -> D") == "move C:\\a b\\résumé.txt -> D"
+
+
+# --- the console check (Phase 1b carry-over) -------------------------------------------------
+
+
+def test_default_check_is_the_platform_console_check(monkeypatch):
+    """Without an injected check, a stdin that is not a real console denies before any prompt."""
+    monkeypatch.setattr("ghost.security.approval.stdin_is_console", lambda: False)
+    out = io.StringIO()
+    result = CliApprover(stdin=io.StringIO("y\n"), out=out).ask(request())
+    assert not result.approved and "terminal" in result.reason
+    assert "Approve?" not in out.getvalue()
+    monkeypatch.setattr("ghost.security.approval.stdin_is_console", lambda: True)
+    assert CliApprover(stdin=io.StringIO("y\n"), out=io.StringIO()).ask(request()).approved
+
+
+def test_nul_and_pipes_are_not_a_console():
+    """On Windows `isatty()` is True for NUL; the real console check must not be fooled."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from ghost.platform import stdin_is_console;"
+        " print(stdin_is_console(), file=sys.stderr)"
+    )
+    for stdin in (subprocess.DEVNULL, subprocess.PIPE):
+        done = subprocess.run(
+            [sys.executable, "-c", code], stdin=stdin, capture_output=True, text=True
+        )
+        assert done.stderr.strip() == "False", (stdin, done.stderr)
+
+
+def test_approving_through_the_real_approver_with_nul_stdin_is_denied(tmp_path):
+    import subprocess
+    import sys
+
+    code = (
+        "import io, sys\n"
+        "from ghost.security.approval import CliApprover, make_request\n"
+        "from ghost.tools.base import RiskTier\n"
+        "request = make_request('fs.move', RiskTier.R2, ['move a -> b'])\n"
+        "r = CliApprover(out=io.StringIO()).ask(request)\n"
+        "print(r.approved, r.reason, file=sys.stderr)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True
+    )
+    assert done.stderr.strip().startswith("False stdin is not a terminal"), done.stderr

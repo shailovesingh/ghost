@@ -11,8 +11,9 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
+from ghost.security.desktop import TargetDenied, resolve_target
 from ghost.security.paths import PathDenied
-from ghost.tools.base import RiskTier, Tool, ToolContext, iter_path_args
+from ghost.tools.base import RiskTier, Tool, ToolContext, iter_path_args, iter_target_args
 
 
 class Verdict(StrEnum):
@@ -25,7 +26,9 @@ class Verdict(StrEnum):
 class Decision:
     verdict: Verdict
     reason: str
-    # Every FsPath argument as resolved now: location -> resolved path string.
+    # Every FsPath, WindowRef and ElementRef argument as resolved now: location -> the resolved
+    # path, or the identity line of the desktop target. The approval text is built from these,
+    # and the tool re-resolves just before acting and compares (`ToolContext.decided`).
     paths: dict[str, str] = field(default_factory=dict)
 
 
@@ -43,6 +46,11 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
         except PathDenied as e:
             return Decision(Verdict.DENY, f"{loc}: {e.reason}")
         paths[loc] = str(resolved)
+    for loc, marker, ref in iter_target_args(args):
+        try:
+            paths[loc] = resolve_target(ctx.desktop, marker, ref, ctx.ghost_pids)
+        except TargetDenied as e:
+            return Decision(Verdict.DENY, f"{loc}: {e.reason}")
 
     if tool.risk <= RiskTier.R1:
         return Decision(Verdict.ALLOW, f"{tool.risk.name} within allowed roots", paths)

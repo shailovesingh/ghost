@@ -171,3 +171,146 @@ def test_supported_shapes_register():
 def test_wider_path_like_names_must_be_fspath(name):
     model = type("M", (ToolArgs,), {"__annotations__": {name: str}})
     assert unmarked_path_fields(model) == [f"M.{name}"]
+
+
+# --- Phase 1b: A11, desktop markers, the every-argument approval check -----------------------
+
+
+def test_args_model_must_subclass_toolargs():
+    """A11: a plain BaseModel (with extra="allow") would hide extra keys from the policy."""
+    from pydantic import BaseModel, ConfigDict
+
+    class Loose(BaseModel):
+        model_config = ConfigDict(extra="allow")
+
+    with pytest.raises(ValueError, match="must subclass ToolArgs"):
+        ToolRegistry().register(Tool("x.loose", "d", Loose, RiskTier.R0, lambda a, c: {}))
+    with pytest.raises(ValueError, match="must subclass ToolArgs"):
+        ToolRegistry().register(Tool("x.none", "d", None, RiskTier.R0, lambda a, c: {}))
+
+
+@pytest.mark.parametrize(
+    "name", ["window", "element", "hwnd", "handle", "src_window", "element_ref"]
+)
+def test_window_and_element_like_names_must_use_the_markers(name):
+    model = type("M", (ToolArgs,), {"__annotations__": {name: str}})
+    assert unmarked_path_fields(model) == [f"M.{name}"]
+    with pytest.raises(ValueError, match="WindowRef/ElementRef"):
+        ToolRegistry().register(Tool("x.bad", "d", model, RiskTier.R0, lambda a, c: {}))
+
+
+def test_window_and_element_refs_register_and_are_found():
+    from ghost.tools.base import ElementRef, WindowRef, iter_target_args
+
+    class Item(ToolArgs):
+        element: ElementRef.click
+
+    class Args(ToolArgs):
+        window: WindowRef.read
+        other: WindowRef.focus | None = None
+        items: list[Item]
+
+    assert unmarked_path_fields(Args) == []
+    args = Args(window="w:1", items=[Item(element="e:1:2")])
+    assert [(loc, m.kind, m.action, v) for loc, m, v in iter_target_args(args)] == [
+        ("window", "window", "read", "w:1"),
+        ("items[0].element", "element", "click", "e:1:2"),
+    ]
+    both = Args(window="w:1", other="w:2", items=[])
+    assert [loc for loc, _, _ in iter_target_args(both)] == ["window", "other"]
+
+
+def test_a_marked_target_must_be_a_str():
+    from ghost.tools.base import WindowRef
+
+    class Bad(ToolArgs):
+        window: WindowRef.read
+
+    Bad.model_fields["window"].annotation = int
+    assert "WindowRef/ElementRef must be a str" in unmarked_path_fields(Bad)[0]
+
+
+def test_malformed_refs_fail_validation():
+    from ghost.tools.desktop.tools import ClickArgs, FocusArgs
+
+    with pytest.raises(ValueError):
+        ClickArgs(element="w:1")
+    with pytest.raises(ValueError):
+        FocusArgs(window="e:1:2")
+
+
+def test_desktop_tools_are_registered_with_the_planned_tiers():
+    tiers = {t.name: t.risk.name for t in default_registry().all() if t.name.startswith("desktop.")}
+    assert tiers == {
+        "desktop.screen_info": "R0",
+        "desktop.list_windows": "R1",
+        "desktop.ui_tree": "R1",
+        "desktop.screenshot": "R1",
+        "desktop.focus_window": "R2",
+        "desktop.invoke": "R2",
+        "desktop.click": "R2",
+        "desktop.set_value": "R2",
+        "desktop.type_text": "R2",
+    }
+
+
+# For every R2+ tool: a valid base call, and variants that each change one argument. The
+# approval hash covers only describe(), so every argument that changes behaviour must show.
+_BASE = "w:1"
+_VARIANTS: dict[str, tuple[dict, list[dict]]] = {
+    "fs.make_dir": ({"path": "a", "parents": False}, [{"path": "b"}, {"parents": True}]),
+    "fs.move": ({"src": "a", "dst": "b"}, [{"src": "c"}, {"dst": "c"}]),
+    "fs.move_batch": (
+        {"moves": [{"src": "a", "dst": "b"}]},
+        [
+            {"moves": [{"src": "c", "dst": "b"}]},
+            {"moves": [{"src": "a", "dst": "c"}]},
+            {"moves": [{"src": "a", "dst": "b"}, {"src": "c", "dst": "d"}]},
+            {"moves": [{"src": "c", "dst": "d"}, {"src": "a", "dst": "b"}]},
+        ],
+    ),
+    "desktop.focus_window": ({"window": "w:1"}, [{"window": "w:2"}]),
+    "desktop.invoke": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
+    "desktop.click": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
+    "desktop.set_value": (
+        {"element": "e:1:2", "text": "hello"},
+        [{"element": "e:1:3"}, {"text": "hellp"}, {"text": "hello "}, {"text": "HELLO"}],
+    ),
+    "desktop.type_text": (
+        {"element": "e:1:2", "text": "hello"},
+        [{"element": "e:1:3"}, {"text": "hellp"}, {"text": "hello "}, {"text": "hello\n"}],
+    ),
+}
+
+
+def _paths(args):
+    """What the policy would hand describe(): one distinct string per resolved argument."""
+    from ghost.tools.base import iter_target_args
+
+    found = [(loc, raw) for loc, _, raw in iter_path_args(args)]
+    found += [(loc, raw) for loc, _, raw in iter_target_args(args)]
+    return {loc: f"<{raw}>" for loc, raw in found}
+
+
+def test_every_r2_tool_has_variants_for_every_argument():
+    mutating = {t.name for t in default_registry().all() if t.risk >= RiskTier.R2}
+    assert mutating == set(_VARIANTS), "a new R2+ tool needs entries in _VARIANTS"
+    for tool in default_registry().all():
+        if tool.name in _VARIANTS:
+            base, variants = _VARIANTS[tool.name]
+            changed = {k for v in variants for k in v}
+            assert changed == set(tool.args_model.model_fields), (
+                f"{tool.name}: every argument must be changed by some variant"
+            )
+
+
+@pytest.mark.parametrize("name", sorted(_VARIANTS))
+def test_changing_any_argument_changes_the_approval_text(name):
+    tool = default_registry().get(name)
+    base, variants = _VARIANTS[name]
+    base_args = tool.args_model(**base)
+    base_lines = tool.describe(base_args, _paths(base_args))
+    assert base_lines
+    for change in variants:
+        args = tool.args_model(**(base | change))
+        assert tool.describe(args, _paths(args)) != base_lines, f"{name}: {change} is invisible"

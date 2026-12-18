@@ -70,7 +70,7 @@ def _info(settings: Settings, as_json: bool) -> int:
 
 def _tools() -> int:
     for tool in default_registry().all():
-        print(f"{tool.name:<14} {tool.risk.name}  {tool.description}")
+        print(f"{tool.name:<22} {tool.risk.name}  {tool.description}")
     return 0
 
 
@@ -78,7 +78,7 @@ def _audit(settings: Settings, secret: str, limit: int) -> int:
     for row in AuditLog(settings.data_dir / "ghost.db", [secret]).latest(limit):
         verified = {None: "-", 0: "no", 1: "yes"}[row["verified"]]
         print(
-            f"#{row['id']} {row['ts']} {row['caller']:<5} {row['tool']:<14} {row['status']:<9}"
+            f"#{row['id']} {row['ts']} {row['caller']:<5} {row['tool']:<22} {row['status']:<9}"
             f" decision={row['decision']} approved={row['approved']} verified={verified}"
             + (f" error={row['error']}" if row["error"] else "")
         )

@@ -67,3 +67,70 @@ def test_real_windows_monitors_are_physical_pixels():
     # Once the process is DPI aware, Windows stops virtualizing sizes:
     # the primary screen width must match what we report.
     assert ctypes.windll.user32.GetSystemMetrics(0) == primary.width
+
+
+# --- Phase 1b: DPI helpers, the console check, the process chain -----------------------------
+
+
+def test_ensure_dpi_awareness_makes_the_process_per_monitor_aware():
+    import sys
+
+    from ghost.platform import dpi_awareness, ensure_dpi_awareness
+
+    ensure_dpi_awareness()
+    ensure_dpi_awareness()  # idempotent
+    assert dpi_awareness() == ("per-monitor" if sys.platform == "win32" else "not-applicable")
+
+
+def test_process_chain_contains_this_process_and_its_parent():
+    import os
+
+    from ghost.platform import process_chain
+
+    chain = process_chain()
+    assert os.getpid() in chain and os.getppid() in chain
+
+
+def test_process_chain_of_an_unknown_pid_is_just_itself():
+    from ghost.platform import process_chain
+
+    assert process_chain(2_000_000_000) == frozenset({2_000_000_000})
+
+
+def test_linux_parent_parses_proc_stat_with_awkward_names(monkeypatch):
+    from ghost import platform as p
+
+    monkeypatch.setattr(p, "_read_text", lambda path: "123 (my (weird) name) S 77 123 123 0 -1")
+    assert p._linux_parent(123) == 77
+    monkeypatch.setattr(p, "_read_text", lambda path: "")
+    assert p._linux_parent(123) is None
+
+
+def test_process_chain_walks_a_simulated_linux_tree(monkeypatch):
+    from ghost import platform as p
+
+    tree = {10: 9, 9: 5, 5: 1, 1: 0}
+    monkeypatch.setattr(p.sys, "platform", "linux")
+    monkeypatch.setattr(p, "_linux_parent", tree.get)
+    assert p.process_chain(10) == frozenset({10, 9, 5, 1})
+    tree[1] = 10  # a pid-reuse cycle must terminate
+    assert p.process_chain(10) == frozenset({10, 9, 5, 1})
+
+
+def test_stdin_is_console_off_windows_uses_isatty(monkeypatch):
+    import io
+
+    from ghost import platform as p
+
+    monkeypatch.setattr(p.sys, "platform", "linux")
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(p.sys, "stdin", Tty())
+    assert p.stdin_is_console() is True
+    monkeypatch.setattr(p.sys, "stdin", io.StringIO())
+    assert p.stdin_is_console() is False
+    monkeypatch.setattr(p.sys, "stdin", None)
+    assert p.stdin_is_console() is False

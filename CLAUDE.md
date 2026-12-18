@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 0 (Foundation).** The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 1b (Windows desktop).** PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -55,18 +55,20 @@ Only the orchestrator commits and pushes, and only to the phase branch, never di
 uv sync                      # create .venv (Python 3.12) and install deps
 uv run pytest                # tests
 uv run pytest tests/test_config.py::test_name   # one test (or -k <expr>)
+uv run pytest -m desktop     # opt-in: real desktop, Ghost-owned windows only; briefly takes focus
 uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run ghost info --json     # platform / config diagnostics
 ```
 
-## Code facts that span files (Phase 0)
+## Code facts that span files
 
 - **Settings** (`config.py`): `get_settings()` is `lru_cache`d. Env prefix `GHOST_`, plus the `GROQ_API_KEY` alias. `allowed_roots` must be existing absolute dirs, or startup fails. The CLI turns a `ValidationError` into exit code 2.
 - **Test isolation** (`tests/conftest.py`, autouse): it strips every `GHOST_*`/`GROQ_*` env var, `chdir`s to `tmp_path` (so no `.env` is read) and clears the settings cache. In tests, set config with `monkeypatch.setenv` and call `main([...])` directly.
 - **Logging** (`log.py`): JSON lines on **stderr**, with secret redaction on the serialized line. stdout is reserved for command output.
 - **Platform** (`platform.py`): `detect_platform()` takes `env`, `sys_platform` and `proc_version` as parameters, so tests can fake Linux/Wayland/WSL on Windows. On Windows, querying monitors **sets process DPI awareness as a side effect**. Pass `query_monitors=False` in unit tests.
-- `tools/system.py` is a plain function for now. It becomes an R0 executor tool in Phase 1a. The executor, policy and audit log do not exist yet.
+- **Adding a tool**: register it in `tools/__init__.py: default_registry()`. Its args must subclass `ToolArgs`, and every path, window or element argument must use `FsPath`, `WindowRef` or `ElementRef`, because the policy finds targets only through those markers. R2+ tools need `verify` and `describe`, and `describe` must show every argument (the approval hash covers only those lines).
+- **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
 
 ## Stack
 

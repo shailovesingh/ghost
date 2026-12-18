@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TextIO
 
+from ghost.platform import stdin_is_console
 from ghost.tools.base import CancelToken, RiskTier
 
 
@@ -55,8 +56,10 @@ class Approver(Protocol):
 class CliApprover:
     """Asks on the terminal. Everything except an explicit 'y' is a deny (decision D14).
 
-    The prompt goes to stderr so stdout stays clean for JSON output. If stdin is not a
-    terminal it denies immediately: piped input can never approve anything.
+    The prompt goes to stderr so stdout stays clean for JSON output. If stdin is not a real
+    console it denies immediately: piped input, files and the Windows `NUL` device (which
+    `isatty()` reports as a TTY) can never approve anything. `is_tty` replaces the console
+    check in tests.
     """
 
     def __init__(
@@ -71,7 +74,7 @@ class CliApprover:
         self._stdin = stdin
         self._out = out
         self._timeout = timeout
-        self._is_tty = is_tty
+        self._is_console = is_tty or stdin_is_console
         self._cancel = cancel
 
     def ask(self, request: ApprovalRequest) -> ApprovalResult:
@@ -82,8 +85,7 @@ class CliApprover:
             print(f"Denied: {why}", file=out)
             return ApprovalResult(False, request.ops_hash, why)
 
-        tty = self._is_tty() if self._is_tty else bool(stdin and stdin.isatty())
-        if not tty:
+        if not self._is_console():
             return deny("stdin is not a terminal, so approval cannot be given")
 
         print(f"\nApproval required: {printable(request.tool)} ({request.risk.name})", file=out)

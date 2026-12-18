@@ -14,11 +14,14 @@ from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from ghost.security.paths import PathDenied, resolve_in_roots
+
+if TYPE_CHECKING:  # only for annotations: tools.desktop imports this module
+    from ghost.tools.desktop import DesktopAdapter
 
 # --- risk tiers (see the table in CLAUDE.md) ---------------------------------------------
 
@@ -55,22 +58,101 @@ class ToolArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-def iter_path_args(model: BaseModel, prefix: str = "") -> Iterator[tuple[str, str, str]]:
-    """Yield `(location, mode, raw_value)` for every FsPath in `model`, nested ones included."""
+# --- desktop-typed arguments --------------------------------------------------------------
+
+DesktopAction = Literal["read", "focus", "invoke", "click", "set_value", "type_text"]
+
+
+@dataclass(frozen=True)
+class TargetArg:
+    """Marker for a window or element reference. The policy resolves it (like `PathArg`)."""
+
+    kind: Literal["window", "element"]
+    action: DesktopAction
+
+
+# The shapes are fixed by the adapter: `w:<hwnd>` and `e:<hwnd>:<runtime id>`. Validating them
+# here means a malformed reference is an "invalid arguments" error, not an adapter crash.
+_WINDOW_REF = StringConstraints(pattern=r"^w:\d{1,20}$", max_length=24)
+_ELEMENT_REF = StringConstraints(
+    pattern=r"^e:\d{1,20}:-?\d{1,12}(\.-?\d{1,12}){0,30}$", max_length=400
+)
+
+
+class WindowRef:
+    """`str` plus a `TargetArg` marker: the argument names a top-level window."""
+
+    read = Annotated[str, TargetArg("window", "read"), _WINDOW_REF]
+    focus = Annotated[str, TargetArg("window", "focus"), _WINDOW_REF]
+
+
+class ElementRef:
+    """`str` plus a `TargetArg` marker: the argument names a UI Automation element."""
+
+    invoke = Annotated[str, TargetArg("element", "invoke"), _ELEMENT_REF]
+    click = Annotated[str, TargetArg("element", "click"), _ELEMENT_REF]
+    set_value = Annotated[str, TargetArg("element", "set_value"), _ELEMENT_REF]
+    type_text = Annotated[str, TargetArg("element", "type_text"), _ELEMENT_REF]
+
+
+def _marker_of(info: Any, marker_type: type) -> Any:
+    """The marker of `marker_type` on a field: directly in its metadata, or on the `str` member
+    of an `Optional[Annotated[str, marker]]` (Pydantic leaves the marker inside the union)."""
+    for m in info.metadata:
+        if isinstance(m, marker_type):
+            return m
+    ann = info.annotation
+    if get_origin(ann) is Union or get_origin(ann) is UnionType:
+        for member in get_args(ann):
+            if get_origin(member) is Annotated:
+                for m in member.__metadata__:
+                    if isinstance(m, marker_type):
+                        return m
+    return None
+
+
+def _is_str_or_optional_str(ann: Any) -> bool:
+    if ann is str:
+        return True
+    if get_origin(ann) is Union or get_origin(ann) is UnionType:
+        members = [a for a in get_args(ann) if a is not type(None)]
+        return len(members) == 1 and (
+            members[0] is str
+            or (get_origin(members[0]) is Annotated and get_args(members[0])[0] is str)
+        )
+    return False
+
+
+def _iter_marked(model: BaseModel, marker_type: type, prefix: str = "") -> Iterator[Any]:
+    """Yield `(location, marker, value)` for every field carrying `marker_type`, walking nested
+    models and lists of models. A `None` value (an unset optional argument) is skipped."""
     for name, info in type(model).model_fields.items():
         value = getattr(model, name)
-        marker = next((m for m in info.metadata if isinstance(m, PathArg)), None)
+        marker = _marker_of(info, marker_type)
         if marker is not None:
-            yield f"{prefix}{name}", marker.mode, value
+            if value is not None:
+                yield f"{prefix}{name}", marker, value
         elif isinstance(value, BaseModel):
-            yield from iter_path_args(value, f"{prefix}{name}.")
+            yield from _iter_marked(value, marker_type, f"{prefix}{name}.")
         elif isinstance(value, list):
             for i, item in enumerate(value):
                 if isinstance(item, BaseModel):
-                    yield from iter_path_args(item, f"{prefix}{name}[{i}].")
+                    yield from _iter_marked(item, marker_type, f"{prefix}{name}[{i}].")
+
+
+def iter_path_args(model: BaseModel, prefix: str = "") -> Iterator[tuple[str, str, str]]:
+    """Yield `(location, mode, raw_value)` for every FsPath in `model`, nested ones included."""
+    for loc, marker, value in _iter_marked(model, PathArg, prefix):
+        yield loc, marker.mode, value
+
+
+def iter_target_args(model: BaseModel, prefix: str = "") -> Iterator[tuple[str, TargetArg, str]]:
+    """Yield `(location, marker, raw_ref)` for every WindowRef/ElementRef in `model`."""
+    yield from _iter_marked(model, TargetArg, prefix)
 
 
 _PATHISH_NAME = re.compile(r"path|dir|root|src|dst|file|folder|target|dest")
+_TARGETISH_NAME = re.compile(r"window|element|hwnd|handle")
 
 
 def _is_args_model(ann: Any) -> bool:
@@ -97,11 +179,13 @@ def unmarked_path_fields(model: type[BaseModel]) -> list[str]:
     """Registration guard, an allow-list: it returns a problem for every field that is not
     one of the shapes the policy can inspect, so unknown shapes fail closed.
 
-    Allowed: a field-level `FsPath` (on a `str`); plain scalars, `Literal`, `Enum` and
+    Allowed: a field-level `FsPath` (on a `str`); a `WindowRef`/`ElementRef` (on a `str` or an
+    optional `str`); plain scalars, `Literal`, `Enum` and
     list/Optional of those; a `ToolArgs` subclass or `list[ToolArgs subclass]`, checked
     recursively. Everything else (tuple, dict, TypedDict, dataclass, NamedTuple, type aliases,
     `list[FsPath]`, ...) could hide a path from `iter_path_args`. Names that look like paths
-    must also be `FsPath`.
+    must be `FsPath`, and names that look like windows or elements must be `WindowRef` or
+    `ElementRef`.
     """
     problems = []
     for name, info in model.model_fields.items():
@@ -110,7 +194,10 @@ def unmarked_path_fields(model: type[BaseModel]) -> list[str]:
         if any(isinstance(m, PathArg) for m in info.metadata):
             if ann is not str:
                 problems.append(f"{where} (FsPath must be a plain str)")
-        elif _PATHISH_NAME.search(name):
+        elif _marker_of(info, TargetArg) is not None:
+            if not _is_str_or_optional_str(ann):
+                problems.append(f"{where} (WindowRef/ElementRef must be a str, or a str or None)")
+        elif _PATHISH_NAME.search(name) or _TARGETISH_NAME.search(name):
             problems.append(where)
         elif _plain_ok(ann):
             pass
@@ -168,7 +255,16 @@ class ToolContext:
     cancel: CancelToken
     deadline: float  # time.monotonic() value
     denied: tuple[Path, ...] = ()  # always off limits (e.g. the data dir)
-    decided: Mapping[str, str] = field(default_factory=dict)  # arg location -> approved path
+    # arg location -> what the policy approved: a resolved path, or a desktop target identity
+    decided: Mapping[str, str] = field(default_factory=dict)
+    data_dir: Path | None = None  # Ghost's own data (the screenshot folder lives here)
+    desktop_factory: Callable[[], DesktopAdapter] | None = None  # lazy: built on first use
+    ghost_pids: frozenset[int] = frozenset()  # this process and its ancestors (desktop policy)
+
+    def desktop(self) -> DesktopAdapter:
+        if self.desktop_factory is None:
+            raise ToolError("no desktop adapter is configured")
+        return self.desktop_factory()
 
     def check(self) -> None:
         """Call between units of work. Timeouts are cooperative (decision D11)."""
@@ -247,8 +343,13 @@ class ToolRegistry:
     def register(self, tool: Tool) -> None:
         if tool.name in self._tools:
             raise ValueError(f"duplicate tool name: {tool.name}")
+        if not (isinstance(tool.args_model, type) and issubclass(tool.args_model, ToolArgs)):
+            raise ValueError(f"{tool.name}: args_model must subclass ToolArgs")
         if bad := unmarked_path_fields(tool.args_model):
-            raise ValueError(f"{tool.name}: path-like fields must be FsPath: {bad}")
+            raise ValueError(
+                f"{tool.name}: path-like fields must be FsPath, window/element-like fields "
+                f"WindowRef/ElementRef: {bad}"
+            )
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> Tool | None:

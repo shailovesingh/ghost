@@ -5,8 +5,10 @@ description = "Personal AI computer-use agent (Windows-first, Linux-ready)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "mss>=10.2 ; sys_platform == 'win32'",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
+    "uiautomation>=2.0.29 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -31,3 +33,6 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Desktop tests drive a real window on the live desktop; run them with `pytest -m desktop`.
+addopts = "-m 'not desktop'"
+markers = ["desktop: drives a Ghost-owned window on the live Windows desktop (opt-in)"]

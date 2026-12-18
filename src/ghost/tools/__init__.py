@@ -6,8 +6,10 @@ from ghost.tools.base import ToolRegistry
 def default_registry() -> ToolRegistry:
     """All built-in tools."""
     from ghost.tools import filesystem, system
+    from ghost.tools.desktop import tools as desktop
 
     registry = ToolRegistry()
     system.register(registry)
     filesystem.register(registry)
+    desktop.register(registry)
     return registry

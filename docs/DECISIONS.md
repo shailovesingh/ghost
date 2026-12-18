@@ -19,6 +19,11 @@ Short decision records. Change a decision only by proposing it, getting approval
 | D12 | **Audit before act**: for R2+ tools the `started` audit row is written before running; if it can't be written, the tool doesn't run | Best-effort logging allows unaudited mutations | 2026-12-17 |
 | D13 | **Moves are same-volume only and never overwrite.** Cross-volume moves (copy, verify, remove source) come later | `shutil.move` moves *into* an existing directory and silently copies across volumes | 2026-12-17 |
 | D14 | **Non-TTY stdin denies every approval; there is no `--yes` flag** | An auto-approve flag is one flag away from an agent approving itself | 2026-12-17 |
+| D15 | The Windows UI Automation library is **`uiautomation`** (with `mss` for screenshots), imported only by `tools/desktop/windows.py` | `pywinauto`: heavier (`pywin32`, `six`), a `SyntaxWarning` on Python 3.12, last release Jan 2025. Raw `comtypes`: a few hundred more lines for the same thing | 2026-12-17 |
+| D16 | **Elements, not coordinates.** No raw-coordinate input in 1b; `desktop.click` targets an element, after an occlusion check. No key combinations or hotkeys | `click_at(x, y)`: the least reliable method and the hardest to approve meaningfully. Hotkeys: Win+R or Ctrl+Shift+Esc reach R3/R4 actions in one keystroke | 2026-12-17 |
+| D17 | A **fixed deny list** for desktop targets (`security/desktop.py`), including no input into terminals, system tools, the user's real browsers and VS Code | A configurable list: one setting away from typing into a terminal | 2026-12-17 |
+| D18 | `invoke` and `click` report **`verified: null`** ("effect not checked; observe with `desktop.ui_tree`"). `set_value`, `type_text` and `focus_window` verify by reading back | Claiming success because no exception was raised. Inventing per-app post-conditions | 2026-12-17 |
+| D19 | The **developer and architect agents may run `pytest -m desktop`** on the live desktop. Those tests drive only the Ghost-owned `tests/helpers/target_window.py`, but `type_text`, `focus_window` and `click` briefly take focus or move the pointer | Owner-only desktop runs: slower review loop | 2026-12-17 |
 
 ## Known risks
 
