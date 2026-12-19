@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 2 (browser),** built and architect-approved on branch `phase-2`; the live run with the real model and the owner's acceptance are still open. Phase 3 (LLM and agent loop) was done before it by the owner's decision (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 2 (browser),** built and architect-approved on branch `phase-2`; the owner's acceptance is still open. Phase 3 (LLM and agent loop) was done before it by the owner's decision (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 

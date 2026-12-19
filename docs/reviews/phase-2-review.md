@@ -470,3 +470,46 @@ This run proves the chain from the model to a real site. It proves nothing about
 - **Step 4 (file, then web):** the refusal must come **without** a prompt.
 - **Step 5 (Ctrl+C):** check Task Manager and the profile folder, not only the exit code.
 - **Everywhere:** does the prompt stay readable with a real form? If you catch yourself pressing `y` without reading, say so. That is a finding too.
+
+## Round 4 (A61 only, 2026-12-19)
+
+**Verdict: APPROVED** (open: 1 MINOR, texts only, fix before the merge; 1 NIT)
+
+Scope: the uncommitted diff on top of `ea1047a` in `agent/loop.py`, `tests/test_agent_loop.py` and §2.20f of the learning guide. Extra round, approved by the owner according to the orchestrator.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 82 files already formatted |
+| `pytest -q` | 1584 passed, 1 skipped, 122 deselected |
+| Breakages in scratch copies | 3, all caught: old `loop.py` (2 tests fail), error text unquoted (3 fail), old reminder (1 fails) |
+| Browser, desktop, model | Not run, as asked |
+
+### The questions
+
+- **Provider's error (A35):** still bounded, quoted and labelled as data. I fed the quoting 5,000 characters, line breaks with a fake "SYSTEM:" line, control characters and backslashes. The result always stayed one quoted line, cut at 300 characters (at most 606 once escaped).
+- **Claiming `done` without evidence (D23):** still holds. `_judge_finish` is unchanged: cited calls must exist, have succeeded and not have failed their check. `done` without evidence is still accepted only as "the model cited no evidence", with Ghost's record below it. The new text says "**if** you were answering the user" and gives no outcome.
+- **Can a page use it?** It gains nothing new. The message is fixed text. A page can at most provoke a refused reply, and then the model is asked to finish, which a hijacked model could do anyway. Three failures in a row still end the task.
+- **Tests:** meaningful. They check the wording, that no second tool call runs, and that cited evidence is accepted. They can't show that the model obeys, and the guide says so.
+
+### New findings
+
+### A62 [MINOR] Some texts don't match what the live run showed
+- Where and what:
+  1. `LEARNING_GUIDE.md` §2.20f: "In an **offline** replay". By `PROJECT_BRAIN.md`, only the page was local; the replay made about 20 real model requests. Say "in a replay with the real model and a local copy of the page", and add "small samples".
+  2. §2.20f, `PROJECT_BRAIN.md:71` and the docstring of the new test say the model **opened** the page a second time. The log (`PROJECT_BRAIN.md:188`) says that second `browser.open` was **denied**. Say "asked to open".
+  3. §2.20f states as fact what the model "wanted". That is a likely explanation from the replay. Say "probably".
+  4. `LEARNING_GUIDE.md:185` and `PROJECT_BRAIN.md:96` and `:108` still say that `tool_use_failed` was never seen from the real service. The live run showed it.
+  5. `PROJECT_BRAIN.md:71`: "Today's message says only ..." is out of date once A61 is committed. If the 3 of 4 came from a shorter wording than the final one, say that too.
+- **(a) Fix before the merge.** Text only, no new review needed.
+- Why it matters: the owner will repeat this story in interviews, and "offline" and "opened" are easy to disprove.
+
+### A63 [NIT] The new message doesn't mention evidence
+- Where: `src/ghost/agent/loop.py:222`
+- "Put the answer in summary" may lead the model to leave out `evidence`. The result would then honestly say "the model cited no evidence", so this isn't a security problem. The system prompt and the tool description do ask for it.
+- **(b)** Watch for it in the live runs. Only if it happens, add "and the audit_id numbers in evidence".
+
+### Commit `ea1047a`
+
+The changes to `CLAUDE.md`, `README.md`, `ROADMAP.md` and the acceptance step are correct, and so is the new sentence for A57 and A58. The failed live run is reported honestly. A59 is fixed. Only the old lines in A62 (4) were missed.

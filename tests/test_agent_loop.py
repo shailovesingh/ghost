@@ -172,6 +172,14 @@ def test_text_without_a_tool_call_is_reminded_once(aenv):
     assert "call the finish tool" in llm.seen[1][-1]["content"]
 
 
+def test_the_reminder_after_text_says_the_answer_goes_into_the_summary_of_finish(aenv):
+    """A61: the model answers in plain text; it must learn where the answer belongs."""
+    llm = FakeLLM(reply(text="the answer is 42"), reply(finish("done", "42")))
+    run(aenv, llm)
+    told = llm.seen[1][-1]["content"]
+    assert "finish" in told and "summary" in told
+
+
 def test_text_twice_ends_the_task_unfinished(aenv):
     r = run(aenv, FakeLLM(reply(text="a"), reply(text="b")))
     assert r.status == "unfinished" and r.exit_code == 1 and "never called finish" in r.reason
@@ -679,6 +687,29 @@ def test_a_provider_rejection_of_a_tool_call_is_told_to_the_model_which_then_cor
     assert r.status == "done" and r.model_calls == 2 + 1  # the rejected request counts
     told = llm.seen[1][-1]
     assert told["role"] == "user" and "Failed to call a function" in told["content"]
+
+
+def test_after_a_refused_reply_the_model_is_told_to_answer_through_finish_not_to_repeat_a_call(
+    aenv,
+):
+    """A61: live, the model answered in text after a successful read, the provider refused the
+    reply, and the old message ("check the tool name") made it ask to open the page again."""
+    (aenv.root / "a.txt").write_text("x")
+    refused = api_error("tool_rejected", "Failed to call a function. name=finish]")
+    llm = FakeLLM(
+        reply(call("fs__list_dir", {"path": str(aenv.root)})),
+        refused,
+        reply(finish("done", "one file: a.txt", [1])),
+    )
+    r = run(aenv, llm)
+    assert r.status == "done" and not r.answer_only and r.evidence == [1]
+    assert [a.tool for a in r.actions] == ["fs.list_dir"]  # no second tool call
+    told = llm.seen[2][-1]
+    assert told["role"] == "user"
+    assert "refused your last reply before anything ran" in told["content"]
+    assert "call the finish tool and put the answer in summary" in told["content"]
+    assert "do not repeat a call that already worked" in told["content"]
+    assert json.dumps("Failed to call a function. name=finish]") in told["content"]
 
 
 def test_repeated_provider_rejections_count_as_failures_in_a_row(aenv):
