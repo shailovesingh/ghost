@@ -148,7 +148,10 @@ def run_task(
     out = out if out is not None else sys.stdout
     offered = [t for n in sorted(executor.agent_tools) if (t := registry.get(n)) is not None]
     tools, by_model = build_tools(offered)
-    history = History.start(system_prompt(executor.roots, sorted(executor.desktop_apps)), task)
+    executor.end_task()  # a new task starts with no approved sites and a clear private-data flag
+    history = History.start(
+        system_prompt(executor.roots, sorted(executor.desktop_apps), executor.web.enabled), task
+    )
     timed = _TimedApprover(executor.approver, clock)
     started = clock()
 
@@ -342,6 +345,10 @@ def run_task(
         return result("unfinished", f"stopped by an unexpected error ({type(e).__name__})")
     finally:
         executor.approver = timed.inner
+        try:  # close the browser, delete its profile: the record must be printed even if this fails
+            executor.end_task()
+        except (Exception, KeyboardInterrupt):
+            log.exception("ending the task failed")
 
 
 def _stop(status: Status, reason: str) -> TaskResult:

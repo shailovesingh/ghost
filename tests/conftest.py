@@ -5,6 +5,8 @@ import pytest
 
 from ghost.config import get_settings
 
+_REAL_CONNECT = socket.socket.connect  # saved before any test patches it
+
 
 @pytest.fixture(autouse=True)
 def isolated_env(request, monkeypatch, tmp_path):
@@ -29,6 +31,18 @@ def isolated_env(request, monkeypatch, tmp_path):
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def loopback(monkeypatch):
+    """For tests that run a local server: `connect` works for 127.0.0.1 and ::1 only."""
+
+    def connect(self, address):
+        if address[0] not in ("127.0.0.1", "::1"):
+            raise RuntimeError(f"the network is off in tests (only loopback): {address[0]}")
+        return _REAL_CONNECT(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
 
 
 # --- shared fixtures for the Phase 1a tests -------------------------------------------------

@@ -11,9 +11,17 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
+from ghost.security.browser import WebDenied, current_page, resolve_web, tool_denial
 from ghost.security.desktop import TargetDenied, resolve_target
 from ghost.security.paths import PathDenied
-from ghost.tools.base import RiskTier, Tool, ToolContext, iter_path_args, iter_target_args
+from ghost.tools.base import (
+    RiskTier,
+    Tool,
+    ToolContext,
+    iter_path_args,
+    iter_target_args,
+    iter_web_args,
+)
 
 
 class Verdict(StrEnum):
@@ -33,6 +41,9 @@ class Decision:
     # True when what the tool reads will be sent to the LLM provider (an agent's R1 read): the
     # approval text must say so (decision D21).
     egress: bool = False
+    # Sites this decision approves once the owner says yes (an `open` or a `follow_link`): the
+    # executor adds them to the task's approved sites (decision D27).
+    approves: tuple[str, ...] = ()
 
 
 def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decision:
@@ -51,6 +62,9 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
     if agent and tool.name not in ctx.agent_tools:
         return Decision(Verdict.DENY, "this tool is not available to the agent")
 
+    if reason := tool_denial(tool.name, ctx.web):  # the browser is off, or private data was read
+        return Decision(Verdict.DENY, reason)
+
     paths: dict[str, str] = {}
     for loc, mode, raw in iter_path_args(args):
         try:
@@ -66,6 +80,26 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
         except TargetDenied as e:
             return Decision(Verdict.DENY, f"{loc}: {e.reason}")
 
+    approves: list[str] = []
+    for loc, web_marker, web_value in iter_web_args(args):
+        try:
+            resolved = resolve_web(ctx.web, web_marker, web_value)
+        except WebDenied as e:
+            return Decision(Verdict.DENY, f"{loc}: {e.reason}")
+        paths[loc] = resolved.identity
+        if resolved.approves:
+            approves.append(resolved.approves)
+
+    is_browser = tool.name.startswith("browser.")
+    if is_browser and tool.risk <= RiskTier.R1:
+        # D27: reading the page that is open needs no new question, but only on a site the owner
+        # approved, checked on the live page (it can have moved since the last call), for everyone.
+        try:
+            current_page(ctx.web)
+        except WebDenied as e:
+            return Decision(Verdict.DENY, e.reason)
+        return Decision(Verdict.ALLOW, "R1 read of a site the owner approved", paths)
+
     if tool.risk <= RiskTier.R0 or (tool.risk == RiskTier.R1 and not agent):
         return Decision(Verdict.ALLOW, f"{tool.risk.name} within allowed roots", paths)
     if tool.risk == RiskTier.R1:
@@ -73,4 +107,11 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
         if tool.describe is None:  # nothing to show in the prompt: refuse rather than ask blind
             return Decision(Verdict.DENY, "an agent read needs a description for the approval")
         return Decision(Verdict.ASK, "R1 read for the agent requires approval", paths, egress=True)
-    return Decision(Verdict.ASK, f"{tool.risk.name} requires approval", paths)
+    # A browser step that loads a page sends the page's text to the provider (when the agent asked).
+    return Decision(
+        Verdict.ASK,
+        f"{tool.risk.name} requires approval",
+        paths,
+        egress=agent and tool.sends_page_text,
+        approves=tuple(approves),
+    )

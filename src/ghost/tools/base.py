@@ -20,7 +20,8 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from ghost.security.paths import PathDenied, resolve_in_roots
 
-if TYPE_CHECKING:  # only for annotations: tools.desktop imports this module
+if TYPE_CHECKING:  # only for annotations: tools.desktop and tools.browser import this module
+    from ghost.tools.browser import WebState
     from ghost.tools.desktop import DesktopAdapter
 
 # --- risk tiers (see the table in CLAUDE.md) ---------------------------------------------
@@ -95,6 +96,40 @@ class ElementRef:
     type_text = Annotated[str, TargetArg("element", "type_text"), _ELEMENT_REF]
 
 
+# --- web-typed arguments ------------------------------------------------------------------
+
+WebAction = Literal["open", "link", "click", "fill"]
+
+
+@dataclass(frozen=True)
+class WebArg:
+    """Marker for an address the agent wrote (`url`) or an element of the page (`ref`). The policy
+    resolves it (like `PathArg` and `TargetArg`): addresses are parsed and checked, references are
+    looked up in the live page and turned into an identity line."""
+
+    kind: Literal["url", "ref"]
+    action: WebAction
+
+
+# Element references come from `browser.read` (`e12`, or `f2e7` inside a frame).
+_WEB_REF = StringConstraints(pattern=r"^(f\d{1,4})?e\d{1,7}$", max_length=16)
+_WEB_URL = StringConstraints(min_length=1, max_length=500)
+
+
+class WebUrl:
+    """`str` plus a `WebArg` marker: an address the agent wants to open."""
+
+    open = Annotated[str, WebArg("url", "open"), _WEB_URL]
+
+
+class WebRef:
+    """`str` plus a `WebArg` marker: the reference of an element on the current page."""
+
+    link = Annotated[str, WebArg("ref", "link"), _WEB_REF]
+    click = Annotated[str, WebArg("ref", "click"), _WEB_REF]
+    fill = Annotated[str, WebArg("ref", "fill"), _WEB_REF]
+
+
 def _marker_of(info: Any, marker_type: type) -> Any:
     """The marker of `marker_type` on a field: directly in its metadata, or on the `str` member
     of an `Optional[Annotated[str, marker]]` (Pydantic leaves the marker inside the union)."""
@@ -151,8 +186,14 @@ def iter_target_args(model: BaseModel, prefix: str = "") -> Iterator[tuple[str, 
     yield from _iter_marked(model, TargetArg, prefix)
 
 
+def iter_web_args(model: BaseModel, prefix: str = "") -> Iterator[tuple[str, WebArg, str]]:
+    """Yield `(location, marker, raw_value)` for every WebUrl/WebRef in `model`."""
+    yield from _iter_marked(model, WebArg, prefix)
+
+
 _PATHISH_NAME = re.compile(r"path|dir|root|src|dst|file|folder|target|dest")
 _TARGETISH_NAME = re.compile(r"window|element|hwnd|handle")
+_WEBISH_NAME = re.compile(r"url|uri|link|href|address|site|host|ref|page|domain")
 
 
 def _is_args_model(ann: Any) -> bool:
@@ -184,8 +225,9 @@ def unmarked_path_fields(model: type[BaseModel]) -> list[str]:
     list/Optional of those; a `ToolArgs` subclass or `list[ToolArgs subclass]`, checked
     recursively. Everything else (tuple, dict, TypedDict, dataclass, NamedTuple, type aliases,
     `list[FsPath]`, ...) could hide a path from `iter_path_args`. Names that look like paths
-    must be `FsPath`, and names that look like windows or elements must be `WindowRef` or
-    `ElementRef`.
+    must be `FsPath`, names that look like windows or elements must be `WindowRef` or
+    `ElementRef`, and names that look like addresses or page elements (`url`, `link`, `ref`, ...)
+    must be `WebUrl` or `WebRef`.
     """
     problems = []
     for name, info in model.model_fields.items():
@@ -197,7 +239,12 @@ def unmarked_path_fields(model: type[BaseModel]) -> list[str]:
         elif _marker_of(info, TargetArg) is not None:
             if not _is_str_or_optional_str(ann):
                 problems.append(f"{where} (WindowRef/ElementRef must be a str, or a str or None)")
-        elif _PATHISH_NAME.search(name) or _TARGETISH_NAME.search(name):
+        elif _marker_of(info, WebArg) is not None:
+            if not _is_str_or_optional_str(ann):
+                problems.append(f"{where} (WebUrl/WebRef must be a str, or a str or None)")
+        elif (
+            _PATHISH_NAME.search(name) or _TARGETISH_NAME.search(name) or _WEBISH_NAME.search(name)
+        ):
             problems.append(where)
         elif _plain_ok(ann):
             pass
@@ -272,6 +319,9 @@ class ToolContext:
     # The tools the agent may call (empty: none). Checked by the policy, so a model that names a
     # registered tool the loop did not offer is still refused.
     agent_tools: frozenset[str] = frozenset()
+    # The browser's per-task state: its session, the approved sites, the "private data was read"
+    # flag. None: no browser at all (every browser tool is denied).
+    web: WebState | None = None
 
     @property
     def is_agent(self) -> bool:
@@ -350,6 +400,12 @@ class Tool:
     # Human-readable operation lines for the approval prompt, built from the resolved paths
     # (`location -> path`). Required for R2+; the approval hash covers exactly these lines.
     describe: Callable[[Any, Mapping[str, str]], list[str]] | None = None
+    # True: the `describe` lines are the details of ONE operation (the question says "Approve?",
+    # not "Approve all N operations?"). The browser tools use it: a form fill is one step.
+    single_operation: bool = False
+    # True: the result carries the text of a web page, which goes to the LLM provider when the agent
+    # asked. The approval text says so (the browser tools that load a page).
+    sends_page_text: bool = False
 
     def __post_init__(self) -> None:
         if self.risk >= RiskTier.R2 and (self.verify is None or self.describe is None):

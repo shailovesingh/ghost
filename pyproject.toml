@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "mss>=10.2 ; sys_platform == 'win32'",
     "openai>=3.72,<4",
+    "playwright>=1.66,<2",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
     "uiautomation>=2.0.29 ; sys_platform == 'win32'",
@@ -35,9 +36,11 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Desktop tests drive a real window on the live desktop (`pytest -m desktop`); llm tests call the
-# real model API with the owner's key (`pytest -m llm`). Both are opt-in.
-addopts = "-m 'not desktop and not llm'"
+# real model API with the owner's key (`pytest -m llm`); browser tests start a real headless
+# Chromium on pages made by the tests themselves (`pytest -m browser`). All three are opt-in.
+addopts = "-m 'not desktop and not llm and not browser'"
 markers = [
     "desktop: drives a Ghost-owned window on the live Windows desktop (opt-in)",
+    "browser: starts a real headless Chromium on test-made pages, no real sites (opt-in)",
     "llm: calls the real LLM API and uses the owner's key and quota (opt-in)",
 ]

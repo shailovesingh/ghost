@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # into, and that the agent may read. Empty by default: no desktop input at all (D22). An app
     # on the fixed deny list in `security/desktop.py` can't be listed.
     desktop_apps: list[str] = Field(default_factory=list)
+    # Ghost's own browser (Phase 2, D31). Off by default: the browser tools are not offered to the
+    # agent and Playwright is not even imported. When on, it opens a visible window.
+    browser: bool = False
 
     @field_validator("log_level", mode="before")
     @classmethod

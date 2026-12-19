@@ -41,6 +41,7 @@ def _info(settings: Settings, as_json: bool) -> int:
             "data_dir": str(settings.data_dir),
             "allowed_roots": [str(p) for p in settings.allowed_roots],
             "desktop_apps": settings.desktop_apps,
+            "browser": settings.browser,
         },
     }
     if as_json:
@@ -68,6 +69,7 @@ def _info(settings: Settings, as_json: bool) -> int:
     print(f"  Data dir:  {c['data_dir']}")
     print(f"  Allowed:   {', '.join(c['allowed_roots']) or '(none)'}")
     print(f"  Desktop apps: {', '.join(c['desktop_apps']) or '(none: no desktop input)'}")
+    print(f"  Browser:   {'on (GHOST_BROWSER)' if c['browser'] else 'off'}")
     return 0
 
 
@@ -117,9 +119,12 @@ def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
         CliApprover(cancel=cancel),
         cancel=cancel,
     )
-    with _ctrl_c_cancels(cancel):
-        obs = executor.execute(name, raw_json, caller="cli")
-    print(obs.model_dump_json(indent=2))
+    try:
+        with _ctrl_c_cancels(cancel):
+            obs = executor.execute(name, raw_json, caller="cli")
+        print(obs.model_dump_json(indent=2))  # before closing: closing can take a moment
+    finally:
+        executor.end_task()  # a browser opened by this call is closed again
     if obs.ok:
         return 0
     return 3 if obs.status == "denied" else 1
@@ -155,10 +160,11 @@ def _do(settings: Settings, secret: str, task: str) -> int:
     for stream in (sys.stdout, sys.stderr):  # file names can hold characters a console lacks
         with suppress(AttributeError, ValueError):
             stream.reconfigure(errors="replace")  # type: ignore[union-attr]
-    if not settings.allowed_roots:
+    if not settings.allowed_roots and not settings.browser:
         print(
             "GHOST_ALLOWED_ROOTS is empty, so the agent could not touch any file. "
-            'Set it first, for example GHOST_ALLOWED_ROOTS=["C:/Users/you/scratch"].',
+            'Set it first, for example GHOST_ALLOWED_ROOTS=["C:/Users/you/scratch"], '
+            "or turn the browser on with GHOST_BROWSER=true.",
             file=sys.stderr,
         )
         return 2
@@ -176,11 +182,13 @@ def _do(settings: Settings, secret: str, task: str) -> int:
         agent_tools=agent_tool_names(registry, settings),
     )
     desktop = ", ".join(sorted(executor.desktop_apps)) or "off"
+    browser = "on (visible window, empty profile)" if settings.browser else "off"
     print(
         f"Ghost agent: model {llm.model} at {settings.llm_base_url.host}; "
-        f"{len(executor.agent_tools)} tools; desktop apps: {desktop}.\n"
-        "Anything it reads is sent to that provider, only after you approve each read. "
-        "Ctrl+C stops it.",
+        f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}.\n"
+        "File text and window contents are sent to that provider only after you approve each "
+        "read. Pages of a site you approved, and file and folder names, are sent without "
+        "asking. Ctrl+C stops it.",
         file=sys.stderr,
     )
     with _ctrl_c_cancels(cancel):
@@ -199,7 +207,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     run = sub.add_parser("run-tool", help="run one tool through the executor (asks to approve)")
     run.add_argument("name", help="tool name, e.g. fs.move")
     run.add_argument("json_args", help="arguments as a JSON object")
-    do = sub.add_parser("do", help="give the agent a task (it asks before reads and changes)")
+    do = sub.add_parser(
+        "do",
+        help="give the agent a task (it asks before changes and before file reads; pages of "
+        "approved sites and file names go to the provider without asking)",
+    )
     do.add_argument("task", help="what to do, in plain language")
     sub.add_parser("llm-check", help="check that the model can call tools (two small requests)")
     audit = sub.add_parser("audit", help="show the latest audit log rows")

@@ -37,6 +37,7 @@ from ghost.tools.base import (
     ToolError,
     ToolRegistry,
 )
+from ghost.tools.browser import BrowserSession, WebState
 from ghost.tools.desktop import DesktopAdapter, get_adapter
 
 __all__ = ["CancelToken", "Executor"]
@@ -100,6 +101,7 @@ class Executor:
         desktop: Callable[[], DesktopAdapter] | None = None,
         ghost_pids: frozenset[int] | None = None,
         agent_tools: frozenset[str] = frozenset(),
+        browser: Callable[[], BrowserSession] | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
@@ -116,9 +118,25 @@ class Executor:
         self.desktop_apps = frozenset(settings.desktop_apps)
         # What the agent may call; anything else it names is denied by the policy (default: none).
         self.agent_tools = agent_tools
+        # The browser's per-task state (approved sites, the private-data flag, the session). The
+        # session is built lazily, and `playwright` is imported only then: with GHOST_BROWSER off
+        # it never is. `browser` replaces the factory (tests only: a constructor parameter).
+        self.web = WebState(enabled=settings.browser, factory=browser or self._default_browser)
         # Where an agent's reads are sent, for the approval text (D21).
         url = settings.llm_base_url
         self._llm_host = (url.host or "?") + (f":{url.port}" if url.port not in (80, 443) else "")
+
+    def _default_browser(self) -> BrowserSession:
+        try:
+            from ghost.tools.browser.session import PlaywrightSession
+        except ImportError:
+            raise ToolError("the browser needs Playwright: run `uv sync`") from None
+        return PlaywrightSession(self._data_dir / "browser")
+
+    def end_task(self) -> None:
+        """A task ends (or starts): forget its approved sites and the private-data flag and close
+        the browser, so nothing leaks into the next task. Never raises."""
+        self.web.end_task()
 
     def _context(self, caller: str, decided: dict[str, str] | None = None) -> ToolContext:
         return ToolContext(
@@ -133,6 +151,7 @@ class Executor:
             ghost_pids=self._ghost_pids,
             desktop_apps=self.desktop_apps,
             agent_tools=self.agent_tools,
+            web=self.web,
         )
 
     def _request(
@@ -142,9 +161,14 @@ class Executor:
         prompt, so the binding hash covers exactly what is shown (including where reads go)."""
         assert tool.describe is not None  # R2+ by Tool.__post_init__; agent R1 by the policy
         ops = list(tool.describe(args, decision.paths))
-        operations = len(ops)  # before the note about where a read goes
+        # before the note about where a read goes; a browser step's lines are one operation
+        operations = 1 if tool.single_operation else len(ops)
         if decision.egress:
-            ops.append(f"the content read will be sent to {self._llm_host} (the LLM provider)")
+            # a read sends what it read; a browser step sends the page it ends up on
+            what = (
+                "the content read" if tool.risk <= RiskTier.R1 else "the text of the resulting page"
+            )
+            ops.append(f"{what} will be sent to {self._llm_host} (the LLM provider)")
         source = "" if call.caller in TRUSTED_CALLERS else "the AI agent"
         return make_request(tool.name, tool.risk, ops, source, operations)
 
@@ -254,6 +278,9 @@ class Executor:
                     call, "error", f"audit log unavailable, refusing to run: {type(e).__name__}"
                 )
 
+        # The owner said yes to this exact text: the sites it opens count as approved (D27).
+        self.web.approved.update(decision.approves)
+
         # 6-7. run and verify
         return self._run(call, tool, args, decision)
 
@@ -264,6 +291,10 @@ class Executor:
     def _run(self, call: _Call, tool: Tool, args: BaseModel, decision: Decision) -> Observation:
         ctx = self._context(call.caller, decision.paths)
         data: dict[str, Any] = {}
+        if tool.risk == RiskTier.R1 and not tool.name.startswith("browser."):
+            # D29: from here on this task has read private content (file text, window contents).
+            # Set before the read runs, so a read that fails halfway but returned data counts too.
+            self.web.private_read = True
         try:
             data = tool.run(args, ctx)
         except Interrupted as e:

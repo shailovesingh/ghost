@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -273,3 +274,26 @@ def test_the_approval_prompt_shows_a_surrogate_name_as_an_escape_on_a_cp1252_str
     ).ask(request)
     err.flush()
     assert not result.approved and b"a\\ud800" in raw.getvalue()
+
+
+def test_the_agent_banner_does_not_promise_that_every_read_is_asked():
+    """A46: pages of an approved site and file names are sent without asking; the text says so."""
+    import ghost.__main__ as m
+
+    source = Path(m.__file__).read_text(encoding="utf8")
+    assert "only after you approve each read" not in source
+    assert "file and folder names, are sent without" in source.replace('"\n        "', "")
+
+
+def test_run_tool_prints_its_result_before_it_closes_the_browser(monkeypatch, tmp_path, capsys):
+    """A48: an interrupt while closing must not lose the output."""
+    root = _configure(monkeypatch, tmp_path)
+    (root / "a.txt").write_text("hi")
+
+    def interrupted(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("ghost.executor.Executor.end_task", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        main(["run-tool", "fs.list_dir", json.dumps({"path": str(root)})])
+    assert json.loads(capsys.readouterr().out)["ok"] is True

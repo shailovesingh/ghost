@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phase 3 (LLM and the agent loop) is done and verified by the owner with the real model. Next: Phase 2 (browser).** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. No browser yet (Phase 2). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phase 3 (LLM and the agent loop) is done and verified by the owner with the real model. Phase 2 (browser) is built, tested and architect-approved, but its first live run with the real model did not finish the task; see [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md).** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
@@ -63,11 +63,29 @@ uv run ghost do "Find all PDF files in my Downloads folder"
 - `ghost do` shows each step, then the model's summary **and Ghost's own record of what happened**. Exit codes: `0` done, `1` failed or unfinished, `2` configuration, `3` stopped by a denial or an unanswered prompt, `130` cancelled. Limits: 15 model calls, 3 failures in a row, 3 denials, 10 minutes (checked between model calls), 60,000 tokens. Ghost does not compare the summary with its record: read the record.
 - The Groq free plan for `gpt-oss-120b` is 10 requests a minute and 100 a day.
 
+## The browser (Phase 2, off by default)
+
+```bash
+uv sync
+uv run playwright install chromium     # one-time download, several hundred MB, into your user folder
+# in .env:  GHOST_BROWSER=true
+uv run ghost do "Open https://example.com and tell me what the page is for"
+```
+
+- Ghost starts its **own** Chromium (a visible window) with an **empty profile**: no logins, no cookies, nothing from your own browser. The profile is deleted when the task ends. Set `GHOST_BROWSER=false` (the default) and the agent isn't offered any browser tool and Playwright isn't loaded.
+- Every `open`, `follow_link`, `fill` and `click` asks you first. The prompt names the **site** first, then the exact address, text or button (a click on a form button also shows where the form sends to and what is typed in it). Approving an open or a link approves that site for the rest of the task; the text of its pages is then sent to the model provider without asking again.
+- All traffic goes through Ghost's own filter: only `https` to port 443, only public addresses (never your router, your local network or `localhost`).
+- **After a task has read file text, window contents or a screenshot, it can't use the web any more** (so a file can't be sent out). Start a new task.
+- Never filled: passwords, payment cards, one-time codes, hidden fields, uploads. No downloads, no pop-ups. Frames from another site and blank frames are not read or used. A click prompt describes the button that really reacts (the nearest button, field or link, through shadow roots) and refuses an element that holds, or sits in, another button, link, field or embedded frame. Names and values in a form are shown whole or the click is refused; nothing is cut silently. A page can still change things during the click itself, after the last check.
+- Chromium gets its security updates only with new Playwright versions: update `playwright` and run the install command again regularly. **After every Playwright update run `uv run pytest -m browser`**: Ghost reads Playwright's page-text format and its mail-handler setting (`mailto:` is sent to an address Ghost refuses instead of starting your mail program; tested with Chromium 160 and for `mailto` only), and the browser tests are what notices a change in the page-text format. They can **not** notice a change in the `mailto:` setting (a headless browser has no mail program): after an update repeat the visible `mailto:` check in the acceptance document.
+- The manual check is [docs/plans/phase-2-acceptance.md](docs/plans/phase-2-acceptance.md).
+
 ## Development
 
 ```bash
 uv run pytest                # tests
 uv run pytest -m desktop     # opt-in live tests: they drive a Ghost-owned window on your desktop (Windows)
+uv run pytest -m browser     # opt-in: a real headless Chromium on pages the tests make themselves (no internet)
 uv run pytest -m llm         # opt-in live tests: call the real model API with your key (about ten requests)
 uv run ruff check .          # lint
 uv run ruff format .         # format
@@ -84,6 +102,7 @@ All settings come from environment variables or `.env` (see [.env.example](.env.
 | `GHOST_LLM_BASE_URL` | Any OpenAI-compatible endpoint; must be `https` (or `http` on localhost) | Groq |
 | `GHOST_DESKTOP_APPS` | JSON list of process names for desktop input and agent reads, e.g. `["notepad"]` | `[]` (none) |
 | `GHOST_AGENT_MODEL` / `GHOST_VISION_MODEL` | Model IDs | `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` |
+| `GHOST_BROWSER` | `true` offers the agent the browser tools (visible Chromium, empty profile) | `false` |
 | `GHOST_ALLOWED_ROOTS` | JSON list of folders the agent may touch | `[]` (none) |
 
 ## Documentation

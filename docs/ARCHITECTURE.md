@@ -120,12 +120,32 @@ The model ends a task with `finish(outcome, summary, evidence)` (a loop-level to
 
 Vision is a *tool* (`screen.describe`) that returns text to the reasoning model, so there is one decision-maker. For clicking, elements come from the accessibility tree (UIA / AT-SPI), and the vision model picks a numbered mark ("Set-of-Mark") instead of guessing raw pixel coordinates.
 
+## The browser (Phase 2, built)
+
+```mermaid
+flowchart LR
+    AG[Agent loop] -->|browser.open / follow_link / read / fill / click| EX[Executor]
+    EX --> POL["Policy: address rules, approved sites,<br/>field rules, D29 flag"]
+    POL -->|ask: site first, exact text| APR[Owner]
+    EX --> T["tools/browser/tools.py<br/>(re-checks just before acting)"]
+    T --> S["session.py: Playwright + Chromium<br/>fresh empty profile, sandbox on"]
+    S -->|"all traffic: CONNECT host:443"| P["proxy.py (in Ghost)<br/>resolve once, public addresses only"]
+    P --> NET[Internet]
+```
+
+- **Where the rules live.** `security/browser.py` holds the pure rules: what an address may look like (`https` only, ASCII host, no user name, no IP address, port 443), which site is "approved", which fields are never filled, and how a target is described for the prompt (the *identity lines*). `security/policy.py` calls them for every caller; the executor decides again after the owner answers and the tool compares the identity a third time just before acting. The identity lines are what the prompt shows, what the approval hash covers, and what is compared, so those three are one text. What they cannot cover: a page can still change the form or the target *during the click itself* (an `onmousedown` handler), after the last comparison.
+- **Approved sites and the private-data flag (D27, D29).** `WebState` (in `tools/browser/__init__.py`) is held by the executor: the session, the approved hosts and the D29 flag, all reset by `Executor.end_task()` at the start and end of every task. Reading a page needs no prompt, but only if the live page's host is approved; after any non-browser R1 read the policy denies every browser tool except reading the page that is already open.
+- **Network (D28).** `proxy.py` listens on `127.0.0.1`, speaks only `CONNECT host:443`, resolves the name once, refuses it if any answer is not a public address (IPv4-in-IPv6 forms judged by the IPv4 address inside) and connects to the checked address. Chromium is told to do no name lookups of its own (`--host-resolver-rules`), no QUIC, no WebRTC around the proxy.
+- **Playwright only in `session.py`** and only imported when a browser tool first needs a browser (`GHOST_BROWSER=false` never imports it). Element facts (type, label, link, form) come from a probe installed before the page's scripts run, not from the page-text snapshot, because a snapshot invalidates element references and shows password values. For a click the probe describes **the element that reacts** (the nearest button, field, link, summary or the control of a label, through shadow roots and slots), and refuses anything a click on it could land on that the prompt does not describe: another button, field, link, frame, plug-in or image map inside the nearest button or link around it (slotted elements included), a button or field above it, or a closed shadow root in the way; names, values and labels are never cut silently (true lengths, refusal beyond a limit); a button that sits in a form without belonging to it names that form. The address of a frame is the browser's (`owner_frame().url`), never the page's; blank frames are refused. The probe's answer is a string built without prototypes by saved functions (`Reflect.apply`, `JSON.stringify`) and checked strictly by `session.py`; it is hard for a page to lie to, not impossible, and the prompt always shows the owner what was read.
+- **One browser per task.** `Executor.end_task()` closes it (also after Ctrl+C); it closes only the processes Playwright started.
+- **Tests.** Default tests use `tests/fake_browser.py` (no browser, no network). `-m browser` starts a real headless Chromium on pages made by the tests (`route.fulfill`), with fake name lookups and connections.
+
 ## Computer interaction by platform
 
 | Capability | Windows 11 (primary, P1b) | Ubuntu GNOME / Wayland (P1c) |
 |---|---|---|
 | Files | `pathlib` / `shutil` | same |
-| Browser | Playwright, dedicated profile | same |
+| Browser | Playwright's Chromium, empty profile per task, through Ghost's filter proxy (built, Windows-tested) | same (not yet tested) |
 | Screenshot | `mss` | xdg-desktop-portal Screenshot (consent dialog) |
 | UI tree / actions | UI Automation | AT-SPI over D-Bus |
 | Input | SendInput via the UIA library | RemoteDesktop portal |

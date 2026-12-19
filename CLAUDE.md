@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 2 (browser),** next to be planned. Phase 3 (LLM and agent loop) was done before it by the owner's decision (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 2 (browser),** built and architect-approved on branch `phase-2`; the live run with the real model and the owner's acceptance are still open. Phase 3 (LLM and agent loop) was done before it by the owner's decision (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -57,6 +57,8 @@ uv run pytest                # tests
 uv run pytest tests/test_config.py::test_name   # one test (or -k <expr>)
 uv run pytest -m desktop     # opt-in: real desktop, Ghost-owned windows only; briefly takes focus
 uv run pytest -m llm         # opt-in: calls the real Groq API with the owner's key and quota (D25)
+uv run playwright install chromium   # once: the browser for Phase 2
+uv run pytest -m browser     # opt-in: real headless Chromium on made-up pages, no internet (repeat after a Playwright update)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run ghost info --json     # platform / config diagnostics
@@ -70,9 +72,10 @@ uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOT
 - **Test isolation** (`tests/conftest.py`, autouse): it strips every `GHOST_*`/`GROQ_*` env var, `chdir`s to `tmp_path` (so no `.env` is read) and clears the settings cache. In tests, set config with `monkeypatch.setenv` and call `main([...])` directly.
 - **Logging** (`log.py`): JSON lines on **stderr**, with secret redaction on the serialized line. stdout is reserved for command output.
 - **Platform** (`platform.py`): `detect_platform()` takes `env`, `sys_platform` and `proc_version` as parameters, so tests can fake Linux/Wayland/WSL on Windows. On Windows, querying monitors **sets process DPI awareness as a side effect**. Pass `query_monitors=False` in unit tests.
-- **Adding a tool**: register it in `tools/__init__.py: default_registry()`. Its args must subclass `ToolArgs`, and every path, window or element argument must use `FsPath`, `WindowRef` or `ElementRef`, because the policy finds targets only through those markers. R2+ tools need `verify` and `describe`, and `describe` must show every argument (the approval hash covers only those lines).
+- **Adding a tool**: register it in `tools/__init__.py: default_registry()`. Its args must subclass `ToolArgs`, and every path, window, element, address or page-element argument must use `FsPath`, `WindowRef`, `ElementRef`, `WebUrl` or `WebRef`, because the policy finds targets only through those markers. R2+ tools need `verify` and `describe`, and `describe` must show every argument (the approval hash covers only those lines).
 - **Agent**: only `llm.py` imports `openai`. `agent/loop.py: run_task` passes every tool call to the executor with `caller="agent"`; the policy is stricter for that caller. Tests use `tests/fake_llm.py`, and the default run blocks sockets.
 - **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
+- **Browser** (off unless `GHOST_BROWSER=true`): only `tools/browser/session.py` imports `playwright`, lazily. All traffic goes through `proxy.py` (https, port 443, public addresses). The rules are in `security/browser.py`; `probe.js` reads element facts on a page that may lie, so its answer is parsed strictly. Approved sites and the "has read private data" flag (D29) live per task in `executor.web`; `end_task()` clears them. Unit tests use `tests/fake_browser.py`.
 
 ## Stack
 
@@ -113,14 +116,14 @@ User → Interface → Agent loop ↔ LLM
 | Tier | Examples | Default |
 |---|---|---|
 | R0 observe-meta | system info, list dir, file metadata | auto, audited |
-| R1 observe-content | read file (size-capped), page text, local screenshot | auto in scope for a person (CLI); **ask when the agent is the caller**, because content goes to the LLM provider (D21); **sending a screenshot to a cloud model = ask** |
-| R2 reversible change | mkdir, move/rename without overwrite, navigate, click/type | ask (batch approval allowed, bound to the exact op list) |
-| R3 consequential | delete (Recycle Bin/Trash only), overwrite, form submit, send message, purchase, system settings | always ask, per action |
+| R1 observe-content | read file (size-capped), page text, local screenshot | auto in scope for a person (CLI); **ask when the agent is the caller**, because content goes to the LLM provider (D21), except pages of a site already approved in this task (D27); **sending a screenshot to a cloud model = ask** |
+| R2 reversible change | mkdir, move/rename without overwrite, desktop click/type, browser open/follow link/fill | ask (batch approval allowed, bound to the exact op list) |
+| R3 consequential | delete (Recycle Bin/Trash only), overwrite, any browser click (it may submit a form), send message, purchase, system settings | always ask, per action |
 | R4 forbidden | arbitrary shell, paths outside allowed roots, credential stores, registry/dconf writes | deny |
 
 - Filesystem access is limited to explicit `GHOST_ALLOWED_ROOTS`. Resolve paths (symlinks and junctions) **before** the scope check. Reject ADS (`file:stream`), reserved device names, UNC/`\\?\` paths and 8.3 short names. The project directory is always excluded.
 - **No unrestricted shell tool, ever.** Any OS command is a named tool with a fixed argv (`shell=False`) and a timeout.
-- The browser uses a dedicated Ghost profile, never the user's real profile. Page content is wrapped as untrusted data.
+- The browser uses Ghost's own Chromium with an empty profile per task, never the user's real profile (D26). Every open, link, fill and click is asked; clicks are R3 (D27). After a task has read file text or window contents, every browser tool except `read` is refused (D29). No passwords, payment data, one-time codes, uploads, downloads or CAPTCHAs (D30). Page content is wrapped as untrusted data.
 - Screenshots stay local unless the user authorizes transmission.
 - Everything goes through cancellation (a cancel token; later a Stop button and hotkey) and the SQLite audit log. An approval timeout counts as deny.
 

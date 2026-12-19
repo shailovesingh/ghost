@@ -239,6 +239,54 @@ def test_malformed_refs_fail_validation():
         FocusArgs(window="e:1:2")
 
 
+def test_browser_tools_are_registered_with_the_planned_tiers():
+    tiers = {t.name: t.risk.name for t in default_registry().all() if t.name.startswith("browser.")}
+    assert tiers == {
+        "browser.open": "R2",
+        "browser.follow_link": "R2",
+        "browser.read": "R1",
+        "browser.fill": "R2",
+        "browser.click": "R3",
+    }
+
+
+def test_web_refs_and_urls_register_are_found_and_must_be_marked():
+    from ghost.tools.base import WebRef, WebUrl, iter_web_args
+
+    class Item(ToolArgs):
+        ref: WebRef.fill
+        text: str
+
+    class Args(ToolArgs):
+        url: WebUrl.open
+        items: list[Item]
+
+    assert unmarked_path_fields(Args) == []
+    args = Args(url="https://a.test/", items=[Item(ref="f1e2", text="x")])
+    assert [(loc, m.kind, m.action, v) for loc, m, v in iter_web_args(args)] == [
+        ("url", "url", "open", "https://a.test/"),
+        ("items[0].ref", "ref", "fill", "f1e2"),
+    ]
+
+    # an unmarked field with an address-like or element-like name is refused at registration
+    for name in ("url", "link", "href", "ref", "site", "address"):
+        bad = type("Bad", (ToolArgs,), {"__annotations__": {name: str}})
+        assert unmarked_path_fields(bad) == [f"Bad.{name}"], name
+
+
+def test_malformed_web_refs_and_overlong_urls_fail_validation():
+    from ghost.tools.browser.tools import ClickArgs, OpenArgs
+
+    for ref in ("12", "e", "e1 ", "e1\n", "E1", "f1", "e1;x", "e" + "1" * 8, ""):
+        with pytest.raises(ValueError):
+            ClickArgs(ref=ref)
+    assert ClickArgs(ref="f2e7").ref == "f2e7"
+    with pytest.raises(ValueError):
+        OpenArgs(url="https://a.test/" + "x" * 500)
+    with pytest.raises(ValueError):
+        OpenArgs(url="")
+
+
 def test_desktop_tools_are_registered_with_the_planned_tiers():
     tiers = {t.name: t.risk.name for t in default_registry().all() if t.name.startswith("desktop.")}
     assert tiers == {
@@ -269,6 +317,17 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
             {"moves": [{"src": "c", "dst": "d"}, {"src": "a", "dst": "b"}]},
         ],
     ),
+    "browser.open": ({"url": "https://a.test/"}, [{"url": "https://b.test/"}]),
+    "browser.follow_link": ({"ref": "e1"}, [{"ref": "e2"}]),
+    "browser.fill": (
+        {"fields": [{"ref": "e1", "text": "x"}]},
+        [
+            {"fields": [{"ref": "e2", "text": "x"}]},
+            {"fields": [{"ref": "e1", "text": "y"}]},
+            {"fields": [{"ref": "e1", "text": "x"}, {"ref": "e2", "text": "x"}]},
+        ],
+    ),
+    "browser.click": ({"ref": "e1"}, [{"ref": "e2"}]),
     "desktop.focus_window": ({"window": "w:1"}, [{"window": "w:2"}]),
     "desktop.invoke": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
     "desktop.click": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
@@ -285,11 +344,17 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
 
 def _paths(args):
     """What the policy would hand describe(): one distinct string per resolved argument."""
-    from ghost.tools.base import iter_target_args
+    from ghost.tools.base import iter_target_args, iter_web_args
 
     found = [(loc, raw) for loc, _, raw in iter_path_args(args)]
     found += [(loc, raw) for loc, _, raw in iter_target_args(args)]
-    return {loc: f"<{raw}>" for loc, raw in found}
+    paths = {loc: f"<{raw}>" for loc, raw in found}
+    for loc, marker, raw in iter_web_args(args):  # the shape of a browser identity line
+        paths[loc] = {
+            "open": raw,
+            "link": f"site: s.test\nlink text: {raw!r}\naddress: https://s.test/{raw}",
+        }.get(marker.action, f"site: s.test\nfield: {raw!r}")
+    return paths
 
 
 def test_every_r2_tool_has_variants_for_every_argument():
