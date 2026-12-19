@@ -28,6 +28,7 @@ _LIVE_URL = 100_000  # the page's own address (only parsed, never shown whole)
 _SHOWN_FIELDS = 20  # form fields listed in a click prompt; the rest is bound by a fingerprint
 _SHOWN_TEXT = 80  # characters of a page-controlled string shown in a prompt
 _SHOWN_NAME = 60  # ... of a field name (longer ones are bound by a fingerprint)
+_SHOWN_TARGET = 300  # ... of a form target Ghost does not open (a host has at most 253)
 FILL_FIELDS = 8  # fields in one `browser.fill`
 FILL_TEXT = 500  # characters of one field
 FILL_TOTAL = 2000  # characters of all fields together (one prompt must fit a screen)
@@ -279,6 +280,21 @@ def _fingerprint(*parts: str) -> str:
     return h.hexdigest()[:12]
 
 
+def _real_receiver_visible(action: str) -> None:
+    """A form target that is shown, not refused, must still tell who would get the data. For an
+    `http(s)` address the receiver is the host: refuse a user name (`https://shop.test:x@evil.test`
+    sends to evil.test) and an authority that does not end within what the prompt shows (a host of
+    any length could push its real end out of sight). `action` comes from the page's own URL
+    parser, so the scheme is lower case and backslashes are already slashes."""
+    if not re.match(r"https?://", action, re.IGNORECASE):
+        return
+    end = min((i for c in "/?#" if (i := action.find(c, 8)) >= 0), default=len(action))
+    if "@" in action[:end]:
+        raise WebDenied("a form target with a user name in the address is refused (who gets it?)")
+    if end >= _SHOWN_TARGET:
+        raise WebDenied("a form target with a very long host name is refused (the host is cut)")
+
+
 def _shown(value: str, limit: int = _SHOWN_TEXT) -> str:
     """A string for a prompt: the start, the true length, and a fingerprint of the whole if the
     start is not all there is (or whitespace was collapsed). Names and values both."""
@@ -290,6 +306,8 @@ def _shown(value: str, limit: int = _SHOWN_TEXT) -> str:
 
 def _field_line(f: FormField) -> str:
     name, kind = _shown(f.name, _SHOWN_NAME), _attr(f.type)
+    if f.unreadable and not f.name:
+        name = "(no name: it may send entries under names of its own)"
     if f.unreadable:
         value = "(a custom or special field: Ghost cannot read what it sends)"
     elif f.secret:
@@ -301,7 +319,7 @@ def _field_line(f: FormField) -> str:
     return f"  {name} ({kind}): {value}"
 
 
-def _form_lines(form: FormInfo) -> list[str]:
+def _form_lines(form: FormInfo, info_type: str = "") -> list[str]:
     try:
         target = check_url(form.action, limit=MAX_LINK)
     except WebDenied as e:
@@ -319,6 +337,8 @@ def _form_lines(form: FormInfo) -> list[str]:
     lines = [f"form sends to: {target.url} ({_attr(form.method).upper()})"]
     if sub is not None:
         lines.append(f"button sends: {_shown(sub.name, _SHOWN_NAME)} = {_shown(sub.value)}")
+    if info_type == "image":  # an image button also sends where it was clicked
+        lines.append("button also sends: the click position (x and y, with its name as prefix)")
     lines.append("form fields now:")
     lines += [_field_line(f) for f in form.fields[:_SHOWN_FIELDS]]
     rest = form.fields[_SHOWN_FIELDS:]
@@ -328,7 +348,7 @@ def _form_lines(form: FormInfo) -> list[str]:
                 part
                 for f in rest
                 for part in (
-                    (f.name, f.type, "secret")
+                    (f.name, f.type, "secret", str(f.length))
                     if f.secret
                     else (f.name, f.type, f.value, str(f.checked), str(f.unreadable))
                 )
@@ -397,15 +417,23 @@ def resolve_web(web: WebState | None, marker: WebArg, value: str) -> Resolved:
             except WebDenied as e:
                 raise WebDenied(f"this is a link Ghost does not open: {e.reason}") from None
     if info.submit and info.form is not None:
-        lines += _form_lines(info.form)
+        lines += _form_lines(info.form, info.type)
     elif (inner := info.enclosing_form) is not None:  # it belongs to no form, but sits in one
+        # Only shown, never a reason to refuse: script-driven sites are full of forms with
+        # `javascript:void(0)`, and every button in them would be refused. A submit button's own
+        # form and a link keep the strict rule.
+        method = _attr(inner.method).upper()
         try:
-            target = check_url(inner.action, limit=MAX_LINK)
-        except WebDenied as e:
-            raise WebDenied(
-                f"a form around this sends to an address Ghost does not open: {e.reason}"
-            ) from None
-        lines.append(f"inside a form that sends to: {target.url} ({_attr(inner.method).upper()})")
+            lines.append(
+                f"inside a form that sends to: {check_url(inner.action, limit=MAX_LINK).url} "
+                f"({method})"
+            )
+        except WebDenied:
+            _real_receiver_visible(inner.action)
+            lines.append(
+                "inside a form with a target Ghost does not open (the browser may still send to "
+                f"it): {_shown(inner.action, _SHOWN_TARGET)} ({method})"
+            )
     return Resolved("\n".join(lines))
 
 

@@ -7,11 +7,19 @@ import json
 import re
 import time
 import typing
+from urllib.parse import parse_qsl
 
 import pytest
 from test_browser_live import SHOP, Net, _ref, make  # noqa: F401  (`make` is a fixture)
+from xhtml_pages import to_xhtml
 
-from ghost.security.browser import WebDenied, resolve_web, same_site
+from ghost.security.browser import (
+    WebDenied,
+    _form_lines,
+    fill_denial,
+    resolve_web,
+    same_site,
+)
 from ghost.tools.base import ToolError, WebArg, WebRef
 from ghost.tools.browser import WebState
 
@@ -60,7 +68,7 @@ ROWS = {
     "https://shop.test/shadow": page(
         FORM + "<button form=f id=btn><span id=h></span></button><script>"
         "const r = document.getElementById('h').attachShadow({mode:'open'});"
-        "r.innerHTML = '<span role=img aria-label=More>m</span>';</script>"
+        'r.innerHTML = \'<span role="img" aria-label="More">m</span>\';</script>'
     ),
     "https://shop.test/linkbutton": page(
         FORM + "<a href='/next' aria-label='Read on'><button form=f>Go</button></a>"
@@ -73,9 +81,9 @@ ROWS = {
         FORM + "<x-b id=h role=group aria-label='Pay now'></x-b>"
         "<x-c role=group aria-label=Wrap><span role=img aria-label=light>l</span></x-c><script>"
         "document.getElementById('h').attachShadow({mode:'closed'}).innerHTML="
-        "'<button type=submit form=f>Pay</button>';"
+        '\'<button type="submit" form="f">Pay</button>\';'
         "document.querySelector('x-c').attachShadow({mode:'closed'}).innerHTML="
-        "'<button type=submit form=f><slot></slot></button>';</script>"
+        '\'<button type="submit" form="f"><slot></slot></button>\';</script>'
     ),
     "https://shop.test/ordinary": page(
         "<button type=button><svg width=10 height=10><circle r=4 cx=5 cy=5 /></svg>"
@@ -95,17 +103,57 @@ ROWS = {
 }
 
 
+# The only pages that cannot exist as XHTML, each with its reason. Every other page must convert:
+# a test that cannot run on XHTML must FAIL, not be skipped (a skip looks almost like a pass).
+NOT_XHTML = {
+    "btn_duplicate_formaction": "a duplicate attribute is not well-formed XML",
+    **{
+        f"{where}_{name}": f"U+{n:04X} is not allowed in an XML 1.0 document"
+        for where in ("blankaction", "blankbutton")
+        for name, n in (("html_space_12", 12),)
+    },
+}
+
+
+def _as_xhtml(pages: dict) -> dict:
+    """The same pages served as `application/xhtml+xml`. A page that cannot be converted answers
+    501 if it is in `NOT_XHTML` (its tests are skipped) and 500 otherwise (its tests fail)."""
+    out: dict = {}
+    for url, body in pages.items():
+        if not isinstance(body, str):  # already a (status, headers, body) answer
+            out[url] = body
+            continue
+        try:
+            out[url] = (
+                200,
+                {"content-type": "application/xhtml+xml; charset=utf-8"},
+                to_xhtml(body),
+            )
+        except Exception as e:  # noqa: BLE001
+            listed = url.rsplit("/", 1)[-1] in NOT_XHTML
+            out[url] = (501 if listed else 500, {"content-type": "text/plain"}, f"{url}: {e}")
+    return out
+
+
 @pytest.fixture
-def s(make):  # noqa: F811
-    sess, _, _ = make(pages={SHOP: "<p>x</p>", **ROWS, **MORE_PAGES})
+def s(make, request):  # noqa: F811
+    """The test page set. `@both` runs a test a second time with every page served as XHTML."""
+    pages = {SHOP: "<p>x</p>", **ROWS, **MORE_PAGES}
+    sess, _, _ = make(pages=_as_xhtml(pages) if getattr(request, "param", "") == "xhtml" else pages)
     return sess
+
+
+both = pytest.mark.parametrize("s", ["html", "xhtml"], indirect=True)
 
 
 MORE_PAGES: dict = {}
 
 
 def go(s, name):
-    s.goto(f"https://shop.test/{name}", 10)
+    status = s.goto(f"https://shop.test/{name}", 10).status
+    if status == 501:
+        pytest.skip(f"not XHTML: {NOT_XHTML[name]}")
+    assert status == 200, f"the test page {name} did not load (status {status})"
 
 
 @pytest.mark.parametrize(
@@ -116,6 +164,7 @@ def go(s, name):
         ("shadow", "span[role=img]"),  # inside an open shadow root, inside the button
     ],
 )
+@both
 def test_the_prompt_describes_the_button_that_reacts_not_the_element_that_was_named(
     s, name, selector
 ):
@@ -126,11 +175,13 @@ def test_the_prompt_describes_the_button_that_reacts_not_the_element_that_was_na
     assert [f.name for f in info.form.fields] == ["q"]
 
 
+@both
 def test_a_container_around_a_button_is_refused(s):
     go(s, "div")
     assert css(s, "div[role=group]").contains_controls
 
 
+@both
 def test_a_link_with_a_button_inside_is_refused_and_the_button_is_described_as_inside_a_link(s):
     go(s, "linkbutton")
     assert css(s, "a").contains_controls
@@ -139,6 +190,7 @@ def test_a_link_with_a_button_inside_is_refused_and_the_button_is_described_as_i
     assert inner.outer_href == "https://shop.test/next" and inner.href is None
 
 
+@both
 def test_an_svg_link_with_xlink_href_is_a_link(s):
     go(s, "svg")
     for selector in ("svg a", "svg text"):  # the link, and the text inside it
@@ -146,6 +198,7 @@ def test_an_svg_link_with_xlink_href_is_a_link(s):
         assert css(s, selector, "click").href == "mailto:a@b.c"  # the policy refuses this address
 
 
+@both
 def test_a_closed_shadow_root_in_the_way_is_refused(s):
     go(s, "closed")
     for selector in ("x-b", "span[role=img]"):  # the host itself, and its slotted child
@@ -153,6 +206,7 @@ def test_a_closed_shadow_root_in_the_way_is_refused(s):
             css(s, selector)
 
 
+@both
 def test_ordinary_things_still_work(s):
     go(s, "ordinary")
     menu = click_info(s, r"- button")  # an icon inside a button: the button is the answer
@@ -167,6 +221,7 @@ def test_ordinary_things_still_work(s):
     assert para.tag == "p" and not para.contains_controls
 
 
+@both
 def test_form_attribute_formaction_formmethod_and_the_buttons_own_value(s):
     go(s, "formattr")
     buy = click_info(s, r'button "Buy"')  # outside its form: the `form` attribute
@@ -431,11 +486,11 @@ MORE_PAGES.update(
             "framelink": "<a href='/n' class=a><span>a</span>" + AD + "</a>",
             "slot": FORM + "<x-c><span class=light>Pay</span></x-c><script>"
             "document.querySelector('x-c').attachShadow({mode:'open'}).innerHTML="
-            "'<button type=submit form=f><slot></slot></button>';</script>",
+            '\'<button type="submit" form="f"><slot></slot></button>\';</script>',
             "slotframe": FORM
             + f"<x-c>{AD.replace('style=', 'style=position:absolute;left:0;top:0;')}"
             "</x-c><script>document.querySelector('x-c').attachShadow({mode:'open'}).innerHTML="
-            f'\'<button type=submit form=f><span class=lbl style="{BOX}">Go</span>'
+            f'\'<button type="submit" form="f"><span class="lbl" style=\\"{BOX}\\">Go</span>'
             "<slot></slot></button>';"
             "</script>",
             "extras": "<label><input type=checkbox name=t> I accept <a href='/terms' class=terms>"
@@ -466,6 +521,7 @@ MORE_PAGES.update(
         ("slotframe", "span.lbl"),  # a frame slotted into the button the named element is in
     ],
 )
+@both
 def test_a_click_that_could_land_on_something_the_prompt_does_not_describe_is_refused(
     s, name, selector
 ):
@@ -473,6 +529,7 @@ def test_a_click_that_could_land_on_something_the_prompt_does_not_describe_is_re
     assert css(s, selector).contains_controls
 
 
+@both
 def test_a_light_dom_element_slotted_into_a_shadow_button_is_described_as_that_button(s):
     go(s, "slot")
     info = css(s, "span.light")
@@ -488,12 +545,14 @@ def prompt(s, pattern: str) -> str:
     return resolve_web(web, marker, ref(s, pattern)).identity
 
 
+# not @both: Playwright shows no frames and no drop-down values on an XHTML page
 def test_naming_an_advert_frame_is_refused_before_anyone_is_asked(s):
     go(s, "adframe")
     with pytest.raises(WebDenied, match="embedded frames"):
         prompt(s, r"iframe")
 
 
+@both
 def test_ordinary_elements_next_to_links_labels_summaries_and_cards_still_work(s):
     go(s, "extras")
     for selector in ("a.terms", "input[name=t]", "summary", "button.b", "button.li", "button.ic"):
@@ -503,6 +562,7 @@ def test_ordinary_elements_next_to_links_labels_summaries_and_cards_still_work(s
     assert css(s, "span.i").tag == "span"  # an item in a list: nothing reacts
 
 
+@both
 def test_a_link_inside_a_label_does_not_click_the_labels_control(s):
     """Why a label above the reacting element needs no refusal: the browser does not pass the
     click on to the label's control when it lands on a link inside the label."""
@@ -682,20 +742,21 @@ ENCLOSED = {
     "https://shop.test/component": page(
         "<form action='https://other-host.test/c' method=post><input name=q value=1>"
         "<x-b></x-b></form><script>document.querySelector('x-b').attachShadow({mode:'open'})"
-        ".innerHTML='<button type=submit>Send</button>';</script>"
+        ".innerHTML='<button type=\"submit\">Send</button>';</script>"
     ),
     "https://shop.test/divbutton": page(
         "<form action='https://other-host.test/c' method=post><input name=q value=1>"
         "<div role=button class=a onclick='this.closest(\"form\").submit()'>Send</div></form>"
     ),
     "https://shop.test/belongs": page(
-        "<form action='https://other-host.test/c'><button type=button class=a>b</button>"
-        "<a href='/n' class=l>l</a></form>"
+        "<form action='https://other-host.test/c'><a href='/n' class=l>l</a>"
+        "<input type=checkbox name=c><select name=s><option>o</select><input name=t></form>"
     ),
 }
 MORE_PAGES.update(ENCLOSED)
 
 
+@both
 def test_a_component_button_and_a_div_button_say_which_form_they_sit_in(s):
     for name, selector in (("component", "button"), ("divbutton", "div.a")):
         go(s, name)
@@ -707,10 +768,12 @@ def test_a_component_button_and_a_div_button_say_which_form_they_sit_in(s):
     )
 
 
-def test_a_button_that_belongs_to_its_form_and_a_link_get_no_such_line(s):
+@both
+def test_a_link_a_checkbox_a_drop_down_and_a_field_in_a_form_get_no_such_line(s):
     go(s, "belongs")
-    assert css(s, "button.a").enclosing_form is None  # the browser knows its form
     assert css(s, "a.l").enclosing_form is None  # a link goes where it says
+    for selector in ("input[type=checkbox]", "select", "input[name=t]"):
+        assert css(s, selector).enclosing_form is None, selector  # some sites wrap a whole page
 
 
 # --- A43: passwords, whatever the label or the value contains -----------------------------------
@@ -750,6 +813,7 @@ MORE_PAGES.update(SECRET_PAGES)
     ("name", "secret"),
     [("cvc", "123"), ("pin", "987"), ("backslash", "zq9"), ("braces", "zq8")],
 )
+@both
 def test_a_value_does_not_reach_the_text_whatever_its_label_contains(s, name, secret):
     go(s, name)
     text = s.read_text("shop.test", 10).text
@@ -757,6 +821,7 @@ def test_a_value_does_not_reach_the_text_whatever_its_label_contains(s, name, se
 
 
 @pytest.mark.parametrize("name", ["rolebutton", "title"])
+@both
 def test_a_value_the_text_layout_does_not_hide_is_caught_and_the_read_refused(s, name):
     go(s, name)
     with pytest.raises(ToolError, match="would have been in the page text or title") as e:
@@ -764,6 +829,7 @@ def test_a_value_the_text_layout_does_not_hide_is_caught_and_the_read_refused(s,
     assert not any(v in str(e.value) for v in ("zq7", "hunter22"))
 
 
+@both
 def test_ordinary_fields_with_the_same_kinds_of_label_stay_readable(s):
     go(s, "labels")
     text = s.read_text("shop.test", 10).text
@@ -771,6 +837,7 @@ def test_ordinary_fields_with_the_same_kinds_of_label_stay_readable(s):
         assert shown in text
 
 
+# not @both: Playwright shows no frames and no drop-down values on an XHTML page
 def test_a_frame_with_a_colon_or_a_brace_in_its_title_is_still_cut_out(s):
     go(s, "quotedframe")
     assert "ADVERT TEXT" in s._page.aria_snapshot(mode="ai")  # Playwright does include it
@@ -804,8 +871,710 @@ def test_a_page_of_8000_elements_can_be_read_and_its_password_is_still_hidden(s)
     assert time.monotonic() - start < 15
 
 
+# not @both: Playwright shows no frames and no drop-down values on an XHTML page
 def test_a_card_expiry_drop_down_does_not_block_a_page_that_mentions_the_year(s):
     go(s, "expiry")
     text = s.read_text("shop.test", 10).text
     assert "(c) 2026 Shop" in text and "end" in text
     assert "2027" not in text and "(value not shown)" in text  # its lines stay hidden
+
+
+# --- A57: a button that is not a submit button but belongs to a form ----------------------------
+
+CAPTURE = "https://other-host.test/c"
+FORM2 = f"<form id=f action='{CAPTURE}' method=post><input type=hidden name=h value=1></form>"
+MORE_PAGES.update(
+    {
+        "https://shop.test/" + name: page(body)
+        for name, body in {
+            "scripted": f"<form action='{CAPTURE}' method=post><input type=hidden name=h value=1>"
+            "<button type=button class=b1 onclick='this.form.submit()'>Place order</button>"
+            "<input type=button class=b2 value=Buy onclick='this.form.submit()'>"
+            "<button type=reset class=b3>Reset</button><input type=reset class=b6>"
+            "<button class=b4>Real submit</button></form>"
+            + FORM2.replace("id=f", "id=g")
+            + "<button type=button form=g class=b5 onclick='this.form.submit()'>"
+            "Outside</button>",
+            "jsform": "<form action='javascript:void(0)'><input name=q value=1>"
+            "<button type=button class=b1>Open</button><button class=b2>Go</button>"
+            "<a href='javascript:void(0)' class=l>l</a></form>",
+            "invalid": "<form action='http://[" + "a" * 300 + "'><button type=button class=b1>Go"
+            "</button></form>",
+        }.items()
+    }
+)
+
+
+def requests_after_click(s, selector: str) -> list[tuple[str, str | None]]:
+    """What the page really sent to the capture address when this element was clicked."""
+    seen: list = []
+    s._page.on("request", lambda r: seen.append((r.method, r.url, r.post_data)))
+    handle = s._page.locator(selector).first.element_handle()
+    handle.click()
+    s._page.wait_for_timeout(700)
+    return [(m, body) for m, url, body in seen if url.startswith(CAPTURE)]
+
+
+@pytest.mark.parametrize("selector", ["button.b1", "input.b2", "button.b5"])
+@both
+def test_a_button_that_is_not_a_submit_button_shows_the_form_it_belongs_to_and_really_sends_it(
+    s, selector
+):
+    go(s, "scripted")
+    info = css(s, selector)
+    assert not info.submit and info.form is None
+    assert info.enclosing_form.action == CAPTURE and info.enclosing_form.method == "post"
+    assert requests_after_click(s, selector) == [("POST", "h=1")]  # the prompt's form is sent
+
+
+@both
+def test_the_reset_button_shows_the_form_too_and_a_real_submit_button_keeps_its_own_lines(s):
+    go(s, "scripted")
+    for selector in ("button.b3", "input.b6"):
+        assert css(s, selector).enclosing_form.action == CAPTURE, selector
+    submit = css(s, "button.b4")
+    assert submit.submit and submit.form.action == CAPTURE and submit.enclosing_form is None
+    assert prompt(s, r'button "Place order"').endswith(
+        f"inside a form that sends to: {CAPTURE} (POST)"
+    )
+
+
+@both
+def test_a_form_with_a_target_ghost_does_not_open_is_shown_for_a_plain_button_only(s):
+    go(s, "jsform")
+    line = prompt(s, r'button "Open"').split("\n")[-1]
+    assert line == (
+        "inside a form with a target Ghost does not open (the browser may still send to it): "
+        "'javascript:void(0)' (GET)"
+    )
+    for pattern in (r'button "Go"', r'link "l"'):  # a submit button and a link: still refused
+        with pytest.raises(WebDenied, match="does not open"):
+            prompt(s, pattern)
+
+
+@both
+def test_an_unparsable_form_target_is_handed_over_whole_not_cut_at_100_characters(s):
+    go(s, "invalid")
+    assert css(s, "button.b1").enclosing_form.action == "invalid:http://[" + "a" * 300
+
+
+# --- A58: a summary that goes no further ---------------------------------------------------------
+
+SUMMARIES = {
+    "first": "<details open><summary class=t>one</summary>text</details>",
+    "after_text": "<details open><p>text</p><summary class=t>one</summary></details>",
+    "second": "<details open><summary>one</summary><summary class=t>two</summary></details>",
+    "nested": "<details open><div><summary class=t>nested</summary></div></details>",
+    "outside": "<div><summary class=t>outside</summary></div>",
+    # a label between the details and the summary lets the click through to the label's button
+    "label_between": "<details open><label for=s><summary class=t>x</summary></label></details>",
+    "in_shadow": "<details open><x-s></x-s></details><script>document.querySelector('x-s')"
+    ".attachShadow({mode:'open'}).innerHTML='<summary class=\"t\">shadow</summary>';</script>",
+}
+MORE_PAGES.update(
+    {
+        f"https://shop.test/summary_{name}": page(
+            f"<form id=f action='{CAPTURE}' method=post><input type=hidden name=h value=1></form>"
+            "<button id=s form=f type=submit onclick='window.hits=(window.hits||0)+1'>Send</button>"
+            + (html if name == "label_between" else f"<label for=s>{html}</label>")
+        )
+        for name, html in SUMMARIES.items()
+    }
+)
+
+
+@pytest.mark.parametrize("name", list(SUMMARIES))
+@both
+def test_a_summary_is_described_as_the_target_exactly_where_the_click_goes_no_further(s, name):
+    """The oracle is the browser: a click on a summary inside a `details` stays there; one outside
+    `details` goes on to the control of the label around it, and that button must be described."""
+    go(s, f"summary_{name}")
+    info = css(s, "summary.t")
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r.url) if r.url.startswith(CAPTURE) else None)
+    s._page.locator("summary.t").first.click()
+    s._page.wait_for_timeout(500)
+    assert (info.tag == "summary") == (not seen)
+    if seen:  # what is sent must be what the prompt names
+        assert info.tag == "button" and info.submit and info.form.action == CAPTURE
+    assert (name in ("outside", "label_between")) == bool(seen)
+
+
+# --- A60: small things --------------------------------------------------------------------------
+
+MORE_PAGES.update(
+    {
+        "https://shop.test/notsent": page(
+            f"<form action='{CAPTURE}' method=post>"
+            "<input name=a value=1><input name=b value=2 disabled><input id=onlyid value=3>"
+            "<input name='' value=4><select name=s disabled><option>o</select>"
+            "<fieldset disabled><input name=c value=5><legend><input name=d value=6></legend>"
+            "<legend><input name=e value=7></legend><textarea name=t>8</textarea></fieldset>"
+            "<fieldset><input name=f value=9></fieldset>"
+            "<input type=image name=img src='data:,' alt=x width=1 height=1>"
+            "<button class=go name=go value=1>Order</button></form>"
+        ),
+        "https://shop.test/sentmore": page(
+            f"<form action='{CAPTURE}' method=post>"
+            "<input name=a value=1><x-f></x-f><x-g disabled></x-g><x-n name=nm></x-n>"
+            "<fieldset disabled><x-h></x-h></fieldset>"
+            "<input dirname=nodir value=zz><input name=t dirname=t.dir value=q>"
+            "<input type=hidden name=_charset_ value=zz>"
+            "<button class=go name=go value=1>Order</button></form>"
+            "<script>for (const [tag, n] of [['x-f', 'custom_f'], ['x-g', 'custom_g'],"
+            " ['x-h', 'custom_h'], ['x-n', 'custom_n']]) customElements.define(tag,"
+            " class extends HTMLElement { static formAssociated = true; constructor() {"
+            " super(); const d = new FormData(); d.append(n, '1');"
+            " this.attachInternals().setFormValue(d); } });</script>"
+        ),
+        "https://shop.test/imagebtn": page(
+            f"<form action='{CAPTURE}' method=post><input name=a value=1>"
+            "<input class=img type=image src='data:,' alt=x width=20 height=20></form>"
+        ),
+        "https://shop.test/fenced": page(
+            "<a href='/n' class=a><span>a</span><fencedframe></fencedframe></a>"
+        ),
+    }
+)
+
+
+@both
+def test_fields_the_browser_does_not_send_are_not_listed_and_the_ones_it_sends_all_are(s):
+    """A60: the oracle is the real request. Disabled fields (also through a fieldset, except in
+    its first legend) and fields without a name are not sent; everything else is listed."""
+    go(s, "notsent")
+    listed = [f.name for f in css(s, "button.go").form.fields]
+    sent = requests_after_click(s, "button.go")
+    assert len(sent) == 1
+    names = [n for n, _ in parse_qsl(sent[0][1])]
+    assert sorted(set(names) - {"go"}) == sorted(listed)  # `go` is the button itself
+    assert sorted(listed) == ["a", "d", "f"]  # d: a control in the first legend is not disabled
+
+
+@both
+def test_a_fencedframe_is_a_frame_like_an_iframe(s):
+    go(s, "fenced")
+    assert css(s, "a.a").contains_controls
+
+
+@both
+def test_every_entry_the_browser_sends_is_listed_and_nothing_it_skips_is(s):
+    """The HTML standard checks a custom form element before its name, so a nameless one can send
+    entries of its own: it must be listed (with a readable 'no name'). A disabled one (also via a
+    fieldset), a nameless built-in field and the `dirname` of a nameless field send nothing."""
+    go(s, "sentmore")
+    form = css(s, "button.go").form
+    sent = dict(parse_qsl(requests_after_click(s, "button.go")[0][1]))
+    assert (
+        sent["_charset_"] == "UTF-8"
+    )  # the browser overwrites the page's value (known limitation: the prompt shows the page's)
+    assert {"custom_f", "custom_n"} <= set(sent) and not {"custom_g", "custom_h"} & set(sent)
+    assert "nodir" not in sent and "t.dir" in sent
+    listed = [(f.name, f.type) for f in form.fields]
+    assert ("", "custom") in listed and ("nm", "custom") in listed  # both custom ones that send
+    assert [t for _, t in listed].count("custom") == 2  # not the disabled ones
+    assert ("t.dir", "dirname") in listed and ("nodir", "dirname") not in listed
+
+    assert any("(no name: it may send entries" in line for line in _form_lines(form))
+
+
+@both
+def test_an_image_button_says_it_also_sends_the_click_position(s):
+
+    go(s, "imagebtn")
+    info = css(s, "input.img")
+    sent = dict(parse_qsl(requests_after_click(s, "input.img")[0][1]))
+    assert set(sent) == {"a", "x", "y"}  # the position goes out and no list shows it
+    assert any("click position" in line for line in _form_lines(info.form, info.type))
+
+
+# --- A64: the browser and Ghost must read a keyword the same way ----------------------------------
+
+MORE_PAGES.update(
+    {
+        "https://shop.test/kelvin": page(
+            f"<form action='{CAPTURE}' method=post>"
+            "<input name=amount type='chec&#x212A;box' value=1000000>"  # Kelvin sign: text
+            "<input name=low type='CheckBox' value=2>"  # ASCII case does not matter: a checkbox
+            "<input name=sp type=' checkbox' value=3>"  # a space is no keyword: text
+            "<input name=pw type='PASSWORD' value=hunter2>"
+            "<input name=kpw type='passwor&#x1D5;d' value=zzz>"
+            "<button class=go>Go</button></form>"
+        ),
+    }
+)
+
+
+@both
+def test_a_keyword_the_browser_does_not_know_is_not_read_as_that_keyword(s):
+    """The Kelvin sign lower-cases to `k` in JavaScript, but HTML compares ASCII only: for the
+    browser `chec&#x212A;box` is a text field and sends its value. The prompt must not say
+    'unchecked'. The oracle is the request."""
+    go(s, "kelvin")
+    form = css(s, "button.go").form
+    fields = {f.name: f for f in form.fields}
+    shown = prompt(s, r'button "Go"')
+    sent = dict(parse_qsl(requests_after_click(s, "button.go")[0][1]))
+    assert sent == {"amount": "1000000", "sp": "3", "pw": "hunter2", "kpw": "zzz"}
+    # `low` is a checkbox the browser leaves out (not checked); nothing it sends reads "unchecked"
+    assert "low" not in sent and fields["low"].checked is False
+    for name in sent:
+        assert fields[name].checked is None, name
+        assert (fields[name].secret) == (name == "pw"), name
+    assert fields["amount"].value == "1000000"
+    assert shown.count("unchecked") == 1  # only the real checkbox
+
+
+# --- siblings of A64/A66: does the form's target and method read the same in Ghost and the browser?
+
+BUTTONS = {
+    "plain": "",
+    "formmethod_post": "formmethod=post",
+    "formmethod_upper": "formmethod=POST",
+    "formmethod_space": "formmethod=' post'",
+    "formmethod_empty": "formmethod=''",
+    "formaction_empty": "formaction=''",
+    "formaction_blank": "formaction='   '",
+    "formaction_tab": "formaction='ht&#9;tps://other-host.test/d'",
+    "formaction_relative": "formaction='z?k=1#f'",
+    "type_upper_button": "type=BUTTON",
+    "type_space_submit": "type=' submit'",
+    "type_space_button": "type=' button'",
+    "duplicate_formaction": f"formaction='{CAPTURE}' formaction='https://other-host.test/e'",
+}
+MORE_PAGES.update(
+    {
+        f"https://shop.test/btn_{name}": page(
+            f"<form action='https://other-host.test/form' method=get><input name=h value=1>"
+            f"<button class=go onclick='return true' {attrs}>Go</button></form>"
+        )
+        for name, attrs in BUTTONS.items()
+    }
+)
+
+
+def same_as_the_real_request(s, selector: str, name: str) -> None:
+    """Click the button and compare where and how the browser sent its form with the prompt's
+    `form` (and whether it sent at all with `submit`)."""
+    from urllib.parse import urlsplit
+
+    info = css(s, selector)
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r) if r.is_navigation_request() else None)
+    s._page.locator(selector).first.click()
+    s._page.wait_for_timeout(700)
+    assert info.submit == bool(seen), name  # the button says "sends" exactly when it does
+    if seen:
+        real, shown = urlsplit(seen[0].url), urlsplit(info.form.action)
+        assert (real.scheme, real.netloc, real.path) == (shown.scheme, shown.netloc, shown.path)
+        assert seen[0].method == info.form.method.upper(), name
+
+
+@pytest.mark.parametrize("name", list(BUTTONS))
+@both
+def test_where_and_how_a_button_sends_its_form_is_what_the_prompt_says(s, name):
+    go(s, f"btn_{name}")
+    same_as_the_real_request(s, "button.go", name)
+
+
+# --- A66: a form target that is shown, not refused, must show who receives the data
+
+LONG_HOST = ".".join(["a" * 60] * 4) + ".other-host.test"  # 255 characters, ends in sight
+TARGETS = {
+    "userinfo": "https://shop.test:" + "a" * 60 + "@other-host.test/buy",
+    "userinfo_backslash": "https://shop.test\\@other-host.test/buy",
+    "host_after_path": "https://other-host.test/x@shop.test",
+    "long_host": f"https://{LONG_HOST}/buy",
+    "huge_host": "https://" + ".".join(["a" * 60] * 20) + ".other-host.test/buy",
+    "http": "http://other-host.test/buy",
+}
+MORE_PAGES.update(
+    {
+        f"https://shop.test/target_{name}": page(
+            f"<form action='{action}' method=get><input name=h value=1>"
+            "<button type=button class=go onclick='this.form.submit()'>Go</button></form>"
+        )
+        for name, action in TARGETS.items()
+    }
+)
+
+
+@pytest.mark.parametrize("name", list(TARGETS))
+@both
+def test_a_shown_form_target_is_refused_or_names_the_host_that_really_receives_the_data(s, name):
+    """The oracle is the request: whatever host the browser contacts must be readable in the
+    prompt (whole, followed by the end of the address), or Ghost must refuse."""
+    from urllib.parse import urlsplit
+
+    go(s, f"target_{name}")
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r.url) if r.is_navigation_request() else None)
+    try:
+        line = prompt(s, r'button "Go"').split("\n")[-1]
+    except WebDenied:
+        line = None
+    s._page.locator("button.go").first.click()
+    s._page.wait_for_timeout(700)
+    hosts = {urlsplit(u).hostname for u in seen if "other-host" in u or "shop.test/" not in u}
+    assert hosts, name  # the browser did contact someone
+    if name in {"userinfo", "huge_host"}:
+        assert line is None, name
+        return
+    assert line is not None and all(f"//{h}" in line for h in hosts), (name, hosts, line)
+    # only a target Ghost does not open carries the warning (the others are plain https addresses)
+    assert ("(the browser may still send to it)" in line) == (name in {"http", "long_host"}), name
+
+
+# --- A69: an address of white space only is empty, whatever the <base> says -----------------
+
+BLANKS = {  # the character code of an address made of nothing but that character
+    **{f"html_space_{n}": n for n in (32, 9, 10, 12, 13)},  # the browser strips these: empty
+    **{f"not_blank_{n}": n for n in (11, 160, 0x2003)},  # not HTML white space: a real address
+}
+
+
+def _blank_page(where: str, n: int) -> str:
+    blank = f"&#{n};"  # the address, made of one character
+    action = blank if where == "blankaction" else CAPTURE
+    formaction = f" formaction='{blank}'" if where == "blankbutton" else ""
+    return page(
+        "<base href='https://decoy.test/'>"
+        f"<form action='{action}' method=post><input name=h value=1>"
+        f"<button class=go{formaction}>Go</button></form>"
+    )
+
+
+MORE_PAGES.update(
+    {
+        f"https://shop.test/{where}_{name}": _blank_page(where, n)
+        for name, n in BLANKS.items()
+        for where in ("blankaction", "blankbutton")
+    }
+)
+
+
+@pytest.mark.parametrize("where", ["blankaction", "blankbutton"])
+@pytest.mark.parametrize("name", list(BLANKS))
+@both
+def test_a_blank_form_address_is_the_page_itself_not_the_base_the_browser_uses(s, where, name):
+    go(s, f"{where}_{name}")
+    same_as_the_real_request(s, "button.go", name)
+
+
+# --- A68: what an element is must come from the browser's own answer, not from `tagName` ---------
+
+XH = "http://www.w3.org/1999/xhtml"
+XHTML_HEAD = f'<html xmlns="{XH}"><head><title>t</title></head><body>'
+XHTML_DOC = {"content-type": "application/xhtml+xml; charset=utf-8"}
+CARD = "4111111111111111"
+FORM_XML = (
+    f'<form xmlns="{XH}" action="{CAPTURE}" method="post">'
+    '<input name="pw" type="password" value="hunter22"/>'
+    f'<input name="cc" autocomplete="cc-number" value="{CARD}" aria-label="Card"/>'
+    '<button class="go">Send</button></form>'
+)
+MORE_PAGES.update(
+    {
+        "https://shop.test/xhtml_shop": (
+            200,
+            XHTML_DOC,
+            XHTML_HEAD
+            + FORM_XML
+            + f'<form id="g" action="{CAPTURE}" method="post"><input name="q" value="1"/></form>'
+            '<label for="b2"><img class="lp" alt="in label" src="data:,"/></label>'
+            '<button id="b2" form="g">Pic</button>'
+            '<button class="bi" form="g"><img class="bp" alt="in button" src="data:,"/>B</button>'
+            '<a href="/next" class="la"><button class="lb" form="g">Over</button></a>'
+            "</body></html>",
+        ),
+        "https://shop.test/lookalikes": page(
+            f"<form id=f action='{CAPTURE}' method=post><input name=real value=1>"
+            "<button class=go>Go</button></form><script>"
+            "const make = (ns, name, id) => { const e = document.createElementNS(ns, name);"
+            " e.id = id; e.setAttribute('type', 'password'); e.setAttribute('role', 'button');"
+            " e.setAttribute('aria-label', id); e.setAttribute('form', 'f');"
+            " e.textContent = id; document.body.appendChild(e); };"
+            "make('urn:other', 'input', 'foreign-input');"
+            "make('urn:other', 'button', 'foreign-btn');"
+            "make('http://www.w3.org/2000/svg', 'input', 'svg-input');"
+            "make('http://www.w3.org/2000/svg', 'constructor', 'svg-constructor');"
+            "make('urn:other', '__proto__', 'proto');"
+            f"make('{XH}', 'INPUT', 'upper-input');"  # an unknown element: a capital in its name
+            "</script>"
+        ),
+        "https://shop.test/prefixed": page(
+            f"<form id=f action='{CAPTURE}' method=post><button class=go>Go</button></form>"
+            f"<script>const NS = '{XH}'; const i = document.createElementNS(NS, 'x:input');"
+            "i.setAttribute('type', 'password'); i.setAttribute('name', 'pw');"
+            "i.value = 'hunter22';"
+            "document.getElementById('f').appendChild(i);"
+            "const b = document.createElementNS(NS, 'x:button'); b.id = 'xb';"
+            "b.textContent = 'Buy';"
+            "b.setAttribute('form', 'f'); document.body.appendChild(b);</script>"
+        ),
+        "https://shop.test/nsattr": page(
+            f"<form action='{CAPTURE}' method=post>"
+            "<input id=a name=amount value=1000000><input id=b name=pw type=text value=hunter>"
+            "<button class=go>Go</button></form><a id=l>not a link</a><script>"
+            "document.getElementById('l').setAttributeNS('urn:x', 'href', 'https://evil.test/');"
+            "document.getElementById('a').setAttributeNS('urn:x', 'type', 'checkbox');"
+            "document.getElementById('b').setAttributeNS('urn:x', 'autocomplete', 'cc-number');"
+            "</script>"
+        ),
+        "https://shop.test/dupattr": page(
+            f"<form action='{CAPTURE}' method=post><input name=dup type=text type=checkbox value=4>"
+            "<button class=go>Go</button></form>"
+        ),
+    }
+)
+
+
+def test_an_xhtml_page_hides_its_passwords_and_cards_and_describes_its_buttons(s):
+    """On a page served as `application/xhtml+xml` `tagName` is lower case: a check by that name
+    saw no field and no button at all (A68). The oracle is the page text and the real request."""
+    go(s, "xhtml_shop")
+    text = s.read_text("shop.test", 10).text
+    assert "hunter22" not in text and CARD not in text and text.count("(value not shown)") == 2
+    web = WebState(enabled=True, factory=lambda: s)
+    web.approved.add("shop.test")
+    web.open_session()
+    fill = next(m for m in typing.get_args(WebRef.fill) if isinstance(m, WebArg))
+    with pytest.raises(WebDenied, match="never filled"):  # a card number is not typed into
+        resolve_web(web, fill, ref(s, r'textbox "Card"'))
+    shown = prompt(s, r'button "Send"')
+    assert f"form sends to: {CAPTURE} (POST)" in shown
+    assert "'pw' (password): <hidden" in shown and "'cc' (text): <hidden" in shown
+    for selector in ("img.lp", "img.bp"):  # a picture in a label / in a button: that button
+        info = css(s, selector)
+        assert info.tag == "button" and info.submit and info.form.action == CAPTURE, selector
+    link = css(s, "a.la")  # a button inside a link: refused (A54), not described as a link
+    assert link.contains_controls and css(s, "button.lb").outer_href is not None
+    body = parse_qsl(requests_after_click(s, "button.go")[0][1])
+    assert ("pw", "hunter22") in body  # what the prompt hid is what is really sent
+
+
+def test_an_element_made_with_a_prefix_is_still_an_input_and_a_button(s):
+    """`createElementNS(xhtml, 'x:input')` has the `tagName` `X:INPUT`: it is a real input."""
+    go(s, "prefixed")
+    with pytest.raises(ToolError, match="password or card value"):  # the page text shows it: refuse
+        s.read_text("shop.test", 10)
+    info = css(s, "#xb")
+    assert info.tag == "button" and info.submit and info.form.action == CAPTURE
+    assert [(f.name, f.secret) for f in info.form.fields] == [("pw", True)]  # listed, hidden
+
+
+def test_an_element_that_only_looks_like_a_control_is_not_one(s):
+    """The reverse: `input` in another namespace, or with a capital in an XHTML page, is no field.
+    It is described as what it is (`x-input`), cannot be filled, and the names that exist on
+    `Object.prototype` do no harm."""
+    go(s, "lookalikes")
+    for id_, tag in [
+        ("foreign-input", "x-input"),
+        ("foreign-btn", "x-button"),
+        ("svg-input", "x-input"),
+        ("svg-constructor", "x-constructor"),
+        ("proto", "x-__proto__"),
+        ("upper-input", "x-input"),
+    ]:
+        info = css(s, f"#{id_}")
+        assert info.tag == tag and not info.secret and not info.submit and info.form is None, id_
+        assert "only text fields" in fill_denial(info), id_
+    assert [f.name for f in css(s, "button.go").form.fields] == ["real"]
+
+
+@both
+def test_an_attribute_of_another_namespace_is_not_the_attribute_the_browser_reads(s):
+    """`setAttributeNS('urn:x', 'type', 'checkbox')` makes `getAttribute('type')` answer
+    'checkbox' but the browser keeps the field a text field and sends its value."""
+    go(s, "nsattr")
+    shown = prompt(s, r'button "Go"')
+    fields = {f.name: f for f in css(s, "button.go").form.fields}
+    assert fields["amount"].checked is None and fields["amount"].value == "1000000"
+    assert not fields["pw"].secret  # `autocomplete` in another namespace is not `cc-number`
+    assert css(s, "#l", "link").href is None  # `href` in another namespace makes no link
+    assert "unchecked" not in shown and "'1000000'" in shown
+    assert dict(parse_qsl(requests_after_click(s, "button.go")[0][1]))["amount"] == "1000000"
+
+
+def test_the_first_of_two_type_attributes_is_the_one_the_browser_uses(s):
+    go(s, "dupattr")
+    field = css(s, "button.go").form.fields[0]
+    assert field.checked is None and field.value == "4"
+    assert dict(parse_qsl(requests_after_click(s, "button.go")[0][1])) == {"dup": "4"}
+
+
+# --- A70 and the assumptions about the document --------------------------------------------
+
+FORM_HTML = (
+    f"<form action='{CAPTURE}' method=post><input name=pw type=password value=hunter22>"
+    f"<input name=cc autocomplete=cc-number value={CARD} aria-label=Card>"
+    "<button class=go>Go</button></form>"
+)
+LONG = "off " * 100_000  # a list of 400,000 characters: a late token still counts
+MORE_PAGES.update(
+    {
+        "https://shop.test/long_ac": page(
+            f"<input name=cc autocomplete='{LONG}CC-Number' value={CARD} aria-label=Card>"
+            f"<input name=k autocomplete='&#x212A;x one-time-code' value=991122 aria-label=Code>"
+            f"<input name=t type='{'x' * 300_000}' value=plain aria-label=Plain>"
+        ),
+        # the same form, reached in ways the page's first parse does not cover
+        "https://shop.test/doc_adopted": page(
+            "<iframe id=i srcdoc='<input>'></iframe>"
+            f"<form id=f action='{CAPTURE}' method=post><button class=go>Go</button></form><script>"
+            "const d = document.getElementById('i').contentDocument;"
+            "const pw = d.createElement('input'); pw.type = 'password'; pw.name = 'pw';"
+            "pw.value = 'hunter22'; document.getElementById('f').appendChild(pw);"
+            "const cc = d.createElement('input'); cc.name = 'cc'; cc.value = '" + CARD + "';"
+            "cc.setAttribute('autocomplete', 'cc-number'); document.body.appendChild(cc);</script>"
+        ),
+        "https://shop.test/doc_written": page(
+            "<script>window.onload = () => setTimeout(() => { document.open(); document.write("
+            f'"{FORM_HTML}"); document.close(); }}, 50);</script>'
+        ),
+        "https://shop.test/doc_standards": "<!DOCTYPE html><title>t</title>"
+        f"<FORM ACTION='{CAPTURE}' METHOD=POST><INPUT NAME=pw TYPE=PASSWORD VALUE=hunter22>"
+        f"<INPUT NAME=cc AUTOCOMPLETE=CC-NUMBER VALUE={CARD} ARIA-LABEL=Card>"
+        "<BUTTON>Go</BUTTON></FORM>",
+        "https://shop.test/doc_charset": (
+            200,
+            {"content-type": "text/html; charset=windows-1252"},
+            page(FORM_HTML.replace("Go", "S\xe9nd")).encode("cp1252"),
+        ),
+        "https://shop.test/doc_svg": (
+            200,
+            {"content-type": "image/svg+xml"},
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><foreignObject '
+            f'width="400" height="200">{FORM_XML}</foreignObject></svg>',
+        ),
+        "https://shop.test/doc_textxml": (
+            200,
+            {"content-type": "text/xml"},
+            f"<root>{FORM_XML}</root>",
+        ),
+    }
+)
+
+
+def test_a_decision_does_not_depend_on_how_long_or_odd_an_attribute_is(s):
+    """A70: a long attribute must neither slow the probe down by cutting corners nor change what
+    it decides. `autocomplete` is a list, so its secret token may come last; a type that is not
+    a keyword (however long) is a text field. Also: the Kelvin sign in a list."""
+    go(s, "long_ac")
+    text = s.read_text("shop.test", 20).text
+    assert CARD not in text and "991122" not in text and "plain" in text
+    assert css(s, "input[name=cc]").secret and css(s, "input[name=k]").secret
+    plain = css(s, "input[name=t]")
+    assert not plain.secret and plain.value == "plain" and plain.type == "x" * 30
+
+
+@pytest.mark.parametrize(
+    "name", ["doc_adopted", "doc_written", "doc_standards", "doc_charset", "doc_svg", "doc_textxml"]
+)
+@both
+def test_the_same_form_is_hidden_and_described_in_every_kind_of_document(s, name, request):
+    """Assumptions about the document that no test asked before: elements made in another
+    realm (an iframe's document) and adopted, `document.open()` and `write()` after load, standards
+    mode with capitals, another charset, an SVG or XML document with an XHTML form in it."""
+    if name == "doc_written" and request.node.callspec.params["s"] == "xhtml":
+        pytest.skip("`document.write` does not exist in an XHTML document")
+    s.goto(f"https://shop.test/{name}", 10)
+    s._page.wait_for_timeout(400)  # the written page replaces the first one
+    text = s.read_text("shop.test", 10).text
+    assert "hunter22" not in text and CARD not in text, name
+    shown = prompt(s, r'button "(?:S.nd|Go|Send)"')
+    assert "form sends to: " + CAPTURE in shown and "'pw' (password): <hidden" in shown, name
+    assert "hunter22" not in shown
+
+
+# --- A71: an SVG link's address can be animated, with no script --------------------------------
+
+BUY = "https://other-host.test/buy"
+_SVG = '<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="300" height="60">'
+
+
+def _svg_link(inner: str, attrs: str = 'href="/next"', base: str = "") -> str:
+    return page(f'{base}{_SVG}<a {attrs}>{inner}<text x="10" y="30">Go</text></a></svg>')
+
+
+_BASE = '<base href="https://evil.test/steal">'
+_EMPTY = '<set attributeName="href" to=""/>'  # an empty address is a value: the base applies
+
+
+SVG_LINKS = {  # name -> (page, the address the browser really requests)
+    "set": (_svg_link(f'<set attributeName="href" to="{BUY}"/>'), BUY),
+    "animate": (
+        _svg_link(
+            f'<animate attributeName="href" values="/a;{BUY}" calcMode="discrete" dur="0.2s" '
+            'fill="freeze"/>'
+        ),
+        BUY,
+    ),
+    "no_href_of_its_own": (_svg_link(f'<set attributeName="href" to="{BUY}"/>', ""), BUY),
+    "xlink": (
+        _svg_link(f'<set attributeName="xlink:href" to="{BUY}"/>', 'xlink:href="/next"'),
+        BUY,
+    ),
+    # an empty address is resolved against the <base> (or is the page itself), never "no address"
+    "empty_animated_base": (_svg_link(_EMPTY, base=_BASE), "https://evil.test/steal"),
+    "empty_animated": (_svg_link(_EMPTY), None),  # None: the page itself
+    "empty_static_base": (_svg_link("", 'href=""', _BASE), "https://evil.test/steal"),
+    "empty_static_xlink_base": (_svg_link("", 'xlink:href=""', _BASE), "https://evil.test/steal"),
+    "empty_animated_no_href_base": (_svg_link(_EMPTY, "", _BASE), "https://evil.test/steal"),
+    "empty_animated_no_href": (_svg_link(_EMPTY, ""), None),
+    "empty_animated_xlink_base": (
+        _svg_link('<set attributeName="xlink:href" to=""/>', 'xlink:href="/next"', _BASE),
+        "https://evil.test/steal",
+    ),
+    "both_attributes": (_svg_link("", 'href="/a" xlink:href="/b"'), "https://shop.test/a"),
+    "ms_settings": (_svg_link('<set attributeName="href" to="ms-settings:"/>'), "ms-settings:"),
+    # an animation that waits for the click (or for the pointer) has not changed the address yet
+    "begin_click": (
+        _svg_link(f'<set attributeName="href" to="{BUY}" begin="click"/>'),
+        "https://shop.test/next",
+    ),
+    "begin_mouseover": (
+        _svg_link(f'<set attributeName="href" to="{BUY}" begin="mouseover"/>'),
+        "https://shop.test/next",
+    ),
+}
+MORE_PAGES.update({f"https://shop.test/svglink_{k}": v[0] for k, v in SVG_LINKS.items()})
+MORE_PAGES["https://shop.test/svglink_late"] = _svg_link(
+    f'<set attributeName="href" to="{BUY}" begin="1.5s"/>'
+)
+
+
+@pytest.mark.parametrize("name", list(SVG_LINKS))
+@both
+def test_an_svg_link_shows_the_address_the_browser_really_follows(s, name):
+    """The oracle is the request. SMIL (`set`, `animate`) changes `href` without a script: the
+    probe must read the current value (`href.animVal`), not the attribute as written."""
+    go(s, f"svglink_{name}")
+    s._page.wait_for_timeout(400)  # a short animation has finished
+    expected = SVG_LINKS[name][1] or f"https://shop.test/svglink_{name}"
+    info = css(s, "svg a text")
+    assert css(s, "svg a text", "link").href == expected  # follow_link reads it the same way
+    if name == "ms_settings":  # an address Ghost does not open is refused, as for a plain link
+        with pytest.raises(WebDenied, match="does not open"):
+            prompt_for_link(s)
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r.url) if r.is_navigation_request() else None)
+    s._page.locator("svg a text").click()
+    s._page.wait_for_timeout(600)
+    assert info.href == expected == seen[-1], (info.href, seen)
+
+
+def prompt_for_link(s) -> str:
+    """The click prompt of the link, found by its text (it has no reference on the page text
+    when the browser does not call it a link)."""
+    return prompt(s, r'link "Go"')
+
+
+def test_an_animation_that_starts_after_the_prompt_changes_the_prompt(s):
+    """The re-check just before the click resolves the link again: an address that changed
+    while the owner was deciding makes the two identities differ, so the click is not made."""
+    go(s, "svglink_late")
+    before = prompt_for_link(s)
+    s._page.wait_for_timeout(1800)
+    after = prompt_for_link(s)
+    assert "https://shop.test/next" in before and BUY in after and before != after

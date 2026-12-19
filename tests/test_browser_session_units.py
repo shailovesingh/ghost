@@ -151,6 +151,16 @@ def test_the_leak_check_sees_a_value_through_yamls_quoting_and_escapes():
     assert leaks("- heading: hello\n- text: hunter2", ["hunter2"])  # the title is added as this
 
 
+def test_invisible_characters_playwright_drops_or_changes_do_not_hide_a_value():
+    """A60: Playwright drops a soft hyphen and a zero-width space from names and values and turns
+    a byte-order mark into a space (checked in Chromium 160)."""
+    for invisible in ("\u00ad", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"):
+        secret = f"pass{invisible}word1"
+        assert leaks("- link [ref=e3]: password1", [secret]), repr(invisible)
+        assert leaks("- link [ref=e3]: pass word1", [secret]), repr(invisible)
+    assert not leaks("- link [ref=e3]: other", ["pass\u200bword1"])
+
+
 def test_unquote_unescape_and_norm():
     assert _unquote("  - 'textbox \"a: b\" [ref=e2]': x") == '  - textbox "a: b" [ref=e2]: x'
     assert _unquote("- 'button \"it''s: ok\" [ref=e2]'") == '- button "it\'s: ok" [ref=e2]'

@@ -412,6 +412,19 @@ def test_a_short_secret_in_an_odd_layout_is_caught_but_does_not_block_ordinary_p
     assert "abacus about ab" in s.read_text("shop.test", 10).text
 
 
+def test_a_password_with_invisible_characters_is_still_caught_when_playwright_drops_them(make):
+    """A60: a field the page gave `role=link` shows its value on a line Ghost does not rewrite;
+    Playwright drops a zero-width space and a soft hyphen from it."""
+    page = (
+        "<title>t</title><input type=password role=link aria-label=Odd value='zq4\u200bab\u00adcd'>"
+    )
+    s, _, _ = make(pages={SHOP: page})
+    s.goto(SHOP, 10)
+    assert "zq4abcd" in s._page.aria_snapshot(mode="ai")  # the characters are gone in the text
+    with pytest.raises(ToolError, match="would have been in the page text"):
+        s.read_text("shop.test", 10)
+
+
 def test_a_failed_check_for_passwords_refuses_the_read(make):
     s, _, _ = make()
     s.goto(SHOP, 10)

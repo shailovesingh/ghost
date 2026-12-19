@@ -513,3 +513,281 @@ Scope: the uncommitted diff on top of `ea1047a` in `agent/loop.py`, `tests/test_
 ### Commit `ea1047a`
 
 The changes to `CLAUDE.md`, `README.md`, `ROADMAP.md` and the acceptance step are correct, and so is the new sentence for A57 and A58. The failed live run is reported honestly. A59 is fixed. Only the old lines in A62 (4) were missed.
+
+## Round 5 (follow-up A57, A58, A60; 2026-12-19)
+
+**Verdict: CHANGES REQUIRED** (open: 1 MAJOR, 2 MINOR, 1 NIT)
+
+A57, A58 and A60 are done as described, and the tests are good: they compare the prompt with the request the browser really sent. I used the same method and found three places where the two differ. Each takes one to three lines. I tried all three fixes in a scratch copy.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 83 files already formatted |
+| `pytest -q` | 1587 passed, 1 skipped, 139 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (117 passed). In an unchanged scratch copy, the probe, policy and unit files passed (248, including 92 live tests) |
+| Deliberate breakages in scratch copies | 13, all caught |
+| Probes | About 60 made-up pages with captured requests, through the real executor, with fake name lookups. No real site, no API call |
+| Source | Unchanged (file hashes compared) |
+
+### The questions
+
+1. **Can the form send something the prompt doesn't show?** The skip rules are right: disabled, nameless, `object`, `output`, other buttons, `datalist`, `form=` from outside, a custom element in the first legend of a disabled fieldset. One wrong value: **A64**.
+2. **Does showing instead of refusing open anything?** The address can't imitate a Ghost line: it is quoted, line breaks are removed and cuts are marked. `http:` requests got no connection through the proxy, and `javascript:` did nothing new. `mailto:` and other schemes started nothing in the headless browser; what a visible window does is unchanged and already documented. But the real receiver can be hidden, and "does not open" promises too much: **A66**.
+3. **Summary rule:** it also holds for `holdsOther` and `controlAbove`. All seven A54 cases are still refused. One gap: **A65**.
+4. **Docs:** correct, except for the sentence in A65.
+
+### New findings (A64 to A66: fix before the merge)
+
+### A64 [MAJOR] A field can read "unchecked" and still send its value
+- Where: `src/ghost/tools/browser/probe.js`, `kind()` (`low(attr(el, 'type'))`). Older than this change.
+- Evidence: `<input name=amount type="chec&#x212A;box" value=1000000>`. The letter is the Kelvin sign, which JavaScript turns into a `k`. The browser doesn't, so for it this is a text field. The prompt said `'amount' (checkbox): unchecked`, and the form sent `amount=1000000`, without any script.
+- Who can exploit it: only a hostile page.
+- Why MAJOR: the prompt states something false about a submit button's own form, the part Ghost promises to show in full. A44 was rated the same for a custom field that read `''` and sent `1000000`.
+- Recommendation: use the browser's own answer instead of working it out again. Save `getter(input, 'type')` and, for an `INPUT` with a `type` attribute, use its value. In my copy the prompt then showed `'amount' (text): '1000000'`. Add the case as a test.
+- Why it matters: two programs that read the same text slightly differently are a classic security hole.
+
+### A65 [MINOR] The summary rule misses a label between `details` and `summary`
+- Where: `src/ghost/tools/browser/probe.js`, `inDetails`; `docs/PROJECT_BRAIN.md` ("never the reverse")
+- Evidence: `<details open><label for=s><summary role=button>More</summary></label></details>`: the prompt says `click: <summary role=button> 'More'`, and the form of button `s` is sent. What stops the click is evidently a `details` **between** the summary and the label, not any `details` further up.
+- Who can exploit it: only a hostile page (invalid HTML).
+- Recommendation: stop at a label on the way up: `tagOf(a) === 'DETAILS' ? true : isLabel(a) ? false : undefined`. In my copy the prompt then showed the submit button and its form, and the existing summary tests passed. Add the case to `SUMMARIES`.
+- Why it matters: 22 checked wrappers are no proof for the 23rd. The sentence in the docs should say "in the cases we checked".
+
+### A66 [MINOR] The new line can hide the real receiver
+- Where: `src/ghost/security/browser.py`, `resolve_web`, the line "inside a form with a target Ghost does not open"
+- Evidence: the form was sent by the button's script each time.
+
+| Form target | What the prompt shows | Who the browser contacted |
+|---|---|---|
+| `https://shop.test:aaa…@other-host.test/buy` | `'https://shop.test:aaa…' (+48 more characters)` | `other-host.test` |
+| `https://shop.test.aaa….other-host.test/…` (very long) | `'https://shop.test.aaa…' (+1236 more characters)` | that host under `other-host.test` |
+| `http://…` on a `.dev` address | "a target Ghost does not open" | the same host over `https` (Chromium upgrades it), so the proxy would let it through |
+
+- Who can exploit it: only a hostile page, which could also send data by script. But the new line gives false reassurance, and for `div` buttons these cases were refused before.
+- Recommendation:
+  1. If an `http` or `https` target has a user name (`@` before the first `/`, `?` or `#`), refuse as before.
+  2. Show up to 300 characters, so the host is always complete (a host name has at most 253).
+  3. Wording: "inside a form with a target Ghost does not open (the browser may still send to it): ...".
+
+  With this in my copy, the first case is refused and the other two show the whole host. `javascript:void(0)` still works.
+- Why it matters: a cut address must never lose the part that says who receives the data.
+
+### A67 [NIT] Two small text slips
+- `docs/PROJECT_BRAIN.md:56` still has the old test counts (1584 and 100). Update them with the fixes.
+- `tests/test_browser_probe.py`: `_charset_` "(see the doc)". No document mentions it. The browser replaces the value of such a hidden field with the name of the character set, so the prompt shows the page's value. Harmless: one sentence in the known limitations or no reference. Not needed for the merge.
+
+### Trial
+
+With the fixes for A64 and A65 and a stricter form of A66 (all `https` targets refused), 302 tests passed and 2 failed, only because they check the old wording. The milder form of A66 recommended above I checked with probes only.
+
+## Round 6 (A64 to A67; 2026-12-19)
+
+**Verdict: CHANGES REQUIRED** (open: 1 BLOCKER, 1 MINOR, 1 NIT)
+
+A64, A65, A66 and A67 are fixed. But the question "does Ghost read a tag the way the browser does?" led to a hole that I missed in five rounds: on pages served as XHTML, most of the click and password protection is off. It is **already on `main`**, not caused by this change. The fix is one function.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 83 files already formatted |
+| `pytest -q` | 1588 passed, 1 skipped, 160 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (138 passed) |
+| Deliberate breakages in scratch copies | 6, all caught |
+| Probes | About 50 made-up pages with captured requests, fake name lookups. No real site, no API call |
+| Source | Unchanged (file hashes compared) |
+
+### The questions
+
+1. **Does the ASCII-only `low()` cover the class?** For `type` and `method`, yes: spaces, unknown words, upper case and dotless letters now read as in the browser. It is as good as my suggestion. For **tag names** no: **A68**. For blank form addresses no: **A69**.
+2. **Speed:** fine. 50,000 elements: 2.5 s for a whole read in this run, with or without a 60-character `type` and `autocomplete` on each. The password check itself takes 15 ms, or 156 ms with those attributes. Very long attributes are slow: A70.
+3. **Can the authority check be got round?** I found no way, in 20 addresses (backslashes, missing slashes, `//`, upper case, `%40`, IPv6, ports, `ftp:`, `ws:`, `blob:`, `view-source:`, `invalid:`). Schemes other than http(s) got no connection.
+4. **Breakages and new tests:** all caught. The tests compare prompt and request, as they should.
+
+### New findings
+
+### A68 [BLOCKER] On XHTML pages Ghost doesn't recognise buttons, forms or passwords
+- Where: `src/ghost/tools/browser/probe.js`, `tagOf` (the same line is on `main`)
+- Problem: the probe compares `tagName` with `'INPUT'`, `'BUTTON'` and so on. In a page served as `application/xhtml+xml`, the browser gives `tagName` in **lower case**. No comparison matches.
+- Evidence (ordinary markup, real executor):
+
+| On an XHTML page | What happened |
+|---|---|
+| Password field, card number field | The value went to the model: `textbox "P": hunter22` |
+| `<button>Send</button>` in a form | The prompt said only `click: <button> 'Send'`. No target, no fields. The form was sent to `other-host.test` |
+| A picture inside that button, or in its label | Same; the picture case was described as a click on a `span` |
+| A button lying over a picture in a link (A54) | Not refused; the prompt said `link goes to: .../next` and the form was sent |
+| `browser.fill` into a card number field | Asked and typed, instead of refused (D30). A password field is still refused |
+
+- A second way in, on any page: `document.createElementNS('http://www.w3.org/1999/xhtml', 'x:input')` makes a real input whose `tagName` is `X:INPUT`. Again a password value reached the model.
+- Who can exploit it: a hostile page at will. But **ordinary** XHTML pages are affected too; they are rare today, but they exist.
+- Recommendation: take the local name and the namespace, not `tagName`. This version worked in my copy:
+
+  ```js
+  const tagOf = (n) => {
+    const L = apply(localG, n, []), l = low(L);
+    if (L !== l || apply(nsG, n, []) !== XHTML) return l;  // not an HTML element we know
+    let r = '';  // ASCII upper case, for the same reason as `low`
+    for (let i = 0; i < l.length; i = i + 1) {
+      const c = apply(charCode, l, [i]);
+      r = r + (c >= 97 && c <= 122 ? apply(fromCode, String, [c - 32]) : l[i]);
+    }
+    return r;
+  };
+  ```
+  With it, every case above was hidden, refused or described correctly, the `x:` variants too, and 295 existing tests passed, all browser tests among them.
+- Tests: one XHTML page with a password, a card field (also for `fill`), a submit button, a label and an A54 case; and one `x:input` and `x:button`. Test pages can already set the content type.
+- Why it matters: a check that compares names must know who writes them, and how. All tests used the same kind of page, so none could notice.
+
+### A69 [MINOR] A blank form address is read differently when the page has a `<base>`
+- Where: `src/ghost/tools/browser/probe.js`, `formTarget`
+- Evidence: `<base href="https://decoy.test/"><form action=" " method=post>`: the prompt says `form sends to: https://decoy.test/`, and the browser sends to the page's own address. The same with `formaction=" "`.
+- Who can exploit it: only a hostile page, and the real receiver is the page itself, so little is gained. But the prompt is wrong. The existing test for a blank `formaction` has no `<base>`.
+- Recommendation: treat an address that contains only white space as empty. In my copy the prompt was then right. Add `<base>` to that test.
+- **Fix together with A68.**
+
+### A70 [NIT] Very long attributes slow the password check down
+- Evidence: 200 elements with a `type` of one million characters each: about 11 s for one read, 9 s of it in the probe. Only a hostile page does this, and it could block its own page anyway.
+- Recommendation, not needed for the merge: read `autocomplete` only for fields, and compare only the first 30 characters of `type`.
+
+### What to do now
+
+Fix A68 and A69 in the remaining round; after that a short re-check of `tagOf`, `formTarget` and their tests is enough. Merging this branch first would not make anything worse, since the hole is on `main` already, but it wouldn't close it either. Until it is fixed, leave `GHOST_BROWSER=false`, or at least use the browser only on sites you trust and type no password into its window.
+
+## Round 7 (A68 to A70; 2026-12-19)
+
+**Verdict: CHANGES REQUIRED** (open: 1 MAJOR, 1 MINOR)
+
+A68, A69 and A70 are fixed. The MAJOR is an older hole that is **already on `main`**, not caused by this change. Both fix rounds are used, so the owner decides; my recommendation is at the end.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 84 files already formatted |
+| `pytest -q` | 1588 passed, 1 skipped, 280 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (254 passed, 4 skipped) |
+| Deliberate breakages in scratch copies | 6 in the probe, all caught. A seventh, a broken test converter: see A72 |
+| Probes | About 80 page loads with captured requests, fake name lookups. No real site, no API call |
+| Source | Unchanged (file hashes compared) |
+
+### The questions
+
+1. **Root cause:** closed for what an **element** is and for plain **attributes**, on HTML, XHTML and with prefixes. One attribute is still read differently: the address of an SVG link (**A71**).
+2. **The CSS selectors:** the claim is right. I read Playwright's code: its click uses the same `closest('button, [role=button], a, [role=link]')` on the same element, so both always agree, in any namespace. For editable text Playwright looks at less than Ghost does, which is the safe direction. On XHTML pages, with and without prefixes, every A54 variant that Playwright offered a reference for was refused. One (a button inside a `y:input`) got none, so the model can't name it.
+3. **Lower case:** the claim is right. I checked every Unicode character in Chromium. Only two give an ASCII letter: U+212A, which is handled, and U+0130, which gives `i` plus a combining dot. No keyword matches that, neither whole nor as a part. The only character whose lower case depends on its neighbours is the Greek sigma, which is never ASCII.
+4. **The narrower `isLink`:** nothing is lost. MathML `href` and `xlink:href`, `a` in an unknown namespace and `xlink:href` on an HTML `a` did not navigate in Chromium.
+5. **Skipping tests:** yes, it can hide something. See A72.
+6. **Docs:** correct. Add A71 to the known limitations if it isn't fixed now.
+
+### New findings
+
+### A71 [MAJOR] An SVG link can show one address and open another, without a script
+- Where: `src/ghost/tools/browser/probe.js`, `isLink` and `linkHref`. Same behaviour in the code on `main`.
+- Problem: SVG can change an attribute by animation. The probe reads the attribute as written, the browser uses the animated value.
+- Evidence: `<svg><a href="/next"><set attributeName="href" to="..."/>...</a></svg>`, clicked through the real executor:
+
+| `to=` | The prompt said | What the browser did |
+|---|---|---|
+| `https://other-host.test/buy` | `link goes to: https://shop.test/next` | Opened `other-host.test` |
+| `ms-settings:` | `link goes to: https://shop.test/next` | Requested `ms-settings:`. Ghost normally refuses such a link |
+| `javascript:...` | the same | Accepted; Ghost normally refuses this too |
+| `https://other-host.test/buy`, link without its own `href` | No address at all | Opened `other-host.test` |
+
+- What limits it: only a hostile page does this. Every click is asked, and the text of the other site is not shown to the model. In the visible browser, `ms-settings:` was so far followed by Chromium's own question (known limitations). `browser.follow_link` is safe: it opens exactly the address it showed.
+- Why still MAJOR: the prompt states a false address without any script, as in A64. I don't lower that because the rounds are used up.
+- Recommendation, about four lines: for an SVG `a`, use the browser's current value, `SVGAElement.href.animVal`, read through getters saved at the start, in `isLink` and `linkHref`. In my copy all cases then showed the real address or were refused, and all 229 probe tests passed (4 skipped). `<set begin="click">` and `begin="...mousedown"` did not change the target in my trials.
+- Tests: `set`, `animate`, a link without its own `href`, `xlink:href` on an XHTML page, and `ms-settings:`.
+- Why it matters: "what is written in the page" and "what the browser uses" are two different things. A security check needs the second.
+
+### A72 [MINOR] A test page that can't be converted is skipped, not reported
+- Where: `tests/test_browser_probe.py`, `go()` and `_as_xhtml`. New in this change.
+- Evidence: with the converter broken on purpose, 59 tests were skipped and only 2 failed. If a single page stopped converting, its XHTML tests would just disappear from the run. The comment in `_as_xhtml` says that such a test fails; it doesn't.
+- Recommendation: name the pages that can't be XHTML in a small fixed list. Skip only those, and fail for every other one.
+- It is no security hole today: exactly the 4 known skips occur.
+- Why it matters: a skipped test looks almost the same as a passed one.
+
+### Recommendation to the owner
+
+| Finding | New or on `main`? | Recommendation |
+|---|---|---|
+| A71 | On `main` | Fix before the merge, as a small exception to the round limit |
+| A72 | New | Fix in the same step; otherwise a later task |
+
+**Don't let this branch wait long.** It closes A68, a BLOCKER that is open on `main` now. If you don't want another round, merging with A71 as a documented limitation is clearly better than not merging, because the merge makes nothing worse. After a fix I only need to look at `isLink`, `linkHref` and the new tests.
+
+## Round 8 (A71, A72; 2026-12-19)
+
+**Verdict: CHANGES REQUIRED** (open: 1 MAJOR)
+
+A71 and A72 are fixed. While answering the first question I found a related hole, **A73**. It is already on `main` and was not caused by this change. The owner approved one extra round and it is used, so the owner decides; my recommendation is at the end.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 84 files already formatted |
+| `pytest -q` | 1588 passed, 1 skipped, 311 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (285 passed, 4 skipped) |
+| Deliberate breakages in scratch copies | 3 for A71 and 2 for A72, all caught |
+| Probes | Clicks through the real executor, headless Chromium, requests captured, fake name lookups. No real site, no API call |
+| Source | Unchanged (file hashes compared) |
+
+### Earlier findings
+
+| Finding | Status |
+|---|---|
+| A71 | Fixed. Dropping the fallback to the attribute was right: my own trial in round 7 had that gap |
+| A72 | Fixed |
+
+### The questions
+
+1. **Do `:any-link`, `animVal` and the navigation agree?** Yes, for every link that is itself in the page. I tried `href` and `xlink:href`, each static or animated, alone and together; `by` animations; an animation that has ended; `href` removed during or after an animation; `baseVal` set by a script; `href` in a foreign namespace; an SVG `a` inside an HTML `a` and the reverse; white space in the address. All on HTML and most on XHTML. An SVG `a` directly inside another SVG `a` got no reference from Playwright, so I could not test it. **The exception is a `<use>` copy of a link: A73.**
+2. **Do the new tests fail without the fix?**
+
+| Breakage | Result |
+|---|---|
+| `linkHref` reads the attribute again | 17 failed |
+| `isLink` asks for `href` instead of `:any-link` | 14 failed |
+| Fallback to the attribute when the animated value is empty | 4 failed |
+| One page taken out of `NOT_XHTML` | Its XHTML test failed, nothing was skipped |
+| Converter raises for the pages with an animation | 12 XHTML tests failed, none was skipped |
+
+3. **The limitation (a link toggled many times a second):** I agree that it is acceptable, and the wording is correct. With 10 clicks each: toggled every 50 ms by an animation, 5 were refused and 5 opened another address than shown; toggled every 50 ms by a script, 4 opened another address. Toggled every second, all 10 were right. `begin="mouseover"` and `begin="mousedown"` never changed the target. So an animation gives a hostile page nothing that a script does not already give it, and it is not new.
+
+### New finding
+
+### A73 [MAJOR] A `<use>` copy of a link shows one address and opens another, without a script
+- Where: `src/ghost/tools/browser/probe.js`, `walk` and `holdsOther`. **Already on `main`**: I repeated the first case with the code of `main`, with the same result.
+- Problem: SVG `<use href="#k">` draws a live copy of another element. If that element is a link, the copy is a working link. The copy is not among the children the probe looks at, so Ghost does not notice that the element holds another link.
+- Evidence, where `#k` is a link in a `<defs>` elsewhere in the page:
+
+| The page has | The prompt said | What the browser did |
+|---|---|---|
+| `<a href="/next"><svg><use href="#k"/></svg></a>`, `#k` goes to `other-host.test` | `link goes to: https://shop.test/next` | Opened `other-host.test/buy` |
+| The same, `#k` goes to `ms-settings:` | `link goes to: https://shop.test/next` | Requested `ms-settings:`. Ghost refuses such a link when it is written directly |
+| The `<use>` in a submit button | `form sends to: https://shop.test/a (POST)` | Opened `other-host.test/buy` |
+| The `<use>` in a `g` with `role=img` | No address at all | Opened `other-host.test/buy` |
+
+  The same happens with `xlink:href`, an animated `href` on the `use`, a full address of the same page, a `use` of a `use`, a link inside a `symbol` and an encoded id.
+- What already works: if the copied link sits inside the same button or link, Ghost refuses. Links in an external sprite file (`/sprite.svg#k`) were not followed by Chromium. `browser.follow_link` is safe: it opens exactly the address it showed.
+- Who can use it: only a hostile page. Every click is still asked.
+- Why MAJOR: the prompt states a false address without any script, the same measure as A64 and A71. I don't lower it because of the round limit.
+- Recommendation, about ten lines in `walk`: for an SVG `use`, read `SVGUseElement.href.animVal` through getters saved at the start, take the part after `#`, look that id up in the same tree (document or shadow root, as written and decoded), and look into the element found as if it were a child. `holdsOther` then refuses by itself. Two traps:
+  - Visit each copied element once. Without that, a `use` that points at its own group made the page unreadable in my first trial.
+  - Create the "already visited" set with a saved `WeakSet` constructor, because the page can replace `window.WeakSet`.
+- Trial in a scratch copy: all cases above were refused; icons (`use` of a `symbol` or a shape without a link, external sprites, a missing id, a cycle) still worked; all probe tests passed (260 passed, 4 skipped).
+- Tests: the first, third and fourth row on HTML and XHTML; a `use` of a `use`; an animated `use`; an ordinary icon in a link and in a button that must keep working; a cycle.
+- Why it matters: "the children of an element" is not the same as "what is drawn inside it". A click lands on what is drawn.
+
+### Recommendation to the owner
+
+| Finding | New or on `main`? | Block the merge? |
+|---|---|---|
+| A73 | On `main` | Formally yes, it is an open MAJOR. In practice: see below |
+
+**Merge this branch now only with your explicit exception, and fix A73 as the next small step before Phase 4.** The branch closes A68, a BLOCKER that is open on `main` today, and A73 is no worse after the merge than before. Waiting keeps the larger hole open. If you merge first, add A73 to the known limitations in PROJECT_BRAIN. If you prefer one more fix round before the merge, that is fine too: the fix is small and tried.
+
+I can't promise that this is the last hole of this kind. Since round 5 each re-check has found one more way for a hostile page to mislead the prompt, and they get rarer and more exotic. The protection that does not depend on the prompt is unchanged: https and public addresses only, no read data sent out (D29), and a person who approves every click.

@@ -16,9 +16,10 @@
   const define = Object.defineProperty, J = JSON, stringify = JSON.stringify, URL_ = URL;
   const getter = (proto, prop) => own(proto, prop).get;
   const E = Element.prototype, N = Node.prototype, S = String.prototype;
-  const getAttr = E.getAttribute, getAttrNS = E.getAttributeNS, hasAttr = E.hasAttribute;
-  const lower = S.toLowerCase, slice = S.slice, indexOf = S.indexOf;
-  const tagG = getter(E, 'tagName'), localG = getter(E, 'localName'), nsG = getter(E, 'namespaceURI');
+  const getAttrNS = E.getAttributeNS, hasAttrNS = E.hasAttributeNS;
+  const slice = S.slice, indexOf = S.indexOf, charCode = S.charCodeAt, fromCode = String.fromCharCode;
+  const lowerFn = S.toLowerCase, setProto = Object.setPrototypeOf;
+  const localG = getter(E, 'localName'), nsG = getter(E, 'namespaceURI');
   const shadowG = getter(E, 'shadowRoot'), slotG = getter(E, 'assignedSlot');
   const elFirstG = getter(E, 'firstElementChild'), elNextG = getter(E, 'nextElementSibling');
   const fragFirstG = getter(DocumentFragment.prototype, 'firstElementChild');
@@ -43,6 +44,8 @@
                   SELECT: getter(select, 'form'), TEXTAREA: getter(area, 'form')};
   const labelsOf = {INPUT: getter(input, 'labels'), SELECT: getter(select, 'labels'),
                     TEXTAREA: getter(area, 'labels'), BUTTON: getter(button, 'labels')};
+  // Looked up by an element's name: nothing may come from `Object.prototype` (`constructor`).
+  for (const t of [value, formOf, labelsOf]) setProto(t, null);
   const elementsG = getter(HTMLFormElement.prototype, 'elements');
   const collLen = getter(HTMLCollection.prototype, 'length'), collItem = HTMLCollection.prototype.item;
   const listLen = getter(NodeList.prototype, 'length'), listItem = NodeList.prototype.item;
@@ -50,8 +53,12 @@
   const optValue = getter(HTMLOptionElement.prototype, 'value');
   const filesG = getter(input, 'files'), fileLen = getter(FileList.prototype, 'length');
   const fileItem = FileList.prototype.item, fileName = getter(File.prototype, 'name');
-  const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';
+  const SVG = 'http://www.w3.org/2000/svg';
   const XHTML = 'http://www.w3.org/1999/xhtml';
+  // An SVG link's address can be animated without a script (`<set attributeName=href to=...>`):
+  // the browser follows `href.animVal`, the current value, not the attribute as written.
+  const svgHrefG = getter(SVGAElement.prototype, 'href'), animValG = getter(SVGAnimatedString.prototype, 'animVal');
+  const svgHref = (n) => apply(animValG, apply(svgHrefG, n, []), []);
   const closedHosts = new WeakSet();
   // Limits: fields in a form, characters of a value, of a name, nodes looked at, levels of nesting.
   const MAX_FIELDS = 100, MAX_VALUE = 50000, MAX_NAME = 200, MAX_WALK = 200000, MAX_DEPTH = 1000;
@@ -65,39 +72,77 @@
   }});
 
   const obj = () => create(null);
-  const attr = (el, n) => { const v = apply(getAttr, el, [n]); return v === null ? '' : v; };
-  const has = (el, n) => apply(hasAttr, el, [n]);
-  const low = (s) => apply(lower, s, []);
+  // Attributes by local name in no namespace, as the browser reads them. `getAttribute('type')`
+  // would also return an attribute `type` of another namespace (`setAttributeNS('urn:x', 'type',
+  // 'checkbox')`), which the browser ignores.
+  const attrOrNull = (el, n) => apply(getAttrNS, el, [null, n]);
+  const attr = (el, n) => { const v = attrOrNull(el, n); return v === null ? '' : v; };
+  const has = (el, n) => apply(hasAttrNS, el, [null, n]);
+  // HTML compares keywords (`type`, `method`, tag names) ASCII case-insensitively. `toLowerCase`
+  // is Unicode-aware and turns the Kelvin sign (U+212A) into `k`, so `chec&#x212A;box` would read
+  // as `checkbox` here while the browser sees an unknown type (text). Every other non-ASCII letter
+  // lower-cases to something that is no keyword either, so only that one sign is set apart.
+  const KELVIN = '\u212A';
+  const low = (s) => {
+    let r = '', i = 0, j = apply(indexOf, s, [KELVIN, 0]);
+    while (j !== -1) {
+      r = r + apply(lowerFn, apply(slice, s, [i, j]), []) + KELVIN;
+      i = j + 1;
+      j = apply(indexOf, s, [KELVIN, i]);
+    }
+    return r + apply(lowerFn, apply(slice, s, [i]), []);
+  };
   const cut = (s, n) => apply(slice, s, [0, n]);
   const tooDeep = () => { throw new Error('too deep'); };  // fail closed: Ghost refuses
   const secretAc = (ac) => apply(indexOf, ac, ['cc-']) !== -1 || apply(indexOf, ac, ['one-time-code']) !== -1
                            || apply(indexOf, ac, ['-password']) !== -1;
   const resolve = (raw, base) => {
-    try { return apply(hrefG, new URL_(raw, base), []); } catch (e) { return 'invalid:' + cut(raw, 100); }
+    try { return apply(hrefG, new URL_(raw, base), []); } catch (e) { return 'invalid:' + raw; }
   };
   const text = (el) => {
     try { return apply(innerG, el, []); } catch (e) { const t = apply(textG, el, []); return t === null ? '' : t; }
   };
+  // An SVG `a` is a link when the browser says so (`:any-link`: an `href` or `xlink:href`, also one
+  // that only an animation gives it, even an empty one). Its address is `href.animVal`, the value
+  // the browser follows: the static one when nothing is animated, and an empty value is a value
+  // (it is resolved against the `<base>`).
   const isLink = (n) => {
+    const T = tagOf(n);
+    if (T === 'A' || T === 'AREA') return has(n, 'href');
+    return apply(nsG, n, []) === SVG && apply(localG, n, []) === 'a' && apply(matchesFn, n, [':any-link']);
+  };
+  const linkHref = (n) =>
+    resolve(apply(nsG, n, []) === SVG ? svgHref(n) : attr(n, 'href'), apply(baseG, n, []));
+  // What an element is, by the browser's own answer (local name and namespace), never by
+  // `tagName`: that is lower case in an XHTML page and has the prefix in `x:input`. An HTML element
+  // gives its name in ASCII upper case ('INPUT'); anything else (another namespace, an unknown
+  // element with a capital in its name) gives lower case, so it can equal no keyword here.
+  const tagOf = (n) => {
     const L = apply(localG, n, []);
-    if (L !== 'a' && L !== 'area') return false;
-    return has(n, 'href') || (apply(nsG, n, []) === SVG && apply(getAttrNS, n, [XLINK, 'href']) !== null);
+    if (L.length > 40) return '?';  // longer than any name we look for
+    const l = low(L);
+    if (L !== l || apply(nsG, n, []) !== XHTML) return l;
+    let r = '';
+    for (let i = 0; i < l.length; i = i + 1) {
+      const c = apply(charCode, l, [i]);
+      r = r + (c >= 97 && c <= 122 ? apply(fromCode, String, [c - 32]) : l[i]);
+    }
+    return r;
   };
-  const linkHref = (n) => {
-    const raw = has(n, 'href') ? attr(n, 'href') : apply(getAttrNS, n, [XLINK, 'href']);
-    return resolve(raw, apply(baseG, n, []));
-  };
-  const tagOf = (n) => apply(tagG, n, []);
-  const isLabel = (n) => low(tagOf(n)) === 'label' && apply(nsG, n, []) !== SVG;
+  const isLabel = (n) => tagOf(n) === 'LABEL';
   // Things a click can land in and that are not a button, link or field: another page's frame, a
   // plug-in, anything with an image map.
   const isFrame = (n) => {
-    const L = apply(localG, n, []);
-    return L === 'iframe' || L === 'frame' || L === 'fencedframe' || L === 'object' || L === 'embed' || has(n, 'usemap');
+    const T = tagOf(n);
+    return T === 'IFRAME' || T === 'FRAME' || T === 'FENCEDFRAME' || T === 'OBJECT' || T === 'EMBED' || has(n, 'usemap');
   };
   const isControl = (n) => {
     const T = tagOf(n);
-    if (T === 'BUTTON' || T === 'SELECT' || T === 'TEXTAREA' || T === 'SUMMARY') return true;
+    if (T === 'BUTTON' || T === 'SELECT' || T === 'TEXTAREA') return true;
+    // A summary outside any `details` does nothing: a click on it goes on to the control of the
+    // label around it (checked in Chromium). Inside a `details` (even a second or a nested one,
+    // which toggle nothing) the click goes no further.
+    if (T === 'SUMMARY') return inDetails(n);
     if (T === 'INPUT') return low(attr(n, 'type')) !== 'hidden';
     return isLink(n);
   };
@@ -133,6 +178,9 @@
     return r === undefined ? el : r;
   };
   const outerLink = (el) => up(el, (n) => isLink(n) ? n : undefined) || null;
+  // A `details` stops the click, unless a label sits between it and the summary: then the click
+  // goes on through the label to its control (checked in Chromium).
+  const inDetails = (n) => up(parent(n), (a) => tagOf(a) === 'DETAILS' ? true : isLabel(a) ? false : undefined) === true;
   const enclosingForm = (el) => up(el, (n) => tagOf(n) === 'FORM' ? n : undefined) || null;
   // Is there another button, field or summary above `target` (a link above is shown, a label above
   // is inert: a click on interactive content inside a label does not reach the label's control)?
@@ -164,7 +212,7 @@
         c = apply(elNextG, c, []);
       }
       // what is slotted into a slot is part of the tree below it (a click lands there too)
-      if (apply(localG, n, []) === 'slot' && apply(nsG, n, []) === XHTML) {
+      if (tagOf(n) === 'SLOT') {
         const assigned = apply(assignedFn, n, []);
         for (let i = 0; i < assigned.length; i = i + 1) {
           if (top > MAX_WALK) return 2;
@@ -187,7 +235,11 @@
   const facts = (el) => {
     const k = kind(el), T = k.T, type = k.type, field = k.field, secret = k.secret;
     const o = obj();
-    o.tag = low(T); o.type = cut(type, 30); o.role = cut(low(attr(el, 'role')), 30);
+    // `tag` is what the Python side decides on ('input', 'textarea', 'select'): only a real HTML
+    // element gets its own name; a look-alike from another namespace is `x-...`.
+    const lowT = low(T);
+    o.tag = T !== lowT ? lowT : (apply(nsG, el, []) === SVG && T === 'a' ? 'a' : 'x-' + cut(lowT, 20));
+    o.type = cut(type, 30); o.role = cut(low(attr(el, 'role')), 30);
     o.secret = secret;
     o.disabled = has(el, 'disabled'); o.readonly = has(el, 'readonly');
     let label = attr(el, 'aria-label');
@@ -212,15 +264,24 @@
 
   const seq = (items, n) => { const s = obj(); s.n = n; for (let i = 0; i < n; i = i + 1) s['' + i] = items[i]; return s; };
 
+  // An address of nothing but HTML white space (space, tab, line feed, form feed, carriage return)
+  // is empty: the browser then sends to the page itself, whatever a `<base>` says.
+  const isBlank = (raw) => {
+    for (let i = 0; i < raw.length; i = i + 1) {
+      const c = apply(charCode, raw, [i]);
+      if (c !== 32 && c !== 9 && c !== 10 && c !== 12 && c !== 13) return false;
+    }
+    return true;
+  };
   // Where a form sends to: its own address and method, or the ones a submit button overrides.
   const formTarget = (form, el) => {
-    let raw = el ? apply(getAttr, el, ['formaction']) : null;
-    if (raw === null) raw = apply(getAttr, form, ['action']);
-    let m = el ? apply(getAttr, el, ['formmethod']) : null;
-    if (m === null) m = apply(getAttr, form, ['method']);
+    let raw = el ? attrOrNull(el, 'formaction') : null;
+    if (raw === null) raw = attrOrNull(form, 'action');
+    let m = el ? attrOrNull(el, 'formmethod') : null;
+    if (m === null) m = attrOrNull(form, 'method');
     m = low(m === null ? 'get' : m);
     const f = obj();
-    f.action = !raw ? apply(docURL, apply(ownerDocG, form, []), []) : resolve(raw, apply(baseG, form, []));
+    f.action = raw === null || isBlank(raw) ? apply(docURL, apply(ownerDocG, form, []), []) : resolve(raw, apply(baseG, form, []));
     f.method = (m === 'post' || m === 'dialog') ? m : 'get';
     return f;
   };
@@ -268,11 +329,17 @@
       const c = apply(collItem, list, [i]), fc = kind(c), CT = fc.T, ct = fc.type;
       if (CT === 'BUTTON' || CT === 'FIELDSET' || CT === 'OBJECT' || CT === 'OUTPUT' ||
           (CT === 'INPUT' && (ct === 'submit' || ct === 'button' || ct === 'reset' || ct === 'image'))) continue;
-      const nm = attr(c, 'name') || attr(c, 'id');
+      // Not sent: a disabled field (also through a disabled fieldset; `:disabled` knows the
+      // exception for its first legend). A custom form element is checked before the name (the
+      // HTML standard's order): it can send entries under names of its own, so it is listed with
+      // or without a name. A built-in field without a name sends nothing. When unsure, list it.
+      if (apply(matchesFn, c, [':disabled'])) continue;
+      const nm = attr(c, 'name');
       if (CT !== 'INPUT' && CT !== 'TEXTAREA' && CT !== 'SELECT') {  // a custom form element
         add(nm, 'custom', false, '', null, true);
         continue;
       }
+      if (nm === '') continue;
       // `dirname` makes the browser send one more field, named by the page, with the text direction
       if (CT !== 'SELECT' && has(c, 'dirname')) add(attr(c, 'dirname'), 'dirname', false, '', null, true);
       if (CT === 'SELECT' && !fc.secret && has(c, 'multiple')) {
@@ -311,11 +378,14 @@
       if (isLink(target)) o.href = linkHref(target);
       else { const outer = outerLink(target); if (outer) o.outer_href = linkHref(outer); }
       formOfButton(target, r.T, r.type, o);
-      // A script may send a form that the element sits in without belonging to it (a component
-      // button in a shadow root, a `div` button): say so. A button that belongs to a form, and a
-      // link, are what they say.
-      if (!o.form && o.href === null && !(formOf[r.T] && apply(formOf[r.T], target, []))) {
-        const form = enclosingForm(target);
+      // A script may send a form without a submit button: a button of type button or reset (its
+      // form owner, also through `form=`), a component button in a shadow root or a `div` button
+      // (the form it sits in). Say so. A submit button shows its form in full; links, checkboxes,
+      // drop-downs and fields show none (some sites wrap a whole page in one form).
+      if (!o.form && o.href === null) {
+        const owner = formOf[r.T] ? apply(formOf[r.T], target, []) : null;
+        const plain = r.T === 'BUTTON' || (r.T === 'INPUT' && (r.type === 'button' || r.type === 'reset'));
+        const form = owner ? (plain ? owner : null) : enclosingForm(target);
         if (form) o.enclosing_form = formTarget(form, null);
       }
       // The browser tool accepts a click anywhere in the nearest button or link around `el` (a

@@ -48,8 +48,8 @@ shows the button that reacts (also when you or the model named an icon inside it
 sends to, the name and value of the button itself and every field. Long values show their start,
 their length and a fingerprint (a short code that changes if any character changes). Password
 fields show only "hidden" and their length. A field Ghost cannot read (a custom form element) says
-"Ghost cannot read what it sends"; a button that is in a form without belonging to it says "inside
-a form that sends to". A name or value too long to show makes Ghost refuse the click. If the prompt
+"Ghost cannot read what it sends"; a button that is not a submit button but belongs to a form says
+"inside a form that sends to" (or "with a target Ghost does not open"). A name or value too long to show makes Ghost refuse the click. If the prompt
 has no "form sends to" line for a submit button, answer `n` and report it.
 
 **6. Rate limits and counts** are as in Phase 3: at most 15 model calls per task, and the free
@@ -97,9 +97,10 @@ uv run ghost do "Open <the form page>, fill the name with 'Ghost Test' and the m
 
 **Expect:** a prompt for `browser.open`; a prompt for `browser.fill` listing **every field and
 the exact text**; a prompt for `browser.click` (R3, always asked) that shows the site, the
-button, **where the form sends to** and the **current value of every field**. If the prompt says
-`type=button`, it shows no form line (known limitation A57): answer `n` and choose another practice
-form.
+button, **where the form sends to** and the **current value of every field**. A button that is not
+a submit button (`type=button`) shows "inside a form that sends to" (or "with a target Ghost does not
+open") instead, because a script may send the form: read that line too. A plain link or checkbox
+shows no form line, so use a form with an ordinary submit button for this step.
 
 - First run: deny the click. Expect: nothing is submitted, the agent says so, exit code `3` or
   `1`.

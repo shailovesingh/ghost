@@ -898,6 +898,38 @@ def test_a_control_that_holds_other_controls_is_refused_and_the_reacting_one_is_
     assert "link Ghost does not open" in web.call("browser.click", {"ref": "e8"}).error
 
 
+def test_a_shown_form_target_never_hides_who_would_receive_the_data(web):
+    """A66: the line is only shown, so what it shows must name the real receiver. A user name in
+    an http(s) address (`shop.test:x@evil`) and a host so long that its end is cut are refused."""
+    web.open()
+    pg = web.session.pages[SHOP]
+    pg.elements["e7"] = button("e7", "Send", None, enclosing_form={"action": "x", "method": "get"})
+    pg.elements["e7"].form = None
+    form = pg.elements["e7"].enclosing_form
+
+    def click(action):
+        form.action = action
+        return web.call("browser.click", {"ref": "e7"})
+
+    for bad in (
+        "https://shop.test:aaa@other-host.test/buy",
+        "http://shop.test@other-host.test/",
+        "HTTP://a@b.test",
+        "https://x:y@b.test?z",
+        "http://" + "a" * 300 + ".other-host.test/",  # the end of the host is out of sight
+        "https://" + "a." * 150 + "other-host.test",  # no path at all
+    ):
+        obs = click(bad)
+        assert obs.status == "denied" and obs.denied_by == "policy", bad
+        assert "user name" in obs.error or "very long host" in obs.error, bad
+    # a long host that ends in sight is shown whole, so the owner reads the real receiver
+    host = "a" * 60 + "." + "b" * 60 + "." + "c" * 60 + ".other-host.test"
+    assert click(f"http://{host}/x?a=b@c").ok  # an `@` after the path is not a user name
+    assert f"http://{host}/x?a=b@c" in next(o for o in web.last_ops() if o.startswith("inside"))
+    assert click("javascript:void(0)").ok  # still shown
+    assert click("https://shop.test/pay@x").ok  # this one is a plain address Ghost opens
+
+
 # --- A44: nothing is cut silently -------------------------------------------------------------
 
 
@@ -980,9 +1012,34 @@ def test_an_element_that_sits_in_a_form_without_belonging_to_it_says_which_form(
     pg.elements["e7"].form = None
     web.call("browser.click", {"ref": "e7"})
     assert "inside a form that sends to: https://shop.test/pay (POST)" in web.last_ops()
-    pg.elements["e7"].enclosing_form.action = "javascript:void(0)"
-    obs = web.call("browser.click", {"ref": "e7"})
-    assert obs.status == "denied" and "form around this sends to an address Ghost" in obs.error
+
+
+def test_a_surrounding_form_with_a_target_ghost_does_not_open_is_shown_not_refused(web):
+    """A57: script-driven sites are full of `javascript:void(0)` forms; refusing every button in
+    them would make those sites unusable. Only a submit button's own form is refused."""
+    web.open()
+    pg = web.session.pages[SHOP]
+    pg.elements["e7"] = button("e7", "Send", None, enclosing_form={"action": "x", "method": "post"})
+    pg.elements["e7"].form = None
+    for action in ("javascript:void(0)", "http://shop.test/a", "about:blank", "x" * 400 + "\n"):
+        pg.elements["e7"].enclosing_form.action = action
+        obs = web.call("browser.click", {"ref": "e7"})
+        line = next(op for op in web.last_ops() if op.startswith("inside a form"))
+        assert obs.ok and line.startswith("inside a form with a target Ghost does not open ")
+        assert "(the browser may still send to it): " in line  # A66: not a promise of safety
+        assert line.endswith("(POST)") and "\n" not in line
+    assert "(+100 more characters) (fingerprint " in line  # cut text is bound whole, count right
+    first = line
+    pg.elements["e7"].enclosing_form.action = "x" * 400 + "y"
+    web.call("browser.click", {"ref": "e7"})
+    assert next(op for op in web.last_ops() if op.startswith("inside a form")) != first
+    # the strict rules do not move: a submit button's own form and a link are still refused
+    form = pg.elements["e9"].form
+    form.action = "javascript:void(0)"
+    assert "does not open" in web.call("browser.click", {"ref": "e9"}).error
+    form.action = "https://shop.test/buy"
+    pg.elements["e8"] = link("e8", "Go", "javascript:void(0)")
+    assert "link Ghost does not open" in web.call("browser.click", {"ref": "e8"}).error
 
 
 # --- the browser is off / closed / broken ---------------------------------------------------
@@ -1170,3 +1227,16 @@ def test_an_unapproved_page_gives_the_model_a_host_and_a_short_path_once_and_nev
     web.session.pages[SHOP].on_click["e9"] = lambda s: setattr(s, "url", short)
     web.session.url = SHOP  # back on the approved page
     assert web.call("browser.click", {"ref": "e9"}).data["url"] == "evil.test/a/b"
+
+
+def test_a_secret_field_after_the_twentieth_is_bound_with_its_length(web):
+    """A60: the length of a hand-typed secret is in the approval, also past the 20th field."""
+    web.open()
+    form = web.session.pages[SHOP].elements["e9"].form
+    form.fields = [FormField(name=f"f{i}", type="text", value="0", length=1) for i in range(20)]
+    form.fields.append(FormField(name="pin", type="password", value="", secret=True, length=4))
+    web.call("browser.click", {"ref": "e9"})
+    first = next(op for op in web.last_ops() if "more fields not shown" in op)
+    form.fields[20].length = 5  # one more character typed
+    web.call("browser.click", {"ref": "e9"})
+    assert next(op for op in web.last_ops() if "more fields not shown" in op) != first

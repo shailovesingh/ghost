@@ -121,8 +121,10 @@ def _unescape(text: str) -> str:
 
 
 def _norm(text: str) -> str:
-    """Whitespace, quotes and backslashes are what quoting changes in a value: leave them out."""
-    return re.sub(r"[\s\"'\\]+", "", text)
+    """Whitespace, quotes and backslashes are what quoting changes in a value: leave them out.
+    Also the invisible characters: Playwright drops a soft hyphen and a zero-width space from
+    names and values and turns a byte-order mark into a space (checked in Chromium 160)."""
+    return re.sub(r"[\s\"'\\\u00ad\u200b-\u200d\u2060\ufeff]+", "", text)
 
 
 class PlaywrightSession:
