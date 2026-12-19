@@ -791,3 +791,260 @@ A71 and A72 are fixed. While answering the first question I found a related hole
 **Merge this branch now only with your explicit exception, and fix A73 as the next small step before Phase 4.** The branch closes A68, a BLOCKER that is open on `main` today, and A73 is no worse after the merge than before. Waiting keeps the larger hole open. If you merge first, add A73 to the known limitations in PROJECT_BRAIN. If you prefer one more fix round before the merge, that is fine too: the fix is small and tried.
 
 I can't promise that this is the last hole of this kind. Since round 5 each re-check has found one more way for a hostile page to mislead the prompt, and they get rarer and more exotic. The protection that does not depend on the prompt is unchanged: https and public addresses only, no read data sent out (D29), and a person who approves every click.
+
+## Round 9 (A73; 2026-12-19)
+
+**Verdict: CHANGES REQUIRED** (open: 1 MAJOR, 2 MINOR, 1 NIT)
+
+**A73 is fixed**, and I found no way past it. The verdict comes from **A74**, which I found while answering question 5. It is already on `main`, this change did not cause it, and an earlier round (mine) accepted it as a known limitation. That was too mild, see below. The owner can close it with a fix or by accepting it explicitly.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 84 files already formatted |
+| `pytest -q` | 1588 passed, 1 skipped, 391 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (365 passed, 4 skipped) |
+| Random references | About 126,000 strings, 65,520 drew the copied link. Ghost refused all of them |
+| Random page changes | About 9,700 sequences, 15,008 drawn link copies. Ghost refused all of them |
+| The same change test on `main` | Finds holes at once, so the test does detect the fault |
+| Deliberate breakages in scratch copies | 15, see question 4 |
+| Source | Unchanged (file hashes compared) |
+
+The random tests ask Chromium whether the copied link is drawn (its width) and compare that with the probe's answer. The named cases are real clicks through the executor.
+
+### The questions
+
+1. **The rule:** I found no drawn copy that `useTarget` misses. The page changes included: renaming, removing and moving the target; moving the target or the `use` between the document and shadow roots, also nested ones, with `append` and the newer `moveBefore`; duplicate ids in changing order; `use` of `use`; changed and removed `href`, `xlink:href` and animation; `<base>`, `pushState`, hidden parts, and adoption by another document. In two extra runs that counted it, none of 13,264 drawn copies had an id that the lookup did not find. The developer's claim holds.
+2. **`secrets()`:** the result doesn't change, except that a value can be listed twice (harmless). Time is fine: 20,000 icons took 207 ms instead of 158 ms. The limit does change, see A75.
+3. **Ordinary pages:** still clickable: inline sprite with `href` or `xlink:href`, external sprite, a missing sprite file, a sprite added later by a script, and a library that replaces `<i>` elements with SVG. Not clickable: an icon whose id is missing from the page (A77).
+4. **The tests:** they catch 7 of 15 breakages; 4 of the other 8 matter. See A76. I ran them on the HTML pages only.
+5. **Other ways to draw or activate something elsewhere:**
+   - A closed shadow root written in HTML: **A74**.
+   - A label whose target is inside a component (`shadowrootreferencetarget`): the prompt showed an "inside a form that sends to" line. In my trial both forms had the same address, so I did not check which one is shown.
+   - The new `<geolocation>`, `<usermedia>` and `<install>` elements: a click opened no page. Ghost starts Chromium with permission prompts denied.
+   - HTML inside `foreignObject` is not copied by `use`.
+   - `<img ismap>` in a link adds the click position to the shown address (`/next?50,25`). Same site and page, so no finding.
+
+### A74 [MAJOR] A closed shadow root written in HTML hides a link, and the prompt shows a false address
+- Where: `src/ghost/tools/browser/probe.js` (`closedHosts`) and `docs/PROJECT_BRAIN.md:85`. **Already on `main`** (repeated there), and listed there as a limitation.
+- Problem: the probe learns about closed roots only through `attachShadow`. `<template shadowrootmode="closed">` creates one without a script.
+- Evidence:
+
+| The page has | The prompt said | What the browser did |
+|---|---|---|
+| `<a href="/next"><x-h><template shadowrootmode="closed"><a href="https://other-host.test/buy">...` | `link goes to: https://shop.test/next` | Opened `other-host.test/buy` |
+| The same in a submit button | `form sends to: https://shop.test/a (POST)` | Opened `other-host.test/buy` |
+| The inner link goes to `ms-settings:` | `link goes to: https://shop.test/next` | Requested `ms-settings:` |
+
+  With a script the same works through `parseHTMLUnsafe`, a cloned root, or `attachShadow` taken from a frame.
+- Who can use it: only a hostile page. Every click is still asked. `browser.follow_link` opens the address it shows.
+- Why MAJOR now: in round 2 I called the limitation correctly described. Since then A64, A71 and A73 were rated MAJOR because the prompt states a false address without a script. This is the same, and simpler to write than A73. The documentation also says too little: it does not say that the prompt is then **wrong**, and "cannot be detected" is not true.
+- Recommendation: Chromium's debugging protocol, which Playwright offers (`new_cdp_session`), lists closed roots: `DOM.getDocument` with `pierce`. Before each probe, Ghost can look for `shadowRootType == "closed"` and pass each host to the probe, which adds it to `closedHosts` (`DOM.resolveNode`, `Runtime.callFunctionOn`). The existing rule then refuses.
+- Trial in a scratch copy, about 20 lines: all 12 variants with a closed root were refused, including the scripted ones. Open roots, and closed roots elsewhere on the page, still worked. Cost: 2 seconds per probe on a page with 50,000 elements, and one click needs several probes. Not tried: frames that run in their own process.
+- Alternatives for the owner: the general safeguard that is being proposed separately, if its tests include this case; or accept it. In both cases correct `PROJECT_BRAIN.md:85` and the comment in `probe.js` now.
+- Why it matters: a limitation is only accepted if the reader can see what it leads to.
+
+### A75 [MINOR] The password check follows copies without need
+- Where: `probe.js`, `walk` called from `secrets()`. New in this change.
+- Evidence: a page with a chart of 110,000 shapes and one `use` of it can be read on `main`. Now the read is refused ("could not check the page for passwords"), because the shapes are counted twice and pass the limit of 200,000. 700 nested groups with an id and a `use` each also do it, with only 1,405 elements.
+- A copy can't hold a field: Chromium copies only SVG elements, and `foreignObject` is left out (checked).
+- Recommendation: follow copies only when `strict` is set, so only for `holdsOther`. That is one condition.
+- Why it matters: a check that can't find anything should not be able to refuse anything.
+
+### A76 [MINOR] Four protections have no test
+- Where: `tests/test_browser_probe.py`. New in this change.
+
+| Breakage | Result |
+|---|---|
+| No decoding; undecodable id allowed; "not found" allowed; `strict` removed; `strict` also for `secrets()`; every element visited again; decision by address | Caught |
+| `WeakSet` or `decodeURIComponent` taken from the page instead of the saved one | **Not caught** |
+| `href.baseVal` instead of `animVal` | **Not caught**: the test's static id does not exist, so it is refused anyway |
+| No lookup inside a shadow root | **Not caught**: refused anyway, as "not found" |
+| Fragment cut from the text; no lookup as written; only one of the two address checks | Not caught, but harmless: another part of the rule still refuses |
+
+- Recommendation: four tests. A page that replaces `WeakSet` with one that already holds the link; a page that replaces `decodeURIComponent`; an animated `use` whose static id is a harmless icon; a `use` in a shadow root that names the page by a full address which `pushState` then changes.
+- Why it matters: a test that passes for another reason does not protect the line it was written for.
+
+### A77 [NIT] A button with a missing icon can't be clicked
+- Where: `useTarget`, `out.n === 0 && here`. New in this change.
+- Evidence: `<use href="#gone">`, `<use href="#">` or an unfilled `{{icon}}` in a link or button is refused. Such leftovers occur on honest sites. In the random tests this part never prevented anything: nothing was drawn in any such case.
+- Recommendation: either drop it, with the two address checks and `noHash`, or keep it as a reserve and name the cost in PROJECT_BRAIN. Both are defensible. If you drop it, the shadow root lookup in A76 becomes the only protection there, so add that test first.
+
+### Recommendation to the owner
+
+| Finding | New or on `main`? | Block the merge? |
+|---|---|---|
+| A74 | On `main`, listed there as a limitation | Formally yes. You can accept it explicitly instead |
+| A75 | New | No, but it is one condition: fix it now |
+| A76 | New | No. Better now |
+| A77 | New | No |
+
+The A73 fix itself is good and better than my own proposal in round 8. This step has its two fix rounds left, so I recommend A74, A75 and A76 in one round. If you would rather cover A74 with the general safeguard, say so explicitly and have the documentation corrected before the merge.
+
+## Round 10 (A74 to A77, after fix round 1; 2026-12-19)
+
+**Verdict: CHANGES REQUIRED** (open: 1 MAJOR, 2 MINOR)
+
+A75, A76 and A77 are closed. A74 is fixed for every page without a script, which was the reason for its MAJOR. A page with a script can still switch the new check off (**A79**). The MAJOR is **A78**: an older hole, already on `main`, that I left open as "not checked" in round 9 and have now checked.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 84 files already formatted |
+| `pytest -q` | 1588 passed, 1 skipped, 425 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (399 passed, 4 skipped) |
+| Deliberate breakages in scratch copies | 11 (6 for A73/A75/A76, 5 for A74), all caught. HTML pages only |
+| Probes | Clicks through the real executor, headless Chromium, fake name lookups. No real site, no API call |
+| Source | Unchanged (file hashes compared) |
+
+### Earlier findings
+
+| Finding | Status |
+|---|---|
+| A74 | Fixed for pages without a script. With a script: A79 |
+| A75 | Fixed. The chart page can be read again, and the tests fail when `secrets()` follows copies |
+| A76 | Fixed. Each of the four protections now has a test that fails without it |
+| A77 | Fixed. A link and a button with a missing icon can be clicked, and the prompt is right |
+
+### The questions
+
+1. **Can a page influence which list Ghost reads?** Yes: **A79**. A `Proxy` is not even needed.
+2. **A gap between the list and `describeNode`:** I found none beyond the known limit. The list holds the elements themselves, so moving them does not exchange them. With a closed root switched on and off every 50 ms, 10 of 10 clicks were refused.
+3. **`_session_for` and the error text:** acceptable. It fails closed, and `test_a_closed_root_in_a_frame_is_refused` fails when the fallback to the parent is gone, so a changed text shows up after an update.
+4. **No timeout:** not the same exposure. Ctrl+C works during the probe's own call, but not here: **A80**.
+5. **Over-refusal:** right. An element slotted into a closed root can sit inside a hidden link, and nobody can tell from outside. The documentation says so. One useful addition: if a whole page is wrapped in such a component, no button on it can be clicked, while `browser.follow_link` still works (checked). Also refused: a clickable area with elements nested about 200 deep (100 works). That is no problem in practice.
+6. **Leftovers:** none found. After 200 checks the page had the same number of nodes and listeners, and about 90 KB more memory. One check takes about 15 ms on a small page and 0.8 s with 200 frames.
+7. **A75 to A77:** closed, see above.
+
+### New findings
+
+### A78 [MAJOR] A label can press a button in a component, and the prompt shows the wrong form or none
+- Where: `src/ghost/tools/browser/probe.js`, `reactor`. **Already on `main`** (repeated there).
+- Problem: Chromium 160 supports `shadowrootreferencetarget`: a component says "a label for me means this element inside me". `label.control` then returns the component, not the button inside. Ghost describes the component, the browser presses the button.
+- Evidence, no script on the page:
+
+```html
+<form action="https://shop.test/a" method="post"><x-h id="hh">
+  <template shadowrootmode="open" shadowrootreferencetarget="b">
+    <form action="https://other-host.test/buy" method="post"><button id="b">..</button></form>
+  </template></x-h></form>
+<label for="hh">Continue reading</label>
+```
+
+| Case | The prompt said | What the browser did |
+|---|---|---|
+| As above | `inside a form that sends to: https://shop.test/a (POST)` | POST to `other-host.test/buy` |
+| Without the outer form | Only `click: <x-h> ''` | POST to `other-host.test/buy` |
+| Two components inside each other | Only `click: <x-h> ''` | POST to `other-host.test/buy` |
+
+- A closed root is refused here since the A74 fix. `<button form="hh">` pointing to such a component is refused too.
+- Why MAJOR: the prompt states a false address without a script, as in A64, A71, A73 and A74. Only a hostile page is likely to do this, and every click is asked.
+- Recommendation, about four lines: in `reactor`, if the label's control has an open shadow root whose `referenceTarget` is not null (getter saved at the start), return "cannot tell". The click is then refused. In my copy all cases were refused. A message of its own would be clearer than the one about closed roots.
+- Tests: the three rows above.
+- Why it matters: new browser features change what an old API answers. The same question can get a less complete answer after an update.
+
+### A79 [MINOR] A page with a script can answer in place of the probe
+- Where: `src/ghost/tools/browser/session.py`, `_listed`. New in this change.
+- Problem: `_listed` calls the function with the token in **every** window of the session, until one returns an object. Chromium lists the newest windows first, so a frame added by the page is asked **before** the page itself. The function's name is not secret: `Object.getOwnPropertyNames(window)` shows it.
+- Evidence: normally every frame has the probe, and its function can't be replaced. I checked blank, `srcdoc`, sandboxed, `blob:`, `javascript:`, SVG and XML frames. But the page can create a frame when the call stack is almost full. The probe's script then stops halfway, and the page puts its own function there. In my trial that function received the token and returned three harmless elements. The closed root of A74 went through again: the prompt said `https://shop.test/next`, the browser opened `other-host.test/buy`.
+- Why only MINOR: it needs a script, and a script can also change the target during the click itself (the known limit). I use the same measure as before. But the new check is fully switched off, and the documentation says that the token is safe from the page. That is not true.
+- Recommendation: don't ask the windows at all. Open the session before the probe call and let the probe send the token and the list with a saved `console.debug`. Ghost receives them as the protocol event `Runtime.consoleAPICalled`; the page never sees either. `take`, its stored lists and the search through the windows then go away.
+- Trial in a scratch copy: the attack was refused and the page saw no token. 132 of 135 related tests passed. The other 3 test the removed function or expect the old message text. About 25 ms per check instead of 15. The browser's console memory can keep the listed elements until the next page; `Runtime.discardConsoleEntries` should clear that (not tried).
+- Not sufficient: accepting only one answer. The page's function can use the token to empty the real list first (from reading the code).
+- Test: the frame with the full call stack. If that is too fragile, a frame in which the test itself removes the probe.
+- Why it matters: a secret that is shown to everyone who is asked is no secret.
+
+### A80 [MINOR] Ctrl+C does not stop a click check while the page hangs
+- Where: `session.py`, `_refuse_closed_roots`, `finally: cdp.detach()`. New in this change.
+- Evidence: page blocked for 30 seconds, Ctrl+C after 3 seconds. During the probe's own call Ghost stopped after 3 seconds. During the protocol call it stopped only after the full 30, because `detach()` waits for the page as well. A second Ctrl+C worked at once.
+- Limits: the page has to hang exactly in the short time of the check.
+- Recommendation: call `detach()` after success and after an ordinary `Exception`, not after `KeyboardInterrupt`; the browser is closed then anyway. In my copy Ghost stopped after 3 seconds and closed normally. Correct the sentence in PROJECT_BRAIN that the stall is like the probe's own call.
+- Test: a session whose `send` raises `KeyboardInterrupt`; `detach` must not be called.
+- Why it matters: cleaning up must not hold up the stop button.
+
+### Recommendation to the owner
+
+| Finding | New or on `main`? | Block the merge? |
+|---|---|---|
+| A78 | On `main` | Formally yes |
+| A79 | New | No, but fix it in the same round |
+| A80 | New | No, but fix it in the same round |
+
+One fix round is left, and all three fixes are small and tried. Use it for them.
+
+After that I recommend to stop searching for single cases this way. Each round since round 5 has found one more browser feature that makes the prompt wrong, and new browser versions will bring more. The general safeguard that checks where a click really navigates should cover the whole kind, including A78, whatever the reason is (I have not seen its design). It deserves priority over another round of this review.
+
+## Round 11 (A78 to A80, after fix round 2; 2026-12-19)
+
+**Verdict: APPROVED** (open: 2 MINOR, A81 and A82)
+
+A78, A79 and A80 are closed as reported. I know of no page **without** a script that still makes the prompt state a false address. A page **with** a script can still do it, by a way that is already on `main` and that earlier rounds missed (A81). One sentence in PROJECT_BRAIN claims the opposite and should be corrected before the commit.
+
+### Verification (run by the reviewer)
+
+| Check | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 84 files already formatted |
+| `pytest -q` | 1588 passed, 1 skipped, 441 deselected |
+| `pytest -m browser` on the repo | Not repeated. I rely on the orchestrator's run (414 passed, 5 skipped) |
+| Deliberate breakages in scratch copies | 6: 5 caught, 1 not (A82). HTML pages only |
+| Probes | Clicks through the real executor, headless Chromium, fake name lookups. No real site, no API call |
+| Source | Unchanged (file hashes compared) |
+
+### The questions
+
+1. **A78 to A80:** closed.
+
+| Breakage | Result |
+|---|---|
+| `referenceTarget` ignored | 5 tests failed |
+| Ancestors of a label's control not listed | 1 failed |
+| Answer accepted without a message | 3 failed |
+| Two messages accepted | 1 failed |
+| `detach()` after Ctrl+C | 2 failed |
+| Any value accepted instead of `_check` | **All passed**: A82 |
+
+2. **A79, the value `_check`:** I could not read it. I tried the source text of all functions a page can reach, also those from `Error.prepareStackTrace` (it hands out internal functions of the probe), errors and stack traces from an almost full call stack, frames whose probe stopped halfway, performance entries, and getters on `Object.prototype` while the message is sent. **But a page doesn't need the value**: it can let the real probe send it. See A81.
+3. **Point b (`secrets()` not confirmed):** confirmed, but no finding of its own. In a frame with a broken probe the value of a password box did appear in the text for the model. It gives the page nothing: to break the probe there, its script must already control that frame, so it can read the password and write it into ordinary text, which no check can recognise. A frame from another origin can't do this to the main page, and I found no way to break the probe of the main frame. The documented limitation is right. The fix in A81 would probably close it as well.
+4. **Point a (`ping`):** acceptable as a documented limitation. I confirmed the extra POST. It carries the two page addresses and no page content, goes through the proxy, and a page can send such a request without a click. It is on `main` too. *Later:* one more line in the prompt would be honest and cheap.
+5. **The attack test that skips:** skipping is fine. The tests made by hand carry the regression for "no message" and "two messages". Two things are missing: the wrong value (A82) and the question passed on to another window (A81).
+6. **Modes `link` and `self`:** slower, but acceptable. I saw no new refusals.
+
+| Measured | `main` | Now |
+|---|---|---|
+| One `click` / `link` / `self` check | 4.5 / 4.1 / 4.0 ms | 13.5 / 9.6 / 9.1 ms |
+| Read a page with 100 filled text boxes | 0.25 s | 0.53 s |
+| The same with 100 frames | 0.35 s | 1.1 s |
+| 20 text boxes, page that logs all the time | 0.16 s | 0.9 s |
+
+### New findings
+
+### A81 [MINOR] A page with a script can make the real probe answer about another element
+- Where: `session.py`, `_probe`. **Way 1 is already on `main`**, way 2 is what remains of A79.
+- Evidence, both through the real executor. The prompt said `link goes to: https://shop.test/next`, the browser opened `other-host.test/buy`:
+  1. **Swapped argument**, in the main frame, with one line. Playwright's helper calls the function with `result(...parameters)`. A page that replaces `Array.prototype[Symbol.iterator]` can hand over another link. A setter on `Array.prototype[0]` works too. The probe then gives a true answer about the wrong element, and the message is real.
+  2. **Passed-on question.** In a frame whose probe stopped halfway, the page's function calls the real probe of the main window with a harmless link. Exactly one real message arrives. With `document.open()` and `history.replaceState()` the page gave that frame the address `https://shop.test/inner`, so Ghost accepted the frame. This needs the almost full call stack and did not work every time.
+- Why MINOR: it needs a script, and a script can also change the target during the click. The same measure as for A42 and A79.
+- Documentation: "A page can only make the check fail ..., never pass" (PROJECT_BRAIN, closed shadow roots) is not true. Correct it before the commit, also where LEARNING_GUIDE or the header comments say the same.
+- Recommendation: don't repair this case by case. Run the probe in Playwright's **isolated world**, where the page's scripts have no access: `selectors.register("ghost", script, content_script=True)`, and then `handle.query_selector("ghost=click")` instead of `handle.evaluate(...)`. The probe sends answer and list in the console message, as it does now with the list.
+- Trial in a scratch copy, about ten changed lines: way 1 and the password case of question 3 gave the right result. Way 2 could not be repeated as a click, because the attack broke no frame in that run, but the page's functions were never called. Of the 238 HTML probe tests I ran, 234 passed. Three of the other four test the mechanism that is replaced; the fourth passed after adding one line to its fake Playwright object. `secrets()` should be able to move the same way (not tried).
+- Why it matters: checking who answered is not enough. One must also know what they were asked.
+
+### A82 [MINOR] The comparison with the secret value has no test
+- Where: `tests/test_browser_probe.py`. New in this change.
+- Evidence: without the line `first.get("value") == self._check`, all related tests pass (34 passed, 1 skipped). A page function that calls `console.debug('anything', {...})` with a harmless list is then accepted. The current code refuses it.
+- Recommendation: let the page's function in `test_an_answer_the_probe_did_not_confirm_is_refused` send such a message first.
+- Why it matters: the value is the core of the fix for A79, and nobody would notice if it stopped being compared.
+
+### Recommendation to the owner
+
+| Finding | New or on `main`? | Block the merge? |
+|---|---|---|
+| A81 | Way 1 on `main`, way 2 a remainder of A79 | No. Correct the sentence in the documentation first |
+| A82 | New | No. One test, best added with the correction |
+
+The branch can be merged. It closes A73, A74 and A78, three holes on `main` that need no script.
+
+As the next step for the browser I recommend the isolated world (A81) before or together with the general safeguard. The two solve different things: the isolated world stops a page from deceiving the **probe**, the safeguard catches what the probe **does not know**. The first is small and makes several of today's protections unnecessary.

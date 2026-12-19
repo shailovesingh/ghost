@@ -20,8 +20,11 @@ What it guarantees, and how:
   a function installed before the page's own scripts run, with the DOM accessors and
   `Reflect.apply` captured first, under a random non-writable name; it answers with a string that
   is checked strictly here. A page that runs first in some other way (a frame that is already
-  there, a closed shadow root made before the probe) can still mislead it: the prompt shows the
-  owner what was read.
+  there) can still mislead it: the prompt shows the owner what was read.
+- **Closed shadow roots are asked of the browser, not the page.** A script cannot see a closed root
+  that HTML or `setHTMLUnsafe` made, so for a click `_probe` asks Chromium through Ghost's own
+  debugging-protocol session about the elements the probe listed for that click. The same
+  session confirms that the probe itself answered (one console message only it can send).
 - **Where an element lives is not asked of the page.** The address of a frame comes from the
   browser (`owner_frame().url`, `content_frame().url`), never from a script, and blank frames are
   refused. The same test is used when reading and when acting.
@@ -37,7 +40,7 @@ import secrets
 import shutil
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
@@ -85,6 +88,16 @@ _TEXTBOXES = frozenset({"textbox", "combobox", "searchbox", "spinbutton"})
 _MIN_NET = 4  # secrets this short are looked for in two fixed layouts only (see `_leaks`)
 _MAX_PROBE = 6_000_000  # characters of a probe answer (100 fields of 50,000 characters)
 _UNEXPECTED = "the page returned something unexpected for that element"
+_CLOSED = (
+    "that element is next to or inside a hidden part of the page (a closed shadow "
+    "root) that Ghost cannot look into"
+)
+_REFERENCE = (
+    "that label points to a component that passes the click on to a part inside it (a "
+    "reference target) that Ghost cannot describe"
+)
+_UNCHECKED = "could not check the element for hidden parts of the page; nothing was done"
+_MAX_LISTED = 1500  # elements the probe lists for one click (1000 ancestors, 200 copies, a few)
 # `mailto:` is the one scheme Chromium hands to the Windows default program without asking. This
 # registers a web address as its handler in Ghost's own new profile; the filter refuses it.
 # Tested with Chromium 160 and for `mailto` only (see the known limitations).
@@ -147,6 +160,7 @@ class PlaywrightSession:
         self._proxy = proxy or FilterProxy()
         self._probe_name = "__ghost_" + secrets.token_hex(12)
         self._secrets_name = "__ghost_" + secrets.token_hex(12)
+        self._check = secrets.token_hex(16)  # in the probe's source only; see `_probe`
         profile_root.mkdir(parents=True, exist_ok=True)
         _sweep_stale(profile_root)
         self._profile = Path(tempfile.mkdtemp(prefix="profile-", dir=profile_root))
@@ -177,7 +191,8 @@ class PlaywrightSession:
             )
             self._ctx.set_default_timeout(NAV_SECONDS * 1000)
             script = _PROBE_JS.replace("%NAME%", json.dumps(self._probe_name))
-            self._ctx.add_init_script(script.replace("%SECRETS%", json.dumps(self._secrets_name)))
+            script = script.replace("%SECRETS%", json.dumps(self._secrets_name))
+            self._ctx.add_init_script(script.replace("%CHECK%", json.dumps(self._check)))
             if test_pages:
                 self._ctx.route(re.compile(r"https://.*"), _serve_test_pages(test_pages))
             self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
@@ -280,14 +295,109 @@ class PlaywrightSession:
             )
 
     def _probe(self, handle, ref: str, mode: str) -> ElementInfo:  # noqa: ANN001
+        """Ask the probe about an element, and check that the probe itself answered.
+
+        The page can make its own function under the probe's name (in a frame where the probe's
+        script stopped halfway, e.g. with an almost full call stack). So the probe also sends one
+        console message that begins with a random value that is in its source only (a page can't
+        read it); Ghost reads it as a protocol event on its own session, opened first. No message,
+        or more than one, means the answer is not (only) the probe's: refused. Nothing from
+        Ghost goes to the page, so there is nothing for it to take. This proves who
+        answered, not that it was asked about the right element (A81). For a click the message
+        also carries the list of elements to ask the browser about (`_listed`)."""
         frame_url = self._frame_url(handle)
         try:
-            raw = handle.evaluate(
-                f"(el, mode) => window[{json.dumps(self._probe_name)}](el, mode)", mode
-            )
+            frame = handle.owner_frame()
+            if frame is None:
+                raise ToolError(_UNCHECKED)
+            cdp = self._session_for(frame)
         except PlaywrightError as e:
-            raise self._fail(e, "could not inspect the element") from None
-        return _element_info(raw, ref, frame_url)
+            raise self._fail(e, _UNCHECKED) from None
+        interrupted = False
+        try:
+            said: list[list] = []
+            armed = [False]
+
+            def heard(event: dict) -> None:
+                args = event.get("args")
+                first = args[0] if isinstance(args, list) and args else None
+                if (
+                    armed[0]
+                    and event.get("type") == "debug"
+                    and isinstance(first, dict)
+                    and first.get("type") == "string"
+                    and first.get("value") == self._check
+                    and len(said) < 2
+                ):
+                    said.append(args)
+
+            cdp.on("Runtime.consoleAPICalled", heard)
+            cdp.send("Runtime.enable")
+            cdp.send("Runtime.discardConsoleEntries")  # what the page logged before is not ours
+            armed[0] = True
+            try:
+                raw = handle.evaluate(
+                    f"(el, mode) => window[{json.dumps(self._probe_name)}](el, mode)", mode
+                )
+            except PlaywrightError as e:
+                raise self._fail(e, "could not inspect the element") from None
+            cdp.send("Runtime.evaluate", {"expression": "0"})  # what the probe said has arrived
+            armed[0] = False
+            if len(said) != 1:
+                raise ToolError(_UNCHECKED)
+            info = _element_info(raw, ref, frame_url)
+            if mode == "click":
+                if len(said[0]) != 2 or not isinstance(said[0][1].get("objectId"), str):
+                    raise ToolError(_UNCHECKED)
+                if _closed_root_in(self._listed(cdp, said[0][1]["objectId"])):
+                    raise ToolError(_CLOSED)
+            elif len(said[0]) != 1:
+                raise ToolError(_UNCHECKED)
+            return info
+        except PlaywrightError as e:
+            raise self._fail(e, _UNCHECKED) from None
+        except KeyboardInterrupt:
+            interrupted = True  # the browser is closed next; detach() would wait for a hung page
+            raise
+        finally:
+            if not interrupted:
+                with contextlib.suppress(Exception):
+                    cdp.send("Runtime.discardConsoleEntries")  # the listed elements are not kept
+                with contextlib.suppress(Exception):
+                    cdp.detach()
+
+    def _session_for(self, frame):  # noqa: ANN001, ANN202
+        """A protocol session for the process the frame lives in: its own when it has one (a frame
+        in another process), else the nearest parent's (frames of one process share a session)."""
+        while True:
+            try:
+                return self._ctx.new_cdp_session(frame)
+            except PlaywrightError as e:
+                parent = frame.parent_frame
+                if parent is None or "separate CDP session" not in str(e):
+                    raise
+                frame = parent
+
+    @staticmethod
+    def _listed(cdp, listing: str) -> Iterator[dict]:  # noqa: ANN001
+        """What the browser says about each element the probe listed (`DOM.describeNode`)."""
+        props = cdp.send("Runtime.getProperties", {"objectId": listing, "ownProperties": True})
+        by_name = {p.get("name"): p.get("value") or {} for p in props.get("result", [])}
+        n, deep = (by_name.get(k, {}).get("value") for k in ("n", "nd"))
+        over = by_name.get("over", {}).get("value")
+        if (
+            type(n) is not int
+            or type(deep) is not int
+            or not 0 < deep <= n <= _MAX_LISTED
+            or over is not False
+        ):
+            raise ToolError(_UNCHECKED)
+        for i in range(n):
+            object_id = by_name.get(str(i), {}).get("objectId")
+            if not isinstance(object_id, str):
+                raise ToolError(_UNCHECKED)
+            wanted = {"depth": -1, "pierce": True} if i < deep else {"depth": 0}
+            yield cdp.send("DOM.describeNode", {"objectId": object_id, **wanted})
 
     def element(self, ref: str, mode: str = "self") -> ElementInfo:
         handle = self._handle(ref)
@@ -529,6 +639,22 @@ def _seq(items: object, cap: int) -> list:
     return [items[str(i)] for i in range(n)]
 
 
+def _closed_root_in(described: Iterator[dict]) -> bool:
+    """Is there a closed shadow root in any of the protocol's answers? Their shape is the
+    protocol's, not the page's (a page can only fill strings), so a plain walk over it is safe."""
+    for answer in described:
+        stack: list[object] = [answer]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                if item.get("shadowRootType") == "closed":
+                    return True
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+    return False
+
+
 def _element_info(raw: object, ref: str, frame_url: str) -> ElementInfo:
     """The probe's answer is a string made on a page we do not trust: parse it strictly."""
     if not isinstance(raw, str) or len(raw) > _MAX_PROBE:
@@ -538,10 +664,9 @@ def _element_info(raw: object, ref: str, frame_url: str) -> ElementInfo:
         if not isinstance(data, dict) or "ref" in data or "frame_url" in data:
             raise ValueError  # those two are Ghost's own: a page may not set them
         if data == {"closed": True}:
-            raise ToolError(
-                "that element is next to or inside a hidden part of the page (a closed shadow "
-                "root) that Ghost cannot look into"
-            )
+            raise ToolError(_CLOSED)
+        if data == {"reference": True}:
+            raise ToolError(_REFERENCE)
         if isinstance(data.get("form"), dict):
             data["form"]["fields"] = _seq(data["form"].get("fields"), 100)
         return ElementInfo.model_validate(data | {"ref": ref, "frame_url": frame_url})

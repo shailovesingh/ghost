@@ -1,4 +1,4 @@
-// The probe: see session.py. `%NAME%` and `%SECRETS%` are replaced by random names.
+// The probe: see session.py. `%NAME%`, `%SECRETS%` and `%CHECK%` are replaced by random values.
 //
 // It runs before any script of the page, in every frame. Two rules keep a page from lying to it:
 //  1. Everything the page could replace is saved first, and everything is called through the saved
@@ -8,10 +8,19 @@
 //     `JSON.stringify`. The Python side checks that string strictly: it is untrusted input.
 //  3. Nothing is cut silently: a name, value or label comes whole up to a limit with its true
 //     length, and Ghost refuses what is longer than the limit.
-// What it cannot do: look into a shadow root that was made before this script ran or by a
-// `<template shadowrootmode>`; it refuses an element whose subtree has a closed root it knows of.
+// What it cannot do: look into a closed shadow root. It only knows the closed roots that `attachShadow`
+// made after this script ran. A `<template shadowrootmode="closed">`, `setHTMLUnsafe`, a cloned root
+// or one made before this script are invisible to the page's own API, so for a click the Python side
+// asks the browser (the debugging protocol) about the elements this file lists (`listing`) and
+// refuses when one of them has a closed root. Every probe call ends with one `console.debug(CHECK,
+// listing)` through the saved native function: Python reads it as a protocol event. CHECK is a random
+// value in this script's source that no page script can read, so only this probe can send it: a page
+// that made its own `window[NAME]` (it can, in a frame where this script stopped halfway) cannot
+// answer in the probe's place. The page never gets a value from Python. Not stopped: a page script that
+// makes this probe answer about another element (A81, see the known limitations in PROJECT_BRAIN).
 (() => {
-  const NAME = %NAME%, SECRETS = %SECRETS%;
+  const NAME = %NAME%, SECRETS = %SECRETS%, CHECK = %CHECK%;
+  const debug = console.debug, con = console;
   const apply = Reflect.apply, create = Object.create, own = Object.getOwnPropertyDescriptor;
   const define = Object.defineProperty, J = JSON, stringify = JSON.stringify, URL_ = URL;
   const getter = (proto, prop) => own(proto, prop).get;
@@ -33,7 +42,7 @@
   // Playwright starts every call through `window.eval`: a page that replaced it could answer
   // for the probe. Lock it before any page script runs.
   define(window, 'eval', {value: window.eval, writable: false, configurable: false, enumerable: false});
-  const WS = WeakSet.prototype, wsAdd = WS.add, wsHas = WS.has;
+  const WeakSet_ = WeakSet, WS = WeakSet.prototype, wsAdd = WS.add, wsHas = WS.has;
   const labelControlG = getter(HTMLLabelElement.prototype, 'control');
   const input = HTMLInputElement.prototype, button = HTMLButtonElement.prototype;
   const select = HTMLSelectElement.prototype, area = HTMLTextAreaElement.prototype;
@@ -59,6 +68,10 @@
   // the browser follows `href.animVal`, the current value, not the attribute as written.
   const svgHrefG = getter(SVGAElement.prototype, 'href'), animValG = getter(SVGAnimatedString.prototype, 'animVal');
   const svgHref = (n) => apply(animValG, apply(svgHrefG, n, []), []);
+  // `<use href="#k">` draws a live copy of another element: if that is a link, the copy is one too.
+  const useHrefG = getter(SVGUseElement.prototype, 'href');
+  const rootG = N.getRootNode, byIdDoc = Document.prototype.getElementById;
+  const byIdFrag = DocumentFragment.prototype.getElementById, decode = decodeURIComponent;
   const closedHosts = new WeakSet();
   // Limits: fields in a form, characters of a value, of a name, nodes looked at, levels of nesting.
   const MAX_FIELDS = 100, MAX_VALUE = 50000, MAX_NAME = 200, MAX_WALK = 200000, MAX_DEPTH = 1000;
@@ -167,12 +180,29 @@
     }
     return undefined;
   };
+  // A component can say "a label for me means this element inside me" (`referenceTarget`, Chromium 160):
+  // the browser then presses the element inside, while `label.control` still answers the component.
+  // The property may not exist (an older browser: nothing to follow); any trouble reading it counts as set.
+  const refG = (own(ShadowRoot.prototype, 'referenceTarget') || {}).get;
+  const hasReference = (c) => {
+    try {
+      const sr = apply(shadowG, c, []);  // an open root; a closed one is the protocol check's business
+      if (!sr || !refG) return false;
+      const v = apply(refG, sr, []);
+      return v !== null && v !== undefined && v !== '';
+    } catch (e) { return true; }
+  };
+  const REFERENCE = obj();  // what `reactor` answers when it cannot tell where the label sends the click
   // The element that reacts to a click on `el`: the nearest button, field, link, summary or label
-  // (a label stands for its control). null: a closed shadow root is in the way (cannot tell).
+  // (a label stands for its control). null: a closed shadow root is in the way (cannot tell);
+  // REFERENCE: the label's control passes the click on to something inside it (cannot tell).
   const reactor = (el) => {
     const r = up(el, (n) => {
       if (apply(wsHas, closedHosts, [n])) return null;
-      if (isLabel(n)) return apply(labelControlG, n, []) || n;
+      if (isLabel(n)) {
+        const c = apply(labelControlG, n, []);
+        return c && hasReference(c) ? REFERENCE : c || n;
+      }
       return isControl(n) ? n : undefined;
     });
     return r === undefined ? el : r;
@@ -186,10 +216,43 @@
   // is inert: a click on interactive content inside a label does not reach the label's control)?
   const controlAbove = (el, target) =>
     up(parent(el), (n) => n !== target && !isLink(n) && isControl(n) ? true : undefined) === true;
+  // The elements a `use` copies, as an object {n, 0, 1, ...} and `unknown`. The browser decides once
+  // what a reference names (with the address and base of that moment) and keeps following it after the
+  // base or the page address changed, so Ghost does not use the address at all: it takes the fragment
+  // from the browser's URL parser and looks the id up in the `use`'s own tree, as written and decoded,
+  // whatever address the reference names, and looks into what it finds. An id that cannot be decoded is
+  // "cannot tell" (unknown). Nothing found is not a reason to refuse: an element that was removed,
+  // renamed or moved to another tree is no longer copied (checked in Chromium 160). Without a fragment
+  // nothing is copied. null: no reference at all.
+  const useTarget = (n) => {
+    if (apply(nsG, n, []) !== SVG || apply(localG, n, []) !== 'use') return null;
+    const raw = apply(animValG, apply(useHrefG, n, []), []);
+    let href;
+    try { href = apply(hrefG, new URL_(raw, 'https://x.invalid/'), []); } catch (e) { return null; }
+    const k = apply(indexOf, href, ['#']);
+    if (k === -1) return null;
+    const frag = apply(slice, href, [k + 1]);
+    const tree = apply(rootG, n, []), type = apply(typeG, tree, []);
+    const byId = type === 9 ? byIdDoc : type === 11 ? byIdFrag : null;
+    const out = obj();
+    out.n = 0;
+    const look = (id) => {
+      const found = byId ? apply(byId, tree, [id]) : null;
+      if (found && (out.n === 0 || out[0] !== found)) { out[out.n] = found; out.n = out.n + 1; }
+    };
+    look(frag);
+    out.unknown = false;
+    try { look(decode(frag)); } catch (e) { out.unknown = true; }
+    return out;
+  };
   // Every element under (and including) `root`, open shadow roots and slotted elements included: fn(node) returns true
-  // to stop. Returns 0 (finished), 1 (stopped by fn) or 2 (too many nodes).
-  const walk = (root, fn) => {
-    const stack = obj();
+  // to stop. Returns 0 (finished), 1 (stopped by fn) or 2 (too many nodes). `strict` (a click) also
+  // follows the copies a `use` draws and refuses ("stopped") when it cannot tell what one draws; the
+  // copies are listed in `sink` (at most MAX_COPIES). The password check does not need them: a copy
+  // holds no field, and following them would count a big chart twice.
+  const MAX_COPIES = 200;
+  const walk = (root, fn, strict, sink) => {
+    const stack = obj(), copied = new WeakSet_();  // each copied element is visited once
     let top = 0, seen = 0;
     stack[top] = root; top = top + 1;
     while (top > 0) {
@@ -211,6 +274,21 @@
         stack[top] = c; top = top + 1;
         c = apply(elNextG, c, []);
       }
+      // a `use` draws the element it points at: a click lands there, so it is below it too
+      const copies = strict ? useTarget(n) : null;
+      if (copies) {
+        if (copies.unknown) return 1;  // cannot tell what is drawn here: refuse
+        for (let i = 0; i < copies.n; i = i + 1) {
+          if (apply(wsHas, copied, [copies[i]])) continue;
+          apply(wsAdd, copied, [copies[i]]);
+          if (sink) {
+            if (sink.n >= MAX_COPIES) sink.over = true;
+            else { sink[sink.n] = copies[i]; sink.n = sink.n + 1; }
+          }
+          if (top > MAX_WALK) return 2;
+          stack[top] = copies[i]; top = top + 1;
+        }
+      }
       // what is slotted into a slot is part of the tree below it (a click lands there too)
       if (tagOf(n) === 'SLOT') {
         const assigned = apply(assignedFn, n, []);
@@ -222,10 +300,31 @@
     }
     return 0;
   };
-  const holdsOther = (root, allowed) => walk(root, (n) => {
+  const holdsOther = (root, allowed, sink) => walk(root, (n) => {
     if (apply(wsHas, closedHosts, [n]) || isFrame(n)) return true;
     return n !== root && n !== allowed && (isControl(n) || isLabel(n));
-  }) !== 0;
+  }, true, sink) !== 0;
+
+  // What the Python side must ask the browser about for a click (it is the only one who can see a
+  // closed shadow root): the subtree of the scope and of every copy drawn in it (`deep`), and the
+  // element, its reactor and all their ancestors (a slotted element sits in a closed root of an
+  // ancestor; a label's control can be anywhere). It leaves with the probe's one console message.
+  let listing = null;
+  const keep = (el, target, scope, sink) => {
+    const c = obj();
+    let k = 0;
+    c[k] = scope; k = k + 1;
+    for (let i = 0; i < sink.n; i = i + 1) { c[k] = sink[i]; k = k + 1; }
+    c.nd = k;
+    c[k] = el; k = k + 1;
+    c[k] = target; k = k + 1;
+    let reached = target === el;
+    up(parent(scope), (n) => { c[k] = n; k = k + 1; if (n === target) reached = true; return undefined; });
+    // a control that is not above the area (a label's control): its ancestors too
+    if (!reached) up(parent(target), (n) => { c[k] = n; k = k + 1; return undefined; });
+    c.n = k; c.over = sink.over === true;
+    listing = c;
+  };
 
   const kind = (el) => {
     const T = tagOf(el), type = low(attr(el, 'type')), ac = low(attr(el, 'autocomplete'));
@@ -367,9 +466,9 @@
     let target = el;
     if (mode === 'link') target = outerLink(el) || el;
     if (mode === 'click') target = reactor(el);
-    if (!target) {  // a closed shadow root is in the way
+    if (!target || target === REFERENCE) {  // cannot tell where the click goes
       const none = obj();
-      none.closed = true;
+      if (target === REFERENCE) none.reference = true; else none.closed = true;
       return apply(stringify, J, [none]);
     }
     const r = facts(target), o = r.o;
@@ -392,8 +491,11 @@
       // field is its own); nothing else may be in there, and no button or field above `target`.
       const scope = apply(matchesFn, el, ['input, textarea, select']) ? el
         : apply(closestFn, el, ['button, [role=button], a, [role=link]']) || el;
+      const sink = obj();
+      sink.n = 0;
       o.contains_controls = controlAbove(el, target)
-        || holdsOther(scope, isLabel(el) ? apply(labelControlG, el, []) : target);
+        || holdsOther(scope, isLabel(el) ? apply(labelControlG, el, []) : target, sink);
+      keep(el, target, scope, sink);
     }
     return apply(stringify, J, [o]);
   };
@@ -418,6 +520,15 @@
     out.values = seq(items, k);
     return apply(stringify, J, [out]);
   };
-  define(window, NAME, {value: probe, writable: false, configurable: false, enumerable: false});
+  // Every answer is confirmed by one message that only this script can send (see the top).
+  const entry = (el, mode) => {
+    listing = null;
+    const out = probe(el, mode);
+    const l = listing;
+    listing = null;
+    apply(debug, con, l ? [CHECK, l] : [CHECK]);
+    return out;
+  };
+  define(window, NAME, {value: entry, writable: false, configurable: false, enumerable: false});
   define(window, SECRETS, {value: secrets, writable: false, configurable: false, enumerable: false});
 })();

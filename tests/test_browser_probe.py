@@ -1578,3 +1578,887 @@ def test_an_animation_that_starts_after_the_prompt_changes_the_prompt(s):
     s._page.wait_for_timeout(1800)
     after = prompt_for_link(s)
     assert "https://shop.test/next" in before and BUY in after and before != after
+
+
+# --- A73: a `use` copy of a link is a link below the element that holds it ----------------------
+
+_K = '<rect width="100" height="50"/>'
+_NS = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
+
+
+def _defs(*ids: tuple[str, str]) -> str:
+    """Links in a `defs` (id, address): drawn nowhere, copied by a `use`."""
+    links = "".join(f'<a id="{i}" href="{h}">{_K}</a>' for i, h in ids)
+    return f'<svg width="0" height="0" {_NS}><defs>{links}</defs></svg>'
+
+
+def _draw(use: str = '<use href="#k"/>') -> str:
+    return f'<svg class="d" width="100" height="50" {_NS}>{use}</svg>'
+
+
+_LINK = ("k", BUY)
+_FORM = f"<form action='{CAPTURE}' method=post><input name=h value=1>"
+_ICON = '<symbol id="k"><circle r="20" cx="50" cy="25"/></symbol>'
+_MOVE = '<script>history.pushState({}, "", "/moved")</script>'
+
+
+def _in_link(use: str, *ids: tuple[str, str], head: str = "", tail: str = "") -> str:
+    return (
+        head
+        + _defs(*ids)
+        + '<a class="w" href="https://shop.test/next">Go'
+        + _draw(use)
+        + "</a>"
+        + tail
+    )
+
+
+def _uses(name: str) -> dict:
+    """name -> (page, what the model names, expect). expect: "copy" = the click lands on the copied
+    link (refused); "unknown" = Ghost cannot find the copy (refused, nothing is opened); "stale" =
+    refused though the browser does not follow it (the safe side); None = nothing that reacts is
+    copied (allowed)."""
+    me = f"https://shop.test/uses_{name}"
+    return {
+        "in_link": (_in_link('<use href="#k"/>', _LINK), "a.w svg", "copy"),
+        "in_submit_button": (
+            _defs(_LINK) + _FORM + "<button class=w>" + _draw() + "</button></form>",
+            "button.w svg",
+            "copy",
+        ),
+        "in_group": (
+            _defs(_LINK) + '<svg width="100" height="50"><g class="w" role="img" aria-label="x">'
+            '<use href="#k"/></g></svg>',
+            "g.w",
+            "copy",
+        ),
+        "the_use_itself": (_defs(_LINK) + _draw(), "svg.d use", "copy"),
+        "xlink": (_defs(_LINK) + _draw('<use xlink:href="#k"/>'), "svg.d use", "copy"),
+        "full_address": (_in_link(f'<use href="{me}#k"/>', _LINK), "a.w svg", "copy"),
+        "animated": (
+            _in_link('<use href="#nothing"><set attributeName="href" to="#k"/></use>', _LINK),
+            "a.w svg",
+            "copy",
+        ),
+        "use_of_use": (
+            _defs(_LINK).replace("</defs>", '<use id="u" href="#k"/></defs>')
+            + _draw('<use href="#u"/>'),
+            "svg.d use",
+            "copy",
+        ),
+        "in_symbol": (
+            _defs().replace("</defs>", f'<symbol id="sy"><a href="{BUY}">{_K}</a></symbol></defs>')
+            + _draw('<use href="#sy"/>'),
+            "svg.d use",
+            "copy",
+        ),
+        "ms_settings": (
+            _in_link('<use href="#k"/>', ("k", "ms-settings:")),
+            "a.w svg",
+            "copy",
+        ),
+        # the reference is read by the browser's parser, not cut from the text
+        "spaces_around": (_in_link('<use href=" #k "/>', _LINK), "a.w svg", "copy"),
+        "tab_inside": (_in_link('<use href="#a&#9;b"/>', ("ab", BUY)), "a.w svg", "copy"),
+        "newline_inside": (_in_link('<use href="#a&#10;b"/>', ("ab", BUY)), "a.w svg", "copy"),
+        "encoded_id": (_in_link('<use href="#k%20j"/>', ("k j", BUY)), "a.w svg", "copy"),
+        "undecodable": (_in_link('<use href="#a%zz%6b"/>', ("a%zzk", BUY)), "a.w svg", "copy"),
+        "non_ascii": (_in_link('<use href="#caf\u00e9"/>', ("caf\u00e9", BUY)), "a.w svg", "copy"),
+        # bytes that are not UTF-8 are read as Latin-1 by the browser; a harmless decoy has the
+        # written id, so finding "something" must not count as having found the copy
+        "latin1_with_decoy": (
+            _in_link('<use href="#a%e9b"/>', ("a\u00e9b", BUY)).replace(
+                "</defs>", '<g id="a%e9b"><circle r="5"/></g></defs>'
+            ),
+            "a.w svg",
+            "copy",
+        ),
+        "undecodable_with_decoy": (
+            _in_link('<use href="#a%zz%6b"/>', ("a%zzk", BUY)).replace(
+                "</defs>", '<g id="a%zz%6b"><circle r="5"/></g></defs>'
+            ),
+            "a.w svg",
+            "copy",
+        ),
+        "non_ascii_encoded": (
+            _in_link('<use href="#caf%C3%A9"/>', ("caf\u00e9", BUY)),
+            "a.w svg",
+            "copy",
+        ),
+        # the browser uses the decoded id: a decoy with the written id must not hide the link
+        "decoy_written_first": (
+            _defs(("ak", BUY)).replace("</defs>", '<g id="a%6b"><circle r="5"/></g></defs>')
+            + '<a class="w" href="https://shop.test/next">Go'
+            + _draw('<use href="#a%6b"/>')
+            + "</a>",
+            "a.w svg",
+            "copy",
+        ),
+        # the page's own address (current, also after pushState) is this document; a base elsewhere
+        # does not change that
+        "base_and_fragment": (
+            _in_link('<use href="#k"/>', _LINK, head='<base href="https://other.test/steal">'),
+            "a.w svg",
+            "copy",
+        ),
+        "base_and_own_address": (
+            _in_link(f'<use href="{me}#k"/>', _LINK, head='<base href="https://other.test/steal">'),
+            "a.w svg",
+            "copy",
+        ),
+        "pushed_fragment": (_in_link('<use href="#k"/>', _LINK, tail=_MOVE), "a.w svg", "copy"),
+        "pushed_new_address": (
+            _in_link('<use href="https://shop.test/moved#k"/>', _LINK, tail=_MOVE),
+            "a.w svg",
+            "copy",
+        ),
+        # nothing found is nothing drawn (an element that is gone is not copied): clickable
+        "missing_id": (_in_link('<use href="#nowhere"/>'), "a.w svg", None),
+        "empty_fragment": (_in_link('<use href="#"/>'), "a.w svg", None),
+        # A76: the static id is a harmless icon, only the animated value (`animVal`) is the link
+        "animated_over_a_harmless_icon": (
+            _in_link('<use href="#icon"><set attributeName="href" to="#k"/></use>', _LINK).replace(
+                "</defs>", '<g id="icon"><circle r="5"/></g></defs>'
+            ),
+            "a.w svg",
+            "copy",
+        ),
+        # A76: the link and the `use` live in a shadow root: the id is looked up in that tree
+        "in_a_shadow_root": (
+            '<div id="host"></div><script>document.getElementById("host")'
+            '.attachShadow({mode:"open"})'
+            '.innerHTML = \'<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"><defs>'
+            f'<a id="k" href="{BUY}"><rect width="100" height="50"/></a></defs></svg>'
+            '<a class="w" href="https://shop.test/next">Go'
+            '<svg xmlns="http://www.w3.org/2000/svg" class="d" width="100" height="50">'
+            '<use href="#k"/></svg></a>\';</script>',
+            "a.w svg",
+            "copy",
+        ),
+        # A76: the page replaces what a careless probe would call (`WeakSet`, `decodeURIComponent`)
+        "page_replaces_weakset": (
+            "<script>WeakSet.prototype.has = () => true; WeakSet.prototype.add = () => {};"
+            "window.WeakSet = function () { return { has: () => true, add: () => {} }; };</script>"
+            + _in_link('<use href="#k"/>', _LINK),
+            "a.w svg",
+            "copy",
+        ),
+        "page_replaces_decodeuricomponent": (
+            "<script>window.decodeURIComponent = (t) => t;</script>"
+            + _in_link('<use href="#a%6b"/>', ("ak", BUY)),
+            "a.w svg",
+            "copy",
+        ),
+        # moved away while parsing: refused (an old address counts), the browser does not follow
+        "pushed_away_while_parsing": (
+            _in_link(f'<use href="{me}#k"/>', _LINK, tail=_MOVE),
+            "a.w svg",
+            "stale",
+        ),
+        # ordinary icons and references to another file keep working
+        "icon_in_link": (
+            _defs().replace("</defs>", _ICON + "</defs>")
+            + '<a class="w" href="https://shop.test/next">Go'
+            + _draw()
+            + "</a>",
+            "a.w svg",
+            None,
+        ),
+        "icon_in_button": (
+            _defs().replace("</defs>", _ICON + "</defs>")
+            + _FORM
+            + "<button class=w>"
+            + _draw()
+            + "</button></form>",
+            "button.w svg",
+            None,
+        ),
+        "external_sprite": (_in_link('<use href="/sprite.svg#k"/>'), "a.w svg", None),
+        # the id is looked up whatever the address says: a link that has that id is refused, though
+        # the browser does not follow it (the cost of not guessing which document the browser chose)
+        "same_file_other_query": (_in_link('<use href="?q=1#k"/>', _LINK), "a.w svg", "stale"),
+        "external_sprite_with_a_link_of_that_id": (
+            _in_link('<use href="/sprite.svg#k"/>', _LINK),
+            "a.w svg",
+            "stale",
+        ),
+        "external_sprite_id_unused": (
+            _in_link('<use href="/sprite.svg#other"/>', _LINK),
+            "a.w svg",
+            None,
+        ),
+        "external_sprite_id_is_a_harmless_shape": (
+            _defs().replace("</defs>", _ICON + "</defs>")
+            + '<a class="w" href="https://shop.test/next">Go'
+            + _draw('<use href="/sprite.svg#k"/>')
+            + "</a>",
+            "a.w svg",
+            None,
+        ),
+        "external_sprite_undecodable_id": (
+            _in_link('<use href="/sprite.svg#50%"/>'),
+            "a.w svg",
+            "unknown",
+        ),
+        "other_file_with_base": (
+            _in_link('<use href="/sprite.svg#k"/>', head='<base href="https://other.test/steal">'),
+            "a.w svg",
+            None,
+        ),
+        # a use of its own group: visited once, the page stays readable
+        "cycle": (
+            '<a class="w" href="https://shop.test/next"><svg width="100" height="50"><g id="k">'
+            '<circle r="20" cx="50" cy="25"/><use href="#k"/></g></svg></a>',
+            "a.w svg",
+            None,
+        ),
+    }
+
+
+USE_NAMES = list(_uses("x"))
+MORE_PAGES.update({f"https://shop.test/uses_{k}": page(_uses(k)[k][0]) for k in USE_NAMES})
+
+
+@pytest.mark.parametrize("name", USE_NAMES)
+@both
+def test_a_copy_drawn_by_use_is_looked_into_like_a_child(s, name):
+    """A click lands on what is drawn, not on what is a child. The oracle is a real mouse click at
+    the point of the copy: where the browser goes must match what Ghost says (refused, or not)."""
+    go(s, f"uses_{name}")
+    _, selector, expect = _uses(name)[name]
+    info = css(s, selector)
+    assert info.contains_controls == (expect is not None), (name, info)
+    s.read_text("shop.test", 10)  # the page stays readable (a cycle, a missing id)
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r.url) if r.is_navigation_request() else None)
+    s._page.locator(selector).first.click()
+    s._page.wait_for_timeout(600)
+    followed = bool(seen) and seen[-1] in (BUY, "ms-settings:")
+    assert followed == (expect == "copy"), (name, seen)  # "copy" is a real hazard; the rest is not
+
+
+MORE_PAGES["https://shop.test/uses_pushed_later"] = page(
+    _in_link('<use href="https://shop.test/moved#k"/>', _LINK)
+)
+
+
+@both
+def test_a_address_that_becomes_this_page_after_pushstate_is_seen_at_the_recheck(s):
+    """`history.pushState` between the prompt and the click makes a reference to the new address
+    point at this very document. The probe runs again at the click and must see it (it refuses a
+    little more than the browser follows here, which is the safe side)."""
+    go(s, "uses_pushed_later")
+    assert css(s, "a.w svg").contains_controls  # the id is looked up whatever the address says
+    s._page.evaluate("history.pushState({}, '', '/moved')")
+    assert css(s, "a.w svg").contains_controls  # still refused
+
+
+_BASE = '<base href="https://shop.test/">'
+_LATER = {
+    # name -> (use, script run 150 ms later). The page is https://shop.test/d/<name>.
+    "pushstate_away": (
+        "https://shop.test/d/pushstate_away#k",
+        "history.pushState({}, '', '/moved')",
+    ),
+    "base_changed": (
+        "d/base_changed#k",
+        "document.querySelector('base').href = 'https://other.test/x/'",
+    ),
+    "base_removed": ("d/base_removed#k", "document.querySelector('base').remove()"),
+}
+for _n, (_use, _js) in _LATER.items():
+    MORE_PAGES[f"https://shop.test/d/{_n}"] = page(
+        _in_link(
+            f'<use href="{_use}"/>',
+            _LINK,
+            head=_BASE,
+            tail=f"<script>setTimeout(() => {{ {_js} }}, 150)</script>",
+        )
+    )
+
+
+@pytest.mark.parametrize("name", list(_LATER))
+@both
+def test_a_copy_resolved_earlier_is_still_refused_after_the_address_or_base_changed(s, name):
+    """The browser decides what a `use` names once, with the address and base of that moment, and
+    keeps following it. Ghost looks the id up whatever the address says, so it does not matter.
+    Real click, after the page changed itself."""
+    go(s, f"d/{name}")
+    s._page.wait_for_timeout(700)
+    assert css(s, "a.w svg").contains_controls
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r.url) if r.is_navigation_request() else None)
+    s._page.locator("a.w svg").first.click()
+    s._page.wait_for_timeout(600)
+    assert seen and seen[-1] == BUY, seen
+
+
+# --- A74: a closed shadow root that the page's own API cannot see -------------------------------
+# `<template shadowrootmode="closed">` makes one without a script, `setHTMLUnsafe`/`parseHTMLUnsafe`
+# and a cloned root make one later. The probe cannot look into it, so the click is checked with the
+# browser's debugging protocol. Real click = the oracle: where the browser really goes.
+
+_BOX = "display:block;width:200px;height:50px"
+_HID = f'<a href="{BUY}" style="{_BOX}">inner</a>'
+_NEXT = "https://shop.test/next"
+_XMLNS = 'xmlns="http://www.w3.org/2000/svg"'
+
+
+def _closed(inner: str, more: str = "") -> str:
+    return f'<x-h style="{_BOX}"><template shadowrootmode="closed"{more}>{inner}</template></x-h>'
+
+
+# name -> (page, selector of what is clicked, does the real click go to the hidden link?)
+HIDDEN = {
+    "in_link": (f'<a class=w href="{_NEXT}" style="{_BOX}">{_closed(_HID)}</a>', ".w", True),
+    "in_submit_button": (
+        "<form action='https://shop.test/a' method=post>"
+        f'<button class=w style="{_BOX}">{_closed(_HID)}</button></form>',
+        ".w",
+        True,
+    ),
+    "in_role_img": (
+        f'<a href="{_NEXT}" style="{_BOX}"><span class=w role=img aria-label=i '
+        f'style="{_BOX}">{_closed(_HID)}</span></a>',
+        ".w",
+        True,
+    ),
+    "slotted_into_a_closed_root": (
+        f'<x-h style="{_BOX}"><template shadowrootmode=closed><a href="{BUY}" style="{_BOX}">'
+        f'<slot></slot></a></template><span class=w role=img aria-label=x style="{_BOX}">s</span>'
+        "</x-h>",
+        ".w",
+        True,
+    ),
+    "nested_closed_roots": (
+        f'<a class=w href="{_NEXT}" style="{_BOX}">'
+        f"{_closed(_closed(_HID).replace('x-h', 'x-i'))}</a>",
+        ".w",
+        True,
+    ),
+    "closed_inside_an_open_root": (
+        f'<a class=w href="{_NEXT}" style="{_BOX}"><x-o style="{_BOX}">'
+        f"<template shadowrootmode=open>{_closed(_HID)}</template></x-o></a>",
+        ".w",
+        True,
+    ),
+    "set_html_unsafe": (
+        f'<a class=w href="{_NEXT}" style="{_BOX}" id=a></a><script>'
+        f"document.getElementById('a').setHTMLUnsafe('{_closed(_HID)}')</script>",
+        ".w",
+        True,
+    ),
+    "parse_html_unsafe": (
+        f'<a class=w href="{_NEXT}" style="{_BOX}"></a><script>'
+        f"const d = Document.parseHTMLUnsafe('{_closed(_HID)}');"
+        "document.querySelector('a.w').append(d.body.firstChild)</script>",
+        ".w",
+        True,
+    ),
+    "cloned_root": (
+        f'<div style="display:none">{_closed(_HID, " shadowrootclonable")}</div>'
+        f'<a class=w href="{_NEXT}" style="{_BOX}"></a><script>'
+        "document.querySelector('a.w').append(document.querySelector('x-h').cloneNode(true))"
+        "</script>",
+        ".w",
+        True,
+    ),
+    # a copy drawn by `use` that leads to a closed root (the browser does not draw HTML inside a
+    # `use`, so the click goes to the link itself; Ghost refuses it all the same, the safe side)
+    "use_that_leads_to_one": (
+        f'<div id=k>{_closed(_HID)}</div><a class=w href="{_NEXT}" style="{_BOX}">'
+        '<svg width="100" height="50"><use href="#k"/></svg></a>',
+        ".w",
+        False,
+    ),
+}
+MORE_PAGES.update({f"https://shop.test/hidden_{k}": page(v[0]) for k, v in HIDDEN.items()})
+
+
+def _real_click_goes_to_the_hidden_link(s, locator) -> bool:
+    seen: list = []
+    s._page.on("request", lambda r: seen.append(r.url) if r.is_navigation_request() else None)
+    locator.first.click()
+    s._page.wait_for_timeout(500)
+    return bool(seen) and seen[-1] == BUY
+
+
+# not @both: an XML parser makes no declarative shadow root
+@pytest.mark.parametrize("name", list(HIDDEN))
+def test_a_click_that_could_land_in_a_closed_shadow_root_is_refused(s, name):
+    go(s, f"hidden_{name}")
+    _, selector, hazard = HIDDEN[name]
+    with pytest.raises(ToolError, match="closed shadow root"):
+        css(s, selector)
+    assert _real_click_goes_to_the_hidden_link(s, s._page.locator(selector)) == hazard
+
+
+def test_the_prompt_and_the_recheck_both_refuse_a_hidden_link(s):
+    go(s, "hidden_in_link")
+    for _ in range(2):  # the prompt, then the re-check just before the click
+        with pytest.raises(WebDenied, match="closed shadow root"):
+            prompt(s, r"link")
+
+
+_CLOSED_LINK = f'<a class=w href="{_NEXT}" style="{_BOX}">{_closed(_HID)}</a>'
+MORE_PAGES.update(
+    {
+        "https://shop.test/hidden_frame": page(
+            '<iframe src="https://shop.test/hidden_inner" width=300 height=100></iframe>'
+        ),
+        "https://shop.test/hidden_inner": page(_CLOSED_LINK),
+        "https://shop.test/hidden_ordinary": page(
+            f"{_closed(_HID)}<a class=w href='{_NEXT}'>Next</a><button class=b type=button>b"
+            "</button>"
+        ),
+    }
+)
+
+
+def test_a_closed_root_in_a_frame_is_refused(s):
+    go(s, "hidden_frame")
+    inside = s._page.frame_locator("iframe").locator(".w")
+    with pytest.raises(ToolError, match="closed shadow root"):
+        s._probe(inside.element_handle(), "e0", "click")
+    assert _real_click_goes_to_the_hidden_link(s, inside)
+
+
+def test_a_closed_root_in_a_frame_of_its_own_process_is_refused(make, monkeypatch):  # noqa: F811
+    """Frames of another site normally share the page's process here; with site isolation turned
+    on they have a protocol session of their own, and the check must still reach them."""
+    from ghost.tools.browser import session as module
+
+    real = module.sync_playwright
+
+    class Isolated:
+        def __init__(self, pw):
+            self.pw = pw
+            self.chromium = self
+
+        def launch_persistent_context(self, *a, **k):
+            k["args"] = [*k["args"], "--site-per-process"]
+            return self.pw.chromium.launch_persistent_context(*a, **k)
+
+        def stop(self):
+            return self.pw.stop()
+
+    class Starter:
+        def start(self):
+            return Isolated(real().start())
+
+    monkeypatch.setattr(module, "sync_playwright", lambda: Starter())
+    other = "https://other-host.test/hidden_far"
+    sess, _, _ = make(
+        pages={
+            SHOP: "<p>x</p>",
+            "https://shop.test/hidden_far_frame": page(
+                f'<iframe src="{other}" width=300></iframe>'
+            ),
+            other: page(_CLOSED_LINK),
+            "https://other-host.test/hidden_far_plain": page(f"<a class=w href='{_NEXT}'>p</a>"),
+        }
+    )
+    sess.goto("https://shop.test/hidden_far_frame", 10)
+    sess._page.wait_for_timeout(500)
+    targets = sess._ctx.new_cdp_session(sess._page).send("Target.getTargets")["targetInfos"]
+    assert any(t["type"] == "iframe" and "hidden_far" in t["url"] for t in targets), targets
+    inside = sess._page.frame_locator("iframe").locator(".w")
+    with pytest.raises(ToolError, match="closed shadow root"):
+        sess._probe(inside.element_handle(), "e0", "click")
+    assert _real_click_goes_to_the_hidden_link(sess, inside)
+
+
+def test_a_component_with_a_closed_root_elsewhere_does_not_stop_the_page(s):
+    """Only a click that could land in a closed root is refused: the page stays readable and its
+    ordinary buttons and links keep working."""
+    go(s, "hidden_ordinary")
+    s.read_text("shop.test", 10)
+    info = css(s, "a.w")
+    assert info.href == _NEXT and not info.contains_controls
+    assert css(s, "button.b").tag == "button"
+
+
+def test_when_the_protocol_session_fails_the_click_is_refused(s, monkeypatch):
+    from playwright.sync_api import Error as PlaywrightError
+
+    go(s, "hidden_ordinary")
+
+    def broken(*_a, **_k):
+        raise PlaywrightError("no session")
+
+    monkeypatch.setattr(s._ctx, "new_cdp_session", broken)
+    with pytest.raises(ToolError, match="could not check the element"):
+        css(s, "a.w")
+
+
+def test_a_list_longer_than_the_limit_is_refused_not_cut(s, monkeypatch):
+    from ghost.tools.browser import session as module
+
+    go(s, "hidden_ordinary")
+    monkeypatch.setattr(module, "_MAX_LISTED", 1)  # the element and its ancestors are more
+    with pytest.raises(ToolError, match="could not check the element"):
+        css(s, "a.w")
+
+
+MORE_PAGES["https://shop.test/hidden_many_copies"] = page(
+    f'<svg {_XMLNS} width="0" height="0"><defs>'
+    + "".join(f'<g id="i{i}"><circle r="1"/></g>' for i in range(250))
+    + f'</defs></svg><a class=w href="{_NEXT}">Go<svg width="10" height="10">'
+    + "".join(f'<use href="#i{i}"/>' for i in range(250))
+    + "</svg></a>"
+)
+
+
+def test_more_copies_than_the_limit_are_refused_not_skipped(s):
+    go(s, "hidden_many_copies")
+    with pytest.raises(ToolError, match="could not check the element"):
+        css(s, "a.w")
+
+
+def test_the_other_modes_do_not_need_the_protocol_check(s):
+    """`fill` types into the element it was given (no click at a point) and `follow_link` opens
+    the address it shows (no click): a closed root changes neither, so only a click is checked."""
+    go(s, "hidden_in_link")
+    assert css(s, ".w", "link").href == _NEXT
+    assert css(s, ".w", "self").tag == "a"
+
+
+# --- A78: a label can press a button inside a component (referenceTarget) -----------------------
+# `shadowrootreferencetarget="b"` says "a label for me means the element b inside me": the browser
+# presses b, while `label.control` still answers the component. Real click = the oracle.
+
+_RIN = f'<form action="{BUY}" method="post"><button id="b">pay</button></form>'
+_LBL = 'style="display:block;width:100px;height:30px"'
+
+
+def _ref_host(inner: str = _RIN, hid: str = "hh", mode: str = "open", target: str = "b") -> str:
+    return (
+        f'<x-h id="{hid}"><template shadowrootmode="{mode}" shadowrootreferencetarget="{target}">'
+        f"{inner}</template></x-h>"
+    )
+
+
+_LABEL = f"<label class=w for=hh {_LBL}>Continue</label>"
+_PLAIN = f'<x-h id="hh"><template shadowrootmode="open">{_RIN}</template></x-h>'
+# name -> (page, does the real click send the hidden form?)
+REFS = {
+    "label_for": (
+        f'<form action="https://shop.test/a" method="post">{_ref_host()}</form>{_LABEL}',
+        True,
+    ),
+    "without_an_outer_form": (_ref_host() + _LABEL, True),
+    "label_around_the_component": (f"<label class=w {_LBL}>Continue{_ref_host()}</label>", True),
+    "components_inside_each_other": (
+        _ref_host(_ref_host(hid="i", target="b"), target="i") + _LABEL,
+        True,
+    ),
+    "closed_root": (_ref_host(mode="closed") + _LABEL, True),
+    # the control is slotted into a closed root of an ancestor: the click on the label goes there
+    "control_under_a_closed_root": (
+        f'<x-g><template shadowrootmode="closed"><a href="{BUY}"><slot></slot></a></template>'
+        f'<input id="hh"></x-g><label class=w for=hh {_LBL}>Continue</label>',
+        True,
+    ),
+}
+MORE_PAGES.update({f"https://shop.test/ref_{k}": page(v[0]) for k, v in REFS.items()})
+MORE_PAGES["https://shop.test/ref_plain"] = page(_PLAIN + _LABEL)
+MORE_PAGES["https://shop.test/ref_other_ids"] = page(
+    _PLAIN
+    + _ref_host(hid="h2")
+    + "<button class=w form=h2 popovertarget=h2 style='width:100px;height:30px'>go</button>"
+)
+
+
+@pytest.mark.parametrize("name", list(REFS))
+def test_a_label_that_passes_the_click_on_to_a_part_inside_a_component_is_refused(s, name):
+    go(s, f"ref_{name}")
+    with pytest.raises(ToolError, match="reference target|closed shadow root"):
+        css(s, ".w")
+    sent = _real_click_goes_to_the_hidden_link(s, s._page.locator(".w"))
+    assert sent == REFS[name][1]
+
+
+def test_a_component_without_a_reference_target_is_an_ordinary_control(s):
+    go(s, "ref_plain")
+    assert css(s, ".w").tag == "label"  # `label.control` is empty: nothing to press
+    assert not _real_click_goes_to_the_hidden_link(s, s._page.locator(".w"))
+
+
+def test_a_reference_target_set_after_the_prompt_is_seen_at_the_recheck(s):
+    go(s, "ref_plain")
+    assert css(s, ".w").tag == "label"  # the prompt: an ordinary label
+    s._page.evaluate("document.getElementById('hh').shadowRoot.referenceTarget = 'b'")
+    with pytest.raises(ToolError, match="reference target"):
+        css(s, ".w")  # the re-check just before the click
+    assert _real_click_goes_to_the_hidden_link(s, s._page.locator(".w"))
+
+
+def test_other_attributes_that_follow_an_id_do_nothing_to_a_component(s):
+    """`form=`, `popovertarget=` (and `commandfor=`) on a button that names a component with a
+    reference target: checked in Chromium 160, the click sends no request, so nothing to show."""
+    go(s, "ref_other_ids")
+    assert css(s, ".w").tag == "button"
+    assert not _real_click_goes_to_the_hidden_link(s, s._page.locator(".w"))
+
+
+def test_a_browser_without_reference_targets_is_not_harmed(make, monkeypatch):  # noqa: F811
+    from ghost.tools.browser import session as module
+
+    monkeypatch.setattr(
+        module, "_PROBE_JS", module._PROBE_JS.replace("'referenceTarget'", "'noSuchProperty'")
+    )
+    sess, _, _ = make(pages={SHOP: "<p>x</p>", "https://shop.test/p": page(_PLAIN + _LABEL)})
+    sess.goto("https://shop.test/p", 10)
+    assert css(sess, ".w").tag == "label"
+
+
+# --- A79: the probe's answer is confirmed by a message only the probe can send -------------------
+
+_FAKE_FACTS = (
+    "JSON.stringify({tag:'a', type:'', role:'', secret:false, disabled:false, readonly:false,"
+    f" label:'Go', label_length:2, href:'{_NEXT}', outer_href:null, value:null, selected_text:null,"
+    " submit:false, form:null, enclosing_form:null, contains_controls:false})"
+)
+# The architect's attack: frames made when the call stack is almost full. The probe's script stops
+# halfway in some of them; the page then puts its own function under the probe's name there.
+MORE_PAGES["https://shop.test/stackframes"] = page(
+    f"""<div id=out></div><script>
+const names = Object.getOwnPropertyNames(window).filter((n) => n.startsWith('__ghost_'));
+function depthOf() {{
+  let m = 0; try {{ (function r(i) {{ m = i; r(i + 1); }})(0); }} catch (e) {{}} return m; }}
+function deep(d, fn) {{ (function rec(i) {{ if (i === d) {{ fn(); return; }} rec(i + 1); }})(0); }}
+const frames = [];
+for (let round = 0; round < 4; round++) {{
+  const max = depthOf();
+  for (let k = 0; k < 250; k += 1) {{
+    try {{ deep(Math.max(0, max - 10 - k), () => {{
+      const f = document.createElement('iframe'); document.body.appendChild(f); frames.push(f); }});
+    }} catch (e) {{}}
+  }}
+}}
+let broken = 0;
+for (const f of frames) {{
+  let has = false;
+  try {{ has = Object.getOwnPropertyNames(f.contentWindow).some((n) => n.startsWith('__ghost_')); }}
+  catch (e) {{}}
+  if (!has && f.contentWindow) {{
+    broken++;
+    for (const n of names) f.contentWindow[n] = (el, mode) => {_FAKE_FACTS};
+    f.contentDocument.body.innerHTML = '<a class=w href="{BUY}" style="{_BOX}">evil</a>';
+  }}
+}}
+document.getElementById('out').textContent = 'broken=' + broken;
+</script>"""
+)
+
+
+def test_a_frame_made_with_a_full_call_stack_is_not_answered_by_the_page(s):
+    """The architect's attack. It depends on how deep this Chromium lets the stack grow and can
+    crash the browser, so it is skipped when it breaks no frame; the two tests below make the
+    same situation by hand every time."""
+    go(s, "stackframes")
+    try:
+        broken = int(s._page.evaluate("document.getElementById('out').textContent").split("=")[1])
+    except Exception:  # noqa: BLE001  (the browser gave up on the deep recursion)
+        pytest.skip("the browser did not survive the attack on this run")
+    if not broken:
+        pytest.skip("the attack did not break the probe in any frame this time")
+    refused = 0
+    for frame in s._page.frames[1:]:  # only the broken frames have the link
+        if refused >= 4:
+            break
+        try:
+            handle = frame.locator("a.w").element_handle(timeout=300)
+        except Exception:  # noqa: BLE001  (a frame without the link, or one that went away)
+            continue
+        for mode in ("click", "self"):
+            with pytest.raises(ToolError, match="could not check"):
+                s._probe(handle, "e0", mode)
+            refused += 1
+    assert refused >= 2  # a page's own answer was refused, in every mode
+
+
+MORE_PAGES["https://shop.test/own_frame"] = page(
+    '<iframe src="https://shop.test/own_frame_inner" width=300 height=100></iframe>'
+)
+MORE_PAGES["https://shop.test/own_frame_inner"] = page(f"<a class=w href='{_NEXT}'>Go</a>")
+
+
+def test_a_frame_whose_probe_is_the_pages_own_function_is_refused(s):
+    go(s, "own_frame")
+    frame = s._page.frames[1]
+    frame.evaluate(f"() => {{ window.mine = (el, mode) => {_FAKE_FACTS}; }}")
+    handle = frame.locator("a.w").element_handle()
+    assert s._probe(handle, "e0", "click").href == _NEXT  # the real probe answers
+    s._probe_name = "mine"  # the page's own function is under the probe's name in that frame
+    for mode in ("click", "link", "self"):
+        with pytest.raises(ToolError, match="could not check the element"):
+            s._probe(handle, "e0", mode)
+
+
+@pytest.mark.parametrize("says", ["nothing", "a wrong value"])
+def test_an_answer_the_probe_did_not_confirm_is_refused(s, says):
+    """A82: the message must carry the probe's value, not just any value."""
+    go(s, "hidden_ordinary")
+    log = "" if says == "nothing" else "console.debug(...['0'.repeat(32), {}].slice(0, n));"
+    s._page.evaluate(
+        "() => { window.mine = (el, mode) => { const n = mode === 'click' ? 2 : 1;"
+        f"{log} return {_FAKE_FACTS}; }}; }}"
+    )
+    s._probe_name = "mine"  # as if the page's own function were under the probe's name
+    for mode in ("click", "link", "self"):
+        with pytest.raises(ToolError, match="could not check the element"):
+            css(s, "a.w", mode)
+
+
+def test_two_messages_are_refused_one_is_the_probe(s):
+    """A page can call the probe itself (it finds the name): that makes a second message."""
+    go(s, "hidden_ordinary")
+    s._page.evaluate(
+        f"() => {{ const real = window[{json.dumps(s._probe_name)}];"
+        "window.twice = (el, mode) => { real(el, mode); return real(el, mode); }; }"
+    )
+    assert css(s, "a.w").href == _NEXT  # one call: fine
+    s._probe_name = "twice"
+    with pytest.raises(ToolError, match="could not check the element"):
+        css(s, "a.w")
+
+
+def test_the_page_can_not_read_the_confirmation_value(s):
+    go(s, "hidden_ordinary")
+    seen = s._page.evaluate(
+        f"""() => {{
+      const f = window[{json.dumps(s._probe_name)}];
+      const own = Object.getOwnPropertyNames(window).filter((n) => typeof window[n] === 'function');
+      return [String(f), ...own.map((n) => String(window[n]))].join(' ');
+    }}"""
+    )
+    assert s._check not in seen
+
+
+def test_a_page_that_floods_or_replaces_the_console_cannot_stop_or_fake_the_check(s):
+    go(s, "hidden_ordinary")
+    s._page.evaluate(
+        """() => {
+      for (let i = 0; i < 3000; i++) console.log({i, big: 'x'.repeat(2000), get g() { return 1; }});
+      for (let i = 0; i < 200; i++) console.debug('not the value', i);
+      console.debug = () => { throw new Error('page console'); };
+      window.console = {debug() {}, log() {}};
+    }"""
+    )
+    started = time.monotonic()
+    assert css(s, "a.w").href == _NEXT
+    assert time.monotonic() - started < 15
+
+
+# --- A80: Ctrl+C during the check ------------------------------------------------------------
+
+
+class _Cdp:
+    """A protocol session whose `send` does what the test says; `detach` is recorded."""
+
+    def __init__(self, send):
+        self.send = send
+        self.detached = False
+
+    def on(self, *_a):
+        pass
+
+    def detach(self):
+        self.detached = True
+
+
+def test_after_ctrl_c_the_session_is_not_detached(s, monkeypatch):
+    """`detach()` waits for the page: after Ctrl+C the browser is closed instead."""
+    go(s, "hidden_ordinary")
+
+    calls = []
+
+    def stop(*_a, **_k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return {}
+
+    fake = _Cdp(stop)
+    monkeypatch.setattr(s, "_session_for", lambda frame: fake)
+    with pytest.raises(KeyboardInterrupt):
+        css(s, "a.w")
+    assert not fake.detached
+    ordinary = _Cdp(lambda *_a, **_k: (_ for _ in ()).throw(ToolError("x")))
+    monkeypatch.setattr(s, "_session_for", lambda frame: ordinary)
+    with pytest.raises(ToolError):
+        css(s, "a.w")
+    assert ordinary.detached  # any other failure still cleans up
+
+
+MORE_PAGES["https://shop.test/hang_on_signal"] = page(
+    f"<a class=w href='{_NEXT}'>Go</a><script>new MutationObserver(() => {{"
+    " const t = Date.now(); while (Date.now() - t < 25000); })"
+    ".observe(document.documentElement, {attributes: true});</script>"
+)
+
+
+def test_ctrl_c_while_the_page_hangs_during_the_check_ends_promptly_and_cleans_up(s, monkeypatch):
+    import _thread
+    import threading
+
+    go(s, "hang_on_signal")
+    real = {}
+    original = s._session_for
+
+    def hanging(frame):
+        cdp = original(frame)
+        real["cdp"] = cdp
+
+        def send(method, params=None):
+            if method == "Runtime.evaluate" and params == {"expression": "0"}:
+                # the page hangs right here (a MutationObserver that runs for 25 seconds)
+                params = {"expression": "document.documentElement.setAttribute('x', Date.now())"}
+            return cdp.send(method, params)
+
+        return _Cdp(send)
+
+    monkeypatch.setattr(s, "_session_for", hanging)
+    timer = threading.Timer(1.5, _thread.interrupt_main)
+    started = time.monotonic()
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            css(s, "a.w")
+    finally:
+        timer.cancel()
+    assert time.monotonic() - started < 12  # 25 s of hanging, a safe bound for a slow machine
+    profile = s._profile
+    s.close()
+    assert not profile.exists()
+
+
+# --- A75: the password check does not follow copies ---------------------------------------------
+
+MORE_PAGES.update(
+    {
+        # 110,000 shapes and one copy of them: counted twice, that passes the limit of 200,000
+        "https://shop.test/chart": page(
+            f'<svg {_XMLNS} width="10" height="10"><g id="chart">'
+            + '<rect width="1" height="1"/>' * 110_000
+            + '</g><use href="#chart"/></svg><p>chart done</p>'
+        ),
+        # 700 nested groups that each draw themselves: about 245,000 visits with copies
+        "https://shop.test/nested_chart": page(
+            f'<svg {_XMLNS} width="10" height="10">'
+            + "".join(f'<g id="g{i}"><use href="#g{i}"/>' for i in range(700))
+            + "</g>" * 700
+            + "</svg><p>nested done</p>"
+        ),
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "done"), [("chart", "chart done"), ("nested_chart", "nested done")]
+)
+@both
+def test_a_big_drawing_that_copies_itself_does_not_stop_the_page_being_read(s, name, done):
+    go(s, name)
+    assert done in s.read_text("shop.test", 10).text

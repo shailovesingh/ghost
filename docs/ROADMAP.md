@@ -1,6 +1,6 @@
 # Roadmap
 
-Phases run in order, **except that Phase 3 was moved ahead of Phases 2 and 1c at the owner's request (D20)**: the first LLM phase therefore has no untrusted web pages to read and no web channel to send data out through. Phase 2 (browser) is done, architect-approved and verified by the owner (2026-12-19). Its follow-up (form buttons, XHTML pages) was merged the same day by the owner's decision with one finding open (A73), which is fixed before Phase 4 starts. Each ends with tests executed on Windows (plus Ubuntu CI where relevant), docs updated and a review stop. Each phase gets its own detailed plan and approval before implementation.
+Phases run in order, **except that Phase 3 was moved ahead of Phases 2 and 1c at the owner's request (D20)**: the first LLM phase therefore has no untrusted web pages to read and no web channel to send data out through. Phase 2 (browser) is done, architect-approved and verified by the owner (2026-12-19). Its follow-up (form buttons, XHTML pages) was merged the same day by the owner's decision with one finding open (A73), which was fixed and approved right after it. Each ends with tests executed on Windows (plus Ubuntu CI where relevant), docs updated and a review stop. Each phase gets its own detailed plan and approval before implementation.
 
 | Phase | Objective | Key modules | New deps (why) | Security focus | Acceptance |
 |---|---|---|---|---|---|
