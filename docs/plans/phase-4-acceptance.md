@@ -6,8 +6,8 @@ real Windows hotkey registration, and never touches the network. Here you run th
 from a **real console** (approvals need one, decision D14).
 
 **Status:** the automated half passed, and the orchestrator ran two tasks with the real model (one
-killed, one stopped, both resumed; see the log in `docs/PROJECT_BRAIN.md`). **Not yet done by
-anyone:** every step below, from a real console.
+killed, one stopped, both resumed; see the log in `docs/PROJECT_BRAIN.md`). **Done by the owner
+on 2026-12-20 from a real console: all steps matched.**
 
 **What this proves:** a task can be stopped from anywhere and continued; a killed task never
 repeats an action and never runs one you did not approve in the running session; a stored task can
