@@ -1260,3 +1260,20 @@ def test_the_count_of_unusable_replies_continues_after_a_resume(renv):
     _edit_state(renv, r.task_id, text_only=1)  # one reply without a tool call so far
     r2 = resume(renv, second_process(renv), FakeLLM(reply(text="the files are moved")), r.task_id)
     assert r2.status == "unfinished" and "never called finish" in r2.reason
+
+
+def test_an_unanswered_change_does_not_reset_the_count_of_a_read(renv):
+    """D24 (2026-12-20): only a call that ran or may have run lets the model look again."""
+    from ghost.security.approval import ApprovalResult
+
+    class Away:
+        def ask(self, request):
+            return ApprovalResult(False, request.ops_hash, "timed out", unattended=True)
+
+    (renv.root / "a.txt").write_text("x")
+    look = call("fs__list_dir", {"path": str(renv.root)})
+    move = call("fs__move", {"src": str(renv.root / "a.txt"), "dst": str(renv.root / "b.txt")})
+    renv.executor.approver = Away()
+    r = go(renv, FakeLLM(reply(look), reply(move)))
+    assert r.status == "stopped" and r.resumable
+    assert list(_saved(renv, r.task_id)["seen"].values()) == [1, 0]  # the look is still counted

@@ -114,6 +114,7 @@ class Prepared:
     ask_error: str | None = None  # the approver itself failed
     waited: float = 0.0  # seconds spent waiting for the owner
     held: bool = False  # kept across a pause: the policy is asked again before it runs
+    ran: bool = False  # the tool was started (set just before it runs): it may have changed things
 
 
 def _format_validation(e: ValidationError) -> str:
@@ -437,6 +438,7 @@ class Executor:
         self.web.approved.update(decision.approves)
 
         # 6-7. run and verify
+        prepared.ran = True
         return self._run(call, tool, args, decision)
 
     def _deny(self, call: _Call, decision: Decision) -> Observation:

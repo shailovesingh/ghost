@@ -9,6 +9,16 @@ import pytest
 from kill_case import NAMES, Case, scenario
 
 
+def looks_then_a_move_that_is_killed(root):
+    """After the live case of 2026-12-20: look, look, change (killed), look, change."""
+    look = {"calls": [["fs__list_dir", {"path": str(root)}]]}
+    move = lambda n: {  # noqa: E731
+        "calls": [["fs__move", {"src": str(root / f"{n}.txt"), "dst": str(root / f"{n}2.txt")}]]
+    }
+    # two looks, so that only the cut-off move (not the move after it) keeps the third look legal
+    return [look, look, move("a"), look, move("b"), {"finish": "done"}]
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     """Every scenario, run at the same time (a process takes about ten seconds to start here)."""
@@ -26,6 +36,9 @@ def world(tmp_path_factory):
     with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = {k: pool.submit(scenario, base / k, v) for k, v in names.items()}
         jobs["deny"] = pool.submit(scenario, base / "deny", "ask:2", True)
+        jobs["reads"] = pool.submit(
+            scenario, base / "reads", "move_before:1", steps=looks_then_a_move_that_is_killed
+        )
         done = {k: j.result() for k, j in jobs.items()}
     return baseline, out, done
 
@@ -77,4 +90,14 @@ def test_killed_after_the_audit_row_was_finished_the_result_is_the_recorded_one(
 def test_killed_while_waiting_for_the_model_the_request_is_sent_again(world):
     case, code, out, _ = world[2]["model"]
     assert code == 0 and out["status"] == "done" and case.moved() == NAMES
+    case.check_invariants()
+
+
+def test_looking_again_after_a_cut_off_change_is_no_repeat_so_the_task_ends_as_done(world):
+    """Look, look, move (killed inside it), resume, look: the third look is legal because the
+    cut-off move may have changed something (D24, 2026-12-20)."""
+    case, code, out, _ = world[2]["reads"]
+    assert code == 0 and out["status"] == "done", out
+    assert [a[2] for a in out["actions"]] == ["ok", "ok", "interrupted", "ok", "ok"]
+    assert (case.root / "b2.txt").exists() and not (case.root / "a2.txt").exists()
     case.check_invariants()

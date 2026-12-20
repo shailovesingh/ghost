@@ -325,6 +325,88 @@ def test_the_same_call_is_not_run_a_third_time(aenv):
     assert r.actions[-1].status == "skipped"
 
 
+# --- looking again after a change is no repeat (D24, approved 2026-12-20) ---------------------
+
+
+def _files(aenv, count):
+    for i in range(count):
+        (aenv.root / f"f{i}.txt").write_text("x")
+
+
+def _look(aenv):
+    return call("fs__list_dir", {"path": str(aenv.root)})
+
+
+def _move(aenv, i):
+    return call(
+        "fs__move",
+        {"src": str(aenv.root / f"f{i}.txt"), "dst": str(aenv.root / f"g{i}.txt")},
+    )
+
+
+def test_looking_again_after_a_move_is_no_repeat(aenv):
+    _files(aenv, 2)
+    llm = FakeLLM(
+        *[reply(c) for c in (_look(aenv), _move(aenv, 0), _look(aenv), _move(aenv, 1))],
+        reply(_look(aenv)),
+        reply(finish("done", "moved both")),
+    )
+    r = run(aenv, llm)
+    assert r.status == "done" and [a.status for a in r.actions].count("ok") == 5
+
+
+def test_three_identical_reads_with_no_change_between_them_are_still_stopped(aenv):
+    r = run(aenv, FakeLLM(*[reply(_look(aenv)) for _ in range(3)]))
+    assert r.status == "unfinished" and "same call 3 times" in r.reason
+
+
+def test_three_identical_changes_with_reads_in_between_are_still_stopped(aenv):
+    _files(aenv, 1)
+    llm = FakeLLM(
+        *[reply(c) for c in (_move(aenv, 0), _look(aenv), _move(aenv, 0), _look(aenv))],
+        reply(_move(aenv, 0)),
+    )
+    r = run(aenv, llm)
+    assert r.status == "unfinished" and "same call 3 times" in r.reason
+    assert r.actions[-1].status == "skipped" and r.actions[-1].tool == "fs.move"
+
+
+@pytest.mark.parametrize("kind", ["policy", "invalid", "owner"])
+def test_a_change_that_did_not_happen_resets_nothing(aenv, kind):
+    """Denied (policy, owner) or invalid: nothing changed, so a third look is a repeat."""
+    _files(aenv, 3)
+    if kind == "owner":
+        aenv.approver.approve = False
+
+    def attempt(i):
+        if kind == "policy":
+            dst = str(aenv.outside / f"g{i}.txt")
+            return call("fs__move", {"src": str(aenv.root / f"f{i}.txt"), "dst": dst})
+        if kind == "invalid":
+            return call("fs__move", {"src": str(aenv.root / f"f{i}.txt")})
+        return _move(aenv, i)
+
+    llm = FakeLLM(
+        reply(_look(aenv)),
+        reply(attempt(0)),
+        reply(_look(aenv)),
+        reply(attempt(1)),
+        reply(_look(aenv)),
+    )
+    r = run(aenv, llm)
+    assert r.status == "unfinished" and "same call 3 times" in r.reason
+    assert not any((aenv.root / f"g{i}.txt").exists() for i in range(3))
+
+
+def test_a_model_that_keeps_looking_and_changing_still_ends_at_15_model_calls(aenv):
+    _files(aenv, 10)
+    calls = []
+    for i in range(10):
+        calls += [_look(aenv), _move(aenv, i)]
+    r = run(aenv, FakeLLM(*[reply(c) for c in calls]))
+    assert r.status == "unfinished" and "15 model calls" in r.reason
+
+
 def test_the_same_call_with_the_keys_in_another_order_counts_as_the_same(aenv):
     path = json.dumps(str(aenv.root))
     a = call("fs__list_dir", f'{{"path": {path}, "limit": 5}}')
@@ -929,3 +1011,80 @@ def test_the_catch_all_logs_the_traceback_and_the_key_is_redacted_in_it(aenv):
     assert "ZeroDivisionError" in text and "graph.py" in text and "_ask_model" in text
     assert key not in text and "gsk_abcdefgh" not in text and "***" in text
     assert key not in r.reason and r.status == "unfinished"
+
+
+def test_a_call_to_an_unknown_tool_keeps_its_count_whatever_changes(aenv):
+    """The risk is read from the registry: a name that is not known is no read to be reset."""
+    _files(aenv, 2)
+    nope = lambda: call("nope__x", {})  # noqa: E731
+    llm = FakeLLM(
+        *[reply(c) for c in (nope(), _move(aenv, 0), nope(), _move(aenv, 1), nope())],
+    )
+    r = run(aenv, llm)
+    assert r.status == "unfinished" and "same call 3 times" in r.reason
+
+
+def test_looking_again_after_a_batch_that_stopped_half_way_with_denied_is_no_repeat(aenv):
+    """A97: `denied` does not always mean "never ran": the first move of the batch happened."""
+    from ghost.security.paths import PathDenied
+    from ghost.tools import filesystem as fs_mod
+
+    _files(aenv, 2)
+    real, calls = fs_mod._do_move, []
+
+    def second_one_is_refused(*a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise PathDenied("a path changed after the approval")
+        return real(*a, **kw)
+
+    batch = call(
+        "fs__move_batch",
+        {
+            "moves": [
+                {"src": str(aenv.root / f"f{i}.txt"), "dst": str(aenv.root / f"g{i}.txt")}
+                for i in range(2)
+            ]
+        },
+    )
+    llm = FakeLLM(
+        reply(_look(aenv)),
+        reply(_look(aenv)),
+        reply(batch),
+        reply(_look(aenv)),
+        reply(finish("failed", "one move was refused")),
+    )
+    fs_mod._do_move = second_one_is_refused
+    try:
+        r = run(aenv, llm)
+    finally:
+        fs_mod._do_move = real
+    assert (aenv.root / "g0.txt").exists() and (aenv.root / "f1.txt").exists()
+    assert [a.status for a in r.actions] == ["ok", "ok", "denied", "ok"]
+    assert r.status == "failed" and r.summary == "one move was refused"
+
+
+def test_looking_again_after_a_change_that_ended_in_an_error_is_no_repeat(aenv):
+    """A98: an error from the run itself: the tool was started, so something may have changed."""
+    from ghost.tools import filesystem as fs_mod
+    from ghost.tools.base import ToolError
+
+    _files(aenv, 1)
+    real = fs_mod._do_move
+
+    def fails(*a, **kw):
+        raise ToolError("the disk said no")
+
+    llm = FakeLLM(
+        reply(_look(aenv)),
+        reply(_look(aenv)),
+        reply(_move(aenv, 0)),
+        reply(_look(aenv)),
+        reply(finish("failed", "could not move it")),
+    )
+    fs_mod._do_move = fails
+    try:
+        r = run(aenv, llm)
+    finally:
+        fs_mod._do_move = real
+    assert [a.status for a in r.actions] == ["ok", "ok", "error", "ok"] and r.status == "failed"

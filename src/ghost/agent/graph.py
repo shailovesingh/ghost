@@ -60,7 +60,7 @@ from ghost.executor import Executor
 from ghost.llm import ChatModel, LLMError
 from ghost.log import scrub
 from ghost.security.approval import printable
-from ghost.tools.base import Observation, ToolRegistry
+from ghost.tools.base import Observation, RiskTier, ToolRegistry
 
 _TRACING_PREFIXES = ("LANGSMITH_", "LANGCHAIN_", "LANGGRAPH_")
 
@@ -515,7 +515,7 @@ class _Run:
             return self._recover(w, call, n, key)
         obs = self.executor.commit(prepared)
         operations = prepared.request.operations if prepared.request is not None else None
-        return self._finished(w, call, name, raw, key, obs, operations, n)
+        return self._finished(w, call, name, raw, key, obs, operations, n, ran=prepared.ran)
 
     def _recover(self, w: _Work, call: dict[str, str], n: int, key: str) -> dict[str, Any]:
         """The call was prepared by a process that is gone. The audit log, written before acting,
@@ -584,7 +584,7 @@ class _Run:
                 "that action. Look first, then call again if you still need this one."
             }
             obs = obs.model_copy(update={"data": data})
-        return self._finished(w, call, name, raw, key, obs, None, n, status)
+        return self._finished(w, call, name, raw, key, obs, None, n, status, ran=kind == "ran")
 
     def _finished(
         self,
@@ -597,8 +597,10 @@ class _Run:
         operations: int | None,
         n: int,
         status: str | None = None,
+        ran: bool = False,
     ) -> dict[str, Any]:
-        """A call has its result: record it, answer the model, and decide what comes next."""
+        """A call has its result: record it, answer the model, and decide what comes next. `ran`:
+        the tool was started (or the audit log says so), so something may have changed (D24)."""
         s, lim = w.s, self.limits
         record = ActionRecord(
             n=n,
@@ -636,6 +638,9 @@ class _Run:
             )
         w.history.answer_observation(call["id"], call["name"][:_SHOWN_TOOL_NAME], shown_to_model)
         self.say("    " + describe(record))
+        tool = self.registry.get(name)  # the risk comes from the registry, nowhere else
+        if ran and tool is not None and tool.risk >= RiskTier.R2:
+            self._reset_reads(s)
 
         if obs.ok:  # an unanswered question is no failure: an absence does not use up the limits
             s.failed_in_a_row = 0
@@ -665,6 +670,14 @@ class _Run:
             s.skip = s.skip or "the task is stopping"
         w.advance()
         return self.dump(w)
+
+    def _reset_reads(self, s: TaskState) -> None:
+        """Looking again is no repeat once something has changed: the counters of the read calls
+        (R0, R1) go back to 0. Those of calls that change things are never reset."""
+        for key in s.seen:
+            tool = self.registry.get(key.split(" ", 1)[0])
+            if tool is not None and tool.risk <= RiskTier.R1:
+                s.seen[key] = 0
 
     # the graph --------------------------------------------------------------------------
 

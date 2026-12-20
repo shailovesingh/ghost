@@ -231,3 +231,61 @@ There is one exception, and it comes from the old copy, not from the kill: A94.
 ### Recommendation to the owner
 
 Approved from my side. A94 is a change of a few lines with one test. I would do it before the commit, without another round. Then your acceptance and the real-model check are next. Still yours to decide: whether a task can be resumed after an unexpected internal error, which includes a full disk or a locked database (question of round 1).
+
+## Round 3 (2026-12-20): the repeat rule (D24)
+
+**Scope:** only the uncommitted change on top of `4ce6482` (looking again is no repeat once something has changed), approved by the owner.
+
+**Verdict: APPROVED** (new: 1 MINOR, 1 NIT; neither blocks the commit)
+
+### What I ran
+
+| Check | Result |
+|---|---|
+| `ruff check`, `ruff format --check` | clean |
+| Default suite, in 7 groups | 1728 passed, 1 skipped |
+| Rule removal in scratch copies | 13 changes plus an unmodified control (170 passed): 10 caught, the other 3 are in A98 |
+| Own probes against the old and the new `graph.py` | see question 1 and A97 |
+
+Not checked: `-m desktop` and `-m browser` (nothing they use has changed) and the real model.
+
+### A94 to A96 are closed
+
+| ID | Status |
+|---|---|
+| A94 | **Fixed** in `4ce6482`. With the old order of the checks, its test fails |
+| A95 | **Closed.** The Ctrl+C while the browser closes and `text_only` now have tests. Without the protection of `end_task()` the test run aborts. The other two small rules stay without one, that is fine |
+| A96 | **Fixed**, the docstring names the exception |
+
+### Your questions
+
+**1. Can a model get more out of it than the other limits allow, or wear the owner down? No.** Two probes against both versions:
+
+| Model's behaviour | Prompts before | Prompts now |
+|---|---|---|
+| 40 slightly different reads in one reply | 40 | 40 |
+| The same approved read again and again, with a different move in between each time | 2 reads, 2 moves | 8 reads, 7 moves, then "15 model calls" |
+
+The repeat rule never limited the number of prompts: a small change to the arguments was always enough. It stops a model that is stuck. The new rule also costs the model something: it needs a change that the owner approved before each new round. One "no" to a read still ends the task if that read comes again, even after a change (tested). The 3 denials, 15 model calls, tokens and time are untouched.
+
+**2. Is "may have changed something" right? Almost.** `interrupted`, `cancelled`, an ordinary error, a verification that failed and calls recovered from the audit log are all right. "Internal error" is right too: a tool that crashes gets its own error text, so this one only comes from before the run. The one wrong case is A97.
+
+**3. Do the new tests fail without the rule? Yes**, for every rule the log names: no reset, a reset for R2+ as well, unknown names, denied, invalid, and only `ok` counted.
+
+**4. Docs:** D24 describes the decision correctly except for the sentence in A97. D36 correctly records the owner's answer. One addition for PROJECT_BRAIN and the acceptance script: "nothing changed in between" means nothing changed **by Ghost**. A page that goes on loading, or a file the owner adds, doesn't count.
+
+### A97 [MINOR] A batch that stops half-way with "denied" counts as if nothing had changed
+- Where: `src/ghost/agent/graph.py`, `_may_have_changed_something`; DECISIONS D24 ("a call that changed nothing (denied, …)")
+- Problem: `denied` doesn't always mean "never ran". `fs.move_batch` also reports it when a path changed after the approval, and by then earlier moves are done. `browser.fill` can likewise be refused at the second field.
+- Evidence: look, look, then a batch of two whose second move was refused while running. The first file had been moved, the status was `denied`, and the next look ended the task with "the model made the same call 3 times". That is the very case the owner wanted to get rid of, only rarer.
+- Why only MINOR: it errs on the strict side. Nothing is repeated and nothing is asked too often.
+- Recommendation: don't guess from status and error text, record the fact. `_commit` sets `prepared.ran = True` just before `_run`. `act` passes that on to `_finished`, and `_from_audit` passes `kind == "ran"`. The reset then depends only on `ran` and the risk tier, and `_may_have_changed_something` and `_BEFORE_RUNNING` disappear. I tried it in a scratch copy: the case above goes on, and 303 loop, resume, kill, security and executor tests pass. Add the case as a test and correct the sentence in D24.
+- Why it matters: whether a tool was started is something the executor knows. Reading it back out of an error text breaks as soon as someone rewords the text.
+
+### A98 [NIT] Untested and slightly inexact parts
+- Three parts can be removed without a failing test: a change that ends with `error` resets the counters, the exception for `_BEFORE_RUNNING`, and `max(0, …)` in `prepare`. With A97 the second one is gone and the first gets its test.
+- An invented name such as `fs.list_dir x` is treated as the read `fs.list_dir`, because `_reset_reads` cuts the key at the first space. Harmless: the policy denies every such call. No change needed.
+
+### Recommendation to the owner
+
+The rule does what you approved and opens nothing. A97 is small and makes the code shorter. I would include it in this commit, without another review round, and then start your acceptance.

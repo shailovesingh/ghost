@@ -32,7 +32,9 @@ class Case:
         for n in NAMES:
             (self.root / f"{n}.txt").write_text(n)
 
-    def child(self, mode="run", kill=None, task_id=None, deny=False, slow_save=0, timeout=120):
+    def child(
+        self, mode="run", kill=None, task_id=None, deny=False, slow_save=0, timeout=120, steps=None
+    ):
         cfg = {
             "root": str(self.root),
             "data": str(self.data),
@@ -42,7 +44,7 @@ class Case:
             "task_id": task_id,
             "deny": deny,
             "slow_save": slow_save,
-            "script": script(self.root),
+            "script": (steps or script)(self.root),
         }
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GHOST_", "GROQ_"))}
         env["PYTHONPATH"] = str(SRC)
@@ -94,15 +96,19 @@ class Case:
             assert (self.root / f"{n}.txt").exists() != (self.root / f"{n}2.txt").exists()
 
 
-def scenario(tmp: Path, kill: str, deny: bool = False, slow_save: float = 0, between=None):
+def scenario(
+    tmp: Path, kill: str, deny: bool = False, slow_save: float = 0, between=None, steps=None
+):
     """Kill a run at `kill`, then resume it in a new process. `between(case)` runs in between."""
     case = Case(tmp)
-    killed, _, err = case.child(kill=kill, slow_save=slow_save)
+    killed, _, err = case.child(kill=kill, slow_save=slow_save, steps=steps)
     assert killed == 9, f"{kill} was not reached: {err[-800:]}"
     (task_id,) = case.task_ids()
     if between is not None:
         between(case)
-    code, out, err = case.child("resume", task_id=task_id, deny=deny, slow_save=slow_save)
+    code, out, err = case.child(
+        "resume", task_id=task_id, deny=deny, slow_save=slow_save, steps=steps
+    )
     return case, code, out, err
 
 

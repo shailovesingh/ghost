@@ -103,9 +103,15 @@ the model should list the folder before it does anything else. In both cases no 
 `Sorted` twice or lost, and `uv run ghost audit` shows what Ghost knew (a row left at `started`
 means "may have run").
 
-The task may end as `UNFINISHED` with `the model made the same call 3 times`, although every file is
-in `Sorted`: the extra look after a crash counts towards that limit. That is a known limitation, not
-a failed step.
+The task should now end as `DONE` even though the model looks at the folder at the start, after
+the kill and at the end: since 2026-12-20 a move that ran (or may have run) lets the model look
+again. If it still ends as `UNFINISHED` with `the model made the same call 3 times`, note it: it
+means the model looked three times with nothing changed by Ghost in between (a file you added
+yourself does not count).
+
+It can also end as `UNFINISHED` with `reached the limit of 15 model calls`: the real model sometimes
+searches for each file separately (one live run used 14 calls). That is no failed step; start the
+task again.
 
 ## 5. Resuming is not a way round the limits, and other refusals
 
