@@ -2,8 +2,19 @@
 
     validate -> policy -> approve -> audit(started) -> run -> verify -> audit(final)
 
-Every call, whoever makes it (CLI, tests, later the LLM), ends with exactly one audit row and
-an `Observation`. Exceptions never escape `execute()`.
+Every call, whoever makes it (CLI, tests, the agent), ends with exactly one audit row and an
+`Observation`. Exceptions never escape `execute()`.
+
+The pipeline has two halves, so that a caller can pause between them (the agent's graph, Phase 4):
+
+    prepare(tool, args)   validate -> policy -> a final answer (denied, invalid), "ready" or a
+                          request that needs the owner's answer
+    ... the caller asks the owner (`ask`) ...
+    commit(prepared)      policy again -> compare the hash -> audit(started) -> run -> verify
+
+`execute()` is `prepare` + `ask` + `commit`. What was prepared, and the owner's answer, live only
+in this object's memory (`hold`/`take`): they are used once and never saved anywhere, so a saved
+"yes" (a checkpoint, a database) opens nothing (decision D33).
 """
 
 from __future__ import annotations
@@ -11,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,7 +32,7 @@ from pydantic import BaseModel, ValidationError
 
 from ghost.config import Settings
 from ghost.platform import process_chain
-from ghost.security.approval import ApprovalRequest, Approver, make_request
+from ghost.security.approval import ApprovalRequest, ApprovalResult, Approver, make_request
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
 from ghost.storage import AuditLog
@@ -40,7 +52,7 @@ from ghost.tools.base import (
 from ghost.tools.browser import BrowserSession, WebState
 from ghost.tools.desktop import DesktopAdapter, get_adapter
 
-__all__ = ["CancelToken", "Executor"]
+__all__ = ["CancelToken", "Executor", "Prepared"]
 
 log = logging.getLogger("ghost.executor")
 
@@ -65,6 +77,8 @@ class _Call:
     error: str | None = None
     row_id: int | None = None
     denied_by: DeniedBy | None = None  # set by whoever refuses; "policy" is the default
+    task_id: str | None = None  # the agent's task and the call's number in it (Phase 4)
+    call_id: str | None = None
 
     def fields(self) -> dict[str, Any]:
         return {
@@ -79,7 +93,27 @@ class _Call:
             "status": self.status,
             "verified": None if self.verified is None else int(self.verified),
             "error": self.error,
+            "task_id": self.task_id,
+            "call_id": self.call_id,
         }
+
+
+@dataclass
+class Prepared:
+    """A call after the first half: either finished (`final`), ready to run, or waiting for the
+    owner's answer (`request`). Kept in the executor's memory only; never serialised."""
+
+    call: _Call
+    started: float
+    tool: Tool | None = None
+    args: BaseModel | None = None
+    decision: Decision | None = None
+    request: ApprovalRequest | None = None  # set: the owner must say yes before it runs
+    final: Observation | None = None  # set: nothing more to do (denied, invalid)
+    answer: ApprovalResult | None = None
+    ask_error: str | None = None  # the approver itself failed
+    waited: float = 0.0  # seconds spent waiting for the owner
+    held: bool = False  # kept across a pause: the policy is asked again before it runs
 
 
 def _format_validation(e: ValidationError) -> str:
@@ -118,6 +152,8 @@ class Executor:
         self.desktop_apps = frozenset(settings.desktop_apps)
         # What the agent may call; anything else it names is denied by the policy (default: none).
         self.agent_tools = agent_tools
+        # The call that waits for the owner's answer while the agent's graph is paused (one).
+        self._held: tuple[str, Prepared] | None = None
         # The browser's per-task state (approved sites, the private-data flag, the session). The
         # session is built lazily, and `playwright` is imported only then: with GHOST_BROWSER off
         # it never is. `browser` replaces the factory (tests only: a constructor parameter).
@@ -175,24 +211,123 @@ class Executor:
     # -- public -------------------------------------------------------------------------
 
     def execute(
-        self, tool_name: str, raw_args: str | dict[str, Any], *, caller: Caller
+        self,
+        tool_name: str,
+        raw_args: str | dict[str, Any],
+        *,
+        caller: Caller,
+        task_id: str | None = None,
+        call_id: str | None = None,
     ) -> Observation:
+        """Both halves in one call, asking the owner in between. Never raises (Ctrl+C aside)."""
+        prepared = self.prepare(
+            tool_name, raw_args, caller=caller, task_id=task_id, call_id=call_id
+        )
+        if prepared.final is not None:
+            return prepared.final
+        try:
+            if prepared.request is not None:
+                self.ask(prepared)
+        except BaseException:
+            self.abandon(prepared)  # Ctrl+C at the prompt: the call still gets its audit row
+            raise
+        return self.commit(prepared)
+
+    def prepare(
+        self,
+        tool_name: str,
+        raw_args: str | dict[str, Any],
+        *,
+        caller: Caller,
+        task_id: str | None = None,
+        call_id: str | None = None,
+    ) -> Prepared:
+        """First half: validate and decide. Changes nothing on the computer. A call that ends here
+        (denied, invalid) already has its audit row and its answer in `final`."""
         started = time.monotonic()
-        call = _Call(caller=caller, tool=tool_name)
+        call = _Call(caller=caller, tool=tool_name, task_id=task_id, call_id=call_id)
+        prepared = Prepared(call, started)
         try:
             call.args_json = raw_args if isinstance(raw_args, str) else _dump(raw_args)
-            obs = self._execute(call, raw_args)
+            self._prepare(prepared, raw_args)
         except Exception as e:  # last line of defence: the contract is "never raises"
             log.exception("executor internal error")
             call.status, call.error = "error", f"internal error: {type(e).__name__}: {e}"
-            obs = Observation(ok=False, tool=tool_name, status="error", error=call.error)
+            prepared.final = Observation(ok=False, tool=tool_name, status="error", error=call.error)
+        except BaseException:
+            call.status, call.error = "cancelled", "interrupted"
+            self._write_audit(call, started)
+            raise
+        if prepared.final is not None:
+            self._write_audit(call, started)
+            prepared.final = prepared.final.model_copy(update={"audit_id": call.row_id})
+        return prepared
+
+    def ask(self, prepared: Prepared) -> None:
+        """Show the request to the approver and keep its answer in `prepared`."""
+        assert prepared.request is not None
+        start = time.monotonic()
+        try:
+            prepared.answer = self.approver.ask(prepared.request)
+        except Exception as e:
+            prepared.ask_error = f"approval failed: {type(e).__name__}: {e}"
+        finally:
+            prepared.waited += time.monotonic() - start
+
+    def commit(self, prepared: Prepared) -> Observation:
+        """Second half: decide again, check the owner's answer, audit, run, verify, audit. A call
+        that needed an answer and has none is denied. Never raises (Ctrl+C aside)."""
+        call = prepared.call
+        if prepared.final is not None:
+            return prepared.final
+        try:
+            obs = self._commit(prepared)
+        except Exception as e:
+            log.exception("executor internal error")
+            call.status, call.error = "error", f"internal error: {type(e).__name__}: {e}"
+            obs = Observation(ok=False, tool=call.tool, status="error", error=call.error)
         except BaseException:
             # Ctrl+C and friends propagate, but the audit row is still finished (finally).
             call.status, call.error = "cancelled", "interrupted"
             raise
         finally:
-            self._write_audit(call, started)
-        return obs.model_copy(update={"audit_id": call.row_id})
+            self._write_audit(call, prepared.started)
+        prepared.final = obs = obs.model_copy(update={"audit_id": call.row_id})
+        return obs
+
+    def abandon(self, prepared: Prepared) -> None:
+        """The call will not be committed (Ctrl+C at the prompt): it gets its audit row."""
+        if prepared.final is None:
+            prepared.call.status, prepared.call.error = "cancelled", "interrupted"
+            self._write_audit(prepared.call, prepared.started)
+            prepared.final = Observation(
+                ok=False, tool=prepared.call.tool, status="cancelled", error="interrupted"
+            )
+
+    # -- the pause: what is waiting for an answer is kept here, once --------------------
+
+    def hold(self, prepared: Prepared) -> str:
+        """Keep a prepared call across a pause; returns the token that names it. One call at a
+        time: holding another forgets the first. The token is useless in another process."""
+        token = secrets.token_hex(8)
+        prepared.held = True
+        self._held = (token, prepared)
+        return token
+
+    def holds(self, token: object) -> bool:
+        return self._held is not None and isinstance(token, str) and self._held[0] == token
+
+    def take(self, token: object) -> Prepared | None:
+        """The held call, once (single use). None for an unknown, used or forged token."""
+        if not self.holds(token):
+            return None
+        assert self._held is not None
+        _, prepared = self._held
+        self._held = None
+        return prepared
+
+    def peek(self, token: object) -> Prepared | None:
+        return self._held[1] if self.holds(token) and self._held else None
 
     def _write_audit(self, call: _Call, started: float) -> None:
         fields = call.fields() | {"duration_ms": int((time.monotonic() - started) * 1000)}
@@ -214,13 +349,16 @@ class Executor:
             ok=False, tool=call.tool, status=status, error=error, data=data, denied_by=denied_by
         )
 
-    def _execute(self, call: _Call, raw_args: str | dict[str, Any]) -> Observation:
+    def _prepare(self, prepared: Prepared, raw_args: str | dict[str, Any]) -> None:
+        call = prepared.call
         # 1. look up
         tool = self.registry.get(call.tool)
         if tool is None:
             decision = decide(None, None, self._context(call.caller))
-            return self._deny(call, decision)
+            prepared.final = self._deny(call, decision)
+            return
         call.risk = int(tool.risk)
+        prepared.tool = tool
 
         # 2. validate
         try:
@@ -229,25 +367,36 @@ class Executor:
             else:
                 args = tool.args_model.model_validate(raw_args)
         except ValidationError as e:
-            return self._fail(call, "invalid", _format_validation(e))
+            prepared.final = self._fail(call, "invalid", _format_validation(e))
+            return
+        prepared.args = args
 
         # 3. policy
         decision = decide(tool, args, self._context(call.caller))
+        prepared.decision = decision
         call.decision, call.reason = decision.verdict.value, decision.reason
         if decision.verdict is Verdict.DENY:
-            return self._deny(call, decision)
-
-        # 4. approval, bound to the exact resolved operations
-        if decision.verdict is Verdict.ASK:
+            prepared.final = self._deny(call, decision)
+        elif decision.verdict is Verdict.ASK:
             # R2+ tools always have `describe` (Tool.__post_init__); an R1 read asked for the
             # agent has one too, or the policy would have denied it.
-            request = self._request(call, tool, args, decision)
-            call.ops_hash = request.ops_hash
-            try:
-                answer = self.approver.ask(request)
-            except Exception as e:
+            prepared.request = self._request(call, tool, args, decision)
+            call.ops_hash = prepared.request.ops_hash
+
+    def _commit(self, prepared: Prepared) -> Observation:
+        call, tool, args, decision = prepared.call, prepared.tool, prepared.args, prepared.decision
+        assert tool is not None and args is not None and decision is not None
+
+        # 4. approval, bound to the exact resolved operations
+        request = prepared.request
+        if request is not None:
+            if prepared.ask_error is not None:
                 call.approved = False
-                return self._fail(call, "denied", f"approval failed: {type(e).__name__}: {e}")
+                return self._fail(call, "denied", prepared.ask_error)
+            answer = prepared.answer
+            if answer is None:  # nobody asked: fail closed
+                call.approved = False
+                return self._fail(call, "denied", "not approved: no answer was given")
             call.approved = answer.approved
             if not answer.approved:
                 call.denied_by = "timeout" if answer.unattended else "user"
@@ -263,6 +412,12 @@ class Executor:
             ):
                 call.approved = False
                 return self._fail(call, "denied", "approval does not match operations")
+        elif prepared.held:
+            # A call that needed no answer waited between the halves: decide again.
+            decision = decide(tool, args, self._context(call.caller))
+            call.decision, call.reason = decision.verdict.value, decision.reason
+            if decision.verdict is not Verdict.ALLOW:
+                return self._deny(call, decision)
 
         if self.cancel.cancelled:
             return self._fail(call, "cancelled", "cancelled")

@@ -12,7 +12,7 @@ from fake_llm import FakeLLM, call, finish, reply
 from test_browser_policy import EVIL, OTHER, SHOP, Web, pages
 
 from ghost.__main__ import main
-from ghost.agent.loop import format_report, run_task
+from ghost.agent.graph import run_task
 from ghost.agent.messages import (
     BROWSER_RULES,
     History,
@@ -22,6 +22,7 @@ from ghost.agent.messages import (
     observation_content,
     system_prompt,
 )
+from ghost.agent.record import format_report
 from ghost.config import Settings, get_settings
 from ghost.tools.browser.tools import PIECE_BUDGET, _cost, piece
 
@@ -418,7 +419,7 @@ def test_playwright_is_not_imported_by_the_core_or_the_tools_or_a_denied_call(tm
         "import sys, json\n"
         "from ghost.tools import default_registry\n"
         "from ghost.__main__ import main\n"
-        "import ghost.agent.loop, ghost.executor, ghost.security.policy, ghost.security.browser\n"
+        "import ghost.agent.graph, ghost.executor, ghost.security.policy, ghost.security.browser\n"
         "default_registry()\n"
         "main(['tools'])\n"
         "print('IMPORTED' if 'playwright' in sys.modules else 'LAZY')\n"

@@ -6,13 +6,14 @@ becomes a `tool` message, and how the history is cut down to fit the request bud
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -86,7 +87,10 @@ class FinishArgs(BaseModel):
 
     outcome: Literal["done", "failed", "needs_user"]
     summary: str = Field(max_length=2000)
-    evidence: list[int] = Field(default_factory=list, max_length=50)
+    # audit ids: SQLite holds 64-bit integers, and the model is not trusted to send smaller ones
+    evidence: list[Annotated[int, Field(ge=0, lt=2**63)]] = Field(
+        default_factory=list, max_length=50
+    )
 
 
 _FINISH_DESCRIPTION = (
@@ -128,7 +132,20 @@ def build_tools(tools: Sequence[Tool]) -> tuple[list[dict[str, Any]], dict[str, 
     return specs, by_model
 
 
-def system_prompt(roots: Sequence[Path], desktop_apps: Sequence[str], browser: bool = False) -> str:
+RESUMED_RULE = (
+    "This task was interrupted and is now continued. Ghost's browser (if any) was closed, so its "
+    "page, logins and forms are gone. Nothing that was approved before is remembered: the user "
+    "is asked again. A call whose result says it was cut off may have run partly or fully: look "
+    "first (list, find, read) before you try it again."
+)
+
+
+def system_prompt(
+    roots: Sequence[Path],
+    desktop_apps: Sequence[str],
+    browser: bool = False,
+    resumed: bool = False,
+) -> str:
     folders = (
         "\n".join(f"  {printable(str(r))}" for r in roots) or "  (none: no file tool will work)"
     )
@@ -159,6 +176,8 @@ def system_prompt(roots: Sequence[Path], desktop_apps: Sequence[str], browser: b
         )
     if browser:
         rules.append(BROWSER_RULES)
+    if resumed:
+        rules.append(RESUMED_RULE)
     return (
         "You are Ghost, an assistant that does tasks on the user's Windows computer by calling "
         "tools. You cannot see the screen: you know only what tool results tell you.\n\nRules:\n"
@@ -234,6 +253,23 @@ class History:
     @classmethod
     def start(cls, system: str, task: str) -> History:
         return cls([{"role": "system", "content": system}, {"role": "user", "content": task}])
+
+    def to_state(self) -> tuple[list[dict[str, Any]], list[list[Any]], list[int]]:
+        """Plain data for the saved task: the messages, what each tool message was made from
+        (`[position, name, observation]`) and which results were already shrunk."""
+        results = [
+            [i, name, obs.model_dump(mode="json")] for i, (name, obs) in self._results.items()
+        ]
+        return self.messages, results, sorted(self._shrunk)
+
+    @classmethod
+    def from_state(
+        cls, messages: list[dict[str, Any]], results: list[list[Any]], shrunk: list[int]
+    ) -> History:
+        history = cls(copy.deepcopy(messages))
+        history._results = {i: (name, Observation.model_validate(obs)) for i, name, obs in results}
+        history._shrunk = set(shrunk)
+        return history
 
     def add(self, message: dict[str, Any]) -> None:
         self.messages.append(message)

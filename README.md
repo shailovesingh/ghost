@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phase 3 (LLM and the agent loop) and Phase 2 (browser) are done and verified by the owner with the real model. Next: Phase 4 (LangGraph).** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phase 4 (LangGraph: pause, resume, Stop key) is implemented and architect-approved, and the owner's acceptance is still to do; Phases 3 (LLM and the agent) and 2 (browser) are done and verified by the owner with the real model.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
@@ -62,6 +62,20 @@ uv run ghost do "Find all PDF files in my Downloads folder"
 - The desktop tools are offered only for the apps in `GHOST_DESKTOP_APPS` (a JSON list of process names, empty by default). For everyone, input into an app that is not listed is denied; for the agent, so is reading it.
 - `ghost do` shows each step, then the model's summary **and Ghost's own record of what happened**. Exit codes: `0` done, `1` failed or unfinished, `2` configuration, `3` stopped by a denial or an unanswered prompt, `130` cancelled. Limits: 15 model calls, 3 failures in a row, 3 denials, 10 minutes (checked between model calls), 60,000 tokens. Ghost does not compare the summary with its record: read the record.
 - The Groq free plan for `gpt-oss-120b` is 10 requests a minute and 100 a day.
+
+## Stop, resume and forget (Phase 4)
+
+```bash
+uv run ghost tasks                     # saved tasks that can be continued: id, time, first words, why they stopped
+uv run ghost resume <id>               # shows the task and Ghost's record so far, then continues
+uv run ghost forget <id>               # delete one saved task (or --all)
+```
+
+- **Ctrl+Alt+End stops a running task from any program** (Windows; it works like the first Ctrl+C). The banner says if another program already holds the key; Ctrl+C still works. Waiting for the model and for your answer no longer holds a stop back.
+- A task that is stopped (Ctrl+C, the Stop key, a closed console window, a crash), whose prompt nobody answered, or whose provider failed is saved to `data/tasks.db` after every step and prints `ghost resume <id>`. **Nothing resumes by itself, and nothing you approved is remembered: Ghost asks again.** A reached limit, three denials and a finished task are not saved. A call that was cut off while it ran is never repeated: the model is told "unknown, look first" and the record says so.
+- **Saved tasks contain what the agent read** (file text, page text), as plain text on this computer. They are deleted when the task ends, at the next `ghost do` or `ghost resume` after 7 days, or with `ghost forget` (`ghost tasks` says when an old one is still waiting). If you change the provider or the model, a saved task can't be resumed.
+- The first start of `do`, `resume` or `forget` takes a few seconds longer: LangGraph is a large library. `info`, `tools`, `audit` and `tasks` don't load it. Ghost switches LangChain's tracing service off (it removes the `LANGSMITH_*`, `LANGCHAIN_*` and `LANGGRAPH_*` variables from its own process).
+- Owner's check: [docs/plans/phase-4-acceptance.md](docs/plans/phase-4-acceptance.md).
 
 ## The browser (Phase 2, off by default)
 

@@ -7,16 +7,16 @@ import pytest
 from conftest import make_env
 from fake_llm import FakeLLM, api_error, call, finish, reply
 
-from ghost.agent.loop import (
+from ghost.agent.graph import run_task
+from ghost.agent.messages import agent_tool_names
+from ghost.agent.record import (
     LIMITS,
     ActionRecord,
     Limits,
     TaskResult,
-    _judge_finish,
     format_report,
-    run_task,
+    judge_finish,
 )
-from ghost.agent.messages import agent_tool_names
 from ghost.security.approval import ApprovalResult
 from ghost.tools.base import (
     FsPath,
@@ -259,7 +259,7 @@ def test_a_call_that_failed_its_verification_cannot_be_evidence(tmp_path):
 
 def test_judge_finish_also_rejects_verified_false_on_an_ok_record():
     records = {7: ActionRecord(n=1, tool="t", args="{}", status="ok", verified=False, audit_id=7)}
-    verdict = _judge_finish(
+    verdict = judge_finish(
         json.dumps({"outcome": "done", "summary": "s", "evidence": [7]}), records
     )
     assert isinstance(verdict, str) and "failed its own verification" in verdict
@@ -611,17 +611,21 @@ def test_an_unexpected_error_from_the_model_call_still_returns_the_record(aenv, 
 
 
 def test_an_unexpected_error_from_the_executor_still_returns_the_record(aenv):
-    real = aenv.executor.execute
+    # Changed in Phase 4 (plan section 3): the graph runs a call as prepare + commit, so the
+    # second half is what is made to fail (it used to be `execute`).
+    real = aenv.executor.commit
     calls = []
 
-    def flaky(name, raw, *, caller):
-        calls.append(name)
+    def flaky(prepared):
+        calls.append(prepared.call.tool)
         if len(calls) == 2:
             raise RuntimeError("boom")
-        return real(name, raw, caller=caller)
+        return real(prepared)
 
-    aenv.executor.execute = flaky
-    llm = FakeLLM(reply(call("sys__info", {})), reply(call("fs__list_dir", {"path": "."})))
+    aenv.executor.commit = flaky
+    llm = FakeLLM(
+        reply(call("sys__info", {})), reply(call("fs__list_dir", {"path": str(aenv.root)}))
+    )
     r = run(aenv, llm)
     assert r.status == "unfinished" and "RuntimeError" in r.reason
     # A34: the call that was running is in the record, as one that may have run
@@ -854,7 +858,7 @@ def test_an_interrupted_call_cannot_be_cited_as_evidence():
     records = {
         7: ActionRecord(n=1, tool="t", args="{}", status="interrupted", audit_id=7),
     }
-    verdict = _judge_finish(
+    verdict = judge_finish(
         json.dumps({"outcome": "done", "summary": "s", "evidence": [7]}), records
     )
     assert isinstance(verdict, str) and "did not succeed (it was interrupted)" in verdict
@@ -922,6 +926,6 @@ def test_the_catch_all_logs_the_traceback_and_the_key_is_redacted_in_it(aenv):
     finally:
         logger.removeHandler(handler)
     text = stream.getvalue()
-    assert "ZeroDivisionError" in text and "loop.py" in text and "run_task" in text
+    assert "ZeroDivisionError" in text and "graph.py" in text and "_ask_model" in text
     assert key not in text and "gsk_abcdefgh" not in text and "***" in text
     assert key not in r.reason and r.status == "unfinished"

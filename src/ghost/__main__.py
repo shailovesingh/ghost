@@ -17,6 +17,7 @@ from ghost import __version__
 from ghost.config import Settings, get_settings
 from ghost.executor import CancelToken, Executor
 from ghost.log import setup_logging
+from ghost.platform import STOP_KEY, register_stop_hotkey
 from ghost.security.approval import CliApprover
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
@@ -109,6 +110,22 @@ def _ctrl_c_cancels(cancel: CancelToken) -> Iterator[None]:
             signal.signal(signal.SIGINT, previous)
 
 
+@contextmanager
+def _stop_key(cancel: CancelToken) -> Iterator[None]:
+    """While a task runs, Ctrl+Alt+End works like the first Ctrl+C, from any program."""
+    key = register_stop_hotkey(cancel.cancel)
+    print(
+        f"Stop key: {STOP_KEY} (or Ctrl+C)."
+        if key.active
+        else f"Stop key: not active ({key.note}); Ctrl+C still works.",
+        file=sys.stderr,
+    )
+    try:
+        yield
+    finally:
+        key.close()
+
+
 def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
     """Run one tool through the full executor path, asking for approval on the terminal."""
     cancel = CancelToken()
@@ -152,9 +169,9 @@ def _llm_check(settings: Settings) -> int:
     return 0 if ok else 1
 
 
-def _do(settings: Settings, secret: str, task: str) -> int:
-    """Run a task with the agent loop. Every tool call still goes through the executor."""
-    from ghost.agent.loop import format_report, run_task
+def _agent(settings: Settings, secret: str):  # -> (llm, registry, executor, cancel) or None
+    """What `do` and `resume` share: the model, the registry and an executor that serves the agent
+    (and so is the only way it acts). None after printing why not."""
     from ghost.agent.messages import agent_tool_names
 
     for stream in (sys.stdout, sys.stderr):  # file names can hold characters a console lacks
@@ -167,10 +184,10 @@ def _do(settings: Settings, secret: str, task: str) -> int:
             "or turn the browser on with GHOST_BROWSER=true.",
             file=sys.stderr,
         )
-        return 2
+        return None
     llm = _make_llm(settings)
     if llm is None:
-        return 2
+        return None
     registry = default_registry()
     cancel = CancelToken()
     executor = Executor(
@@ -188,13 +205,131 @@ def _do(settings: Settings, secret: str, task: str) -> int:
         f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}.\n"
         "File text and window contents are sent to that provider only after you approve each "
         "read. Pages of a site you approved, and file and folder names, are sent without "
-        "asking. Ctrl+C stops it.",
+        "asking. Ctrl+C stops it; a stopped task can be continued with `ghost resume`.",
         file=sys.stderr,
     )
-    with _ctrl_c_cancels(cancel):
-        result = run_task(task, llm, executor, registry)
+    return llm, registry, executor, cancel
+
+
+def _task_store(settings: Settings):  # -> TaskStore, or None after printing why not
+    import sqlite3
+
+    from ghost.agent.store import TaskStore
+
+    try:
+        return TaskStore(settings.data_dir)
+    except sqlite3.DatabaseError:
+        print(
+            f"The file {settings.data_dir / 'tasks.db'} is damaged. Delete it (saved tasks are "
+            "lost) and try again.",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _do(settings: Settings, secret: str, task: str) -> int:
+    """Run a task with the agent graph. Every tool call still goes through the executor."""
+    setup = _agent(settings, secret)
+    if setup is None:
+        return 2
+    llm, registry, executor, cancel = setup
+    from ghost.agent.graph import forget_tasks, run_task
+    from ghost.agent.record import format_report
+
+    store = _task_store(settings)
+    if store is None:
+        return 2
+    forget_tasks(store, store.expired())
+    with _ctrl_c_cancels(cancel), _stop_key(cancel):
+        result = run_task(
+            task,
+            llm,
+            executor,
+            registry,
+            store=store,
+            llm_url=str(settings.llm_base_url),
+            llm_model=llm.model,
+        )
     print(format_report(result))
     return result.exit_code
+
+
+def _resume(settings: Settings, secret: str, task_id: str) -> int:
+    setup = _agent(settings, secret)
+    if setup is None:
+        return 2
+    llm, registry, executor, cancel = setup
+    from ghost.agent.graph import CannotResume, forget_tasks, resume_task
+    from ghost.agent.record import format_report
+
+    store = _task_store(settings)
+    if store is None:
+        return 2
+    forget_tasks(store, store.expired())
+    try:
+        with _ctrl_c_cancels(cancel), _stop_key(cancel):
+            result = resume_task(
+                task_id,
+                llm,
+                executor,
+                registry,
+                store,
+                llm_url=str(settings.llm_base_url),
+                llm_model=llm.model,
+            )
+    except CannotResume as e:
+        print(f"Cannot resume: {e}", file=sys.stderr)
+        return 2
+    print(format_report(result))
+    return result.exit_code
+
+
+def _tasks(settings: Settings) -> int:
+    """List the saved tasks that can be resumed (no LangGraph needed for this)."""
+    from ghost.agent.store import RETENTION_DAYS
+    from ghost.security.approval import printable
+
+    store = _task_store(settings)
+    if store is None:
+        return 2
+    old = set(store.expired())
+    rows = [r for r in store.all() if r.task_id not in old]
+    if not rows and not old:
+        print("No saved tasks.")
+    for r in rows:
+        if r.state == "running":
+            why = "running now" if store.is_running(r.task_id) else "stopped without a message"
+        else:
+            why = r.reason or "stopped"
+        print(f"{r.task_id}  {printable(r.updated)}  {printable(r.title)!r}  ({printable(why)})")
+    if old:  # still in the file: the next `ghost do` or `ghost resume` deletes them (D35)
+        print(
+            f"{len(old)} task(s) older than {RETENTION_DAYS} days are waiting to be deleted: "
+            f"`ghost forget {' '.join(sorted(old))}`"
+        )
+    return 0
+
+
+def _forget(settings: Settings, ids: list[str], everything: bool) -> int:
+    from ghost.agent.graph import forget_tasks
+    from ghost.security.approval import printable
+
+    store = _task_store(settings)
+    if store is None:
+        return 2
+    if everything:
+        ids = [r.task_id for r in store.all()]
+    elif not ids:
+        print("Name a task id, or use --all.", file=sys.stderr)
+        return 2
+    done = forget_tasks(store, ids)
+    print(f"Deleted {len(done)} saved task(s).")
+    skipped = [i for i in ids if i not in done]
+    if skipped:
+        names = ", ".join(printable(i[:40]) for i in skipped)
+        print(f"Not deleted (unknown id, or running now): {names}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -213,6 +348,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "approved sites and file names go to the provider without asking)",
     )
     do.add_argument("task", help="what to do, in plain language")
+    resume = sub.add_parser("resume", help="continue a task that was stopped (see `ghost tasks`)")
+    resume.add_argument("task_id")
+    sub.add_parser("tasks", help="list saved tasks that can be resumed")
+    forget = sub.add_parser("forget", help="delete saved tasks")
+    forget.add_argument("task_ids", nargs="*", metavar="task_id")
+    forget.add_argument("--all", action="store_true", help="delete every saved task")
     sub.add_parser("llm-check", help="check that the model can call tools (two small requests)")
     audit = sub.add_parser("audit", help="show the latest audit log rows")
     audit.add_argument("--limit", type=int, default=20)
@@ -236,6 +377,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_tool(settings, secret, args.name, args.json_args)
     if args.command == "do":
         return _do(settings, secret, args.task)
+    if args.command == "resume":
+        return _resume(settings, secret, args.task_id)
+    if args.command == "tasks":
+        return _tasks(settings)
+    if args.command == "forget":
+        return _forget(settings, args.task_ids, args.all)
     if args.command == "llm-check":
         return _llm_check(settings)
     if args.command == "audit":

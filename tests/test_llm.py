@@ -459,7 +459,7 @@ def test_a_task_over_a_folder_with_a_surrogate_name_completes_through_the_real_g
 
     from conftest import make_env
 
-    from ghost.agent.loop import run_task
+    from ghost.agent.graph import run_task
     from ghost.agent.messages import agent_tool_names
 
     env = make_env(tmp_path, desktop_apps=())

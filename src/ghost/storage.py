@@ -27,6 +27,8 @@ _COLUMNS = (
     "verified",
     "error",
     "duration_ms",
+    "task_id",
+    "call_id",
 )
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit (
@@ -43,9 +45,13 @@ CREATE TABLE IF NOT EXISTS audit (
     status TEXT NOT NULL,
     verified INTEGER,
     error TEXT,
-    duration_ms INTEGER
+    duration_ms INTEGER,
+    task_id TEXT,
+    call_id TEXT
 )
 """
+# Added in Phase 4. An audit log made by an older Ghost lacks them: they are added, not rebuilt.
+_NEW_COLUMNS = ("task_id", "call_id")
 ARGS_CAP = 4096
 
 
@@ -56,6 +62,11 @@ class AuditLog:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.execute(_SCHEMA)
+            have = {row[1] for row in conn.execute("PRAGMA table_info(audit)")}
+            for column in _NEW_COLUMNS:
+                if column not in have:
+                    conn.execute(f"ALTER TABLE audit ADD COLUMN {column} TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS audit_call ON audit (task_id, call_id)")
 
     def _connect(self) -> sqlite3.Connection:
         # Callers use `with closing(conn), conn:` (closes, and commits on success).
@@ -93,6 +104,35 @@ class AuditLog:
         sets = ", ".join(f"{c} = ?" for c in clean)
         with closing(self._connect()) as conn, conn:
             conn.execute(f"UPDATE audit SET {sets} WHERE id = ?", [*clean.values(), row_id])
+
+    def find_call(self, task_id: str, call_id: str) -> dict[str, Any] | None:
+        """The newest row of one call of one task, or None (a resumed task asks what happened)."""
+        with closing(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM audit WHERE task_id = ? AND call_id = ? ORDER BY id DESC LIMIT 1",
+                (task_id, call_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def last_call_number(self, task_id: str) -> int:
+        """The highest call number of one task that has an audit row (0 if none)."""
+        with closing(self._connect()) as conn:
+            (n,) = conn.execute(
+                "SELECT MAX(CAST(call_id AS INTEGER)) FROM audit WHERE task_id = ?", (task_id,)
+            ).fetchone()
+        return n or 0
+
+    def read_private(self, task_id: str) -> bool:
+        """True if a call of this task read file text or window contents (an R1 call that is not a
+        browser tool and was not refused): the D29 mark, rebuilt from the audit log."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM audit WHERE task_id = ? AND risk = 1 AND tool NOT LIKE 'browser.%' "
+                "AND status IN ('started', 'ok', 'error', 'cancelled') LIMIT 1",
+                (task_id,),
+            ).fetchone()
+        return row is not None
 
     def latest(self, limit: int = 20) -> list[dict[str, Any]]:
         with closing(self._connect()) as conn:

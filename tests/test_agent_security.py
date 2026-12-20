@@ -10,8 +10,9 @@ from conftest import FakeApprover
 from fake_desktop import FakeAdapter
 from fake_llm import FakeLLM, call, finish, reply
 
-from ghost.agent.loop import format_report, run_task
+from ghost.agent.graph import run_task
 from ghost.agent.messages import agent_tool_names
+from ghost.agent.record import format_report
 from ghost.config import Settings
 from ghost.executor import Executor
 from ghost.security.policy import Verdict, decide

@@ -9,7 +9,6 @@ import pytest
 from fake_llm import FakeLLM, api_error, call, reply
 
 from ghost.agent.check import run_check
-from ghost.agent.loop import Limits
 from ghost.agent.messages import (
     FINISH,
     History,
@@ -20,6 +19,7 @@ from ghost.agent.messages import (
     observation_content,
     system_prompt,
 )
+from ghost.agent.record import Limits
 from ghost.config import Settings
 from ghost.tools import default_registry
 from ghost.tools.base import Observation, RiskTier, Tool, ToolArgs, ToolRegistry
@@ -190,7 +190,7 @@ def test_the_check_fails_with_a_reason(script, message):
 
 
 def test_limits_are_the_documented_constants():
-    from ghost.agent.loop import LIMITS
+    from ghost.agent.record import LIMITS
 
     assert (
         Limits(

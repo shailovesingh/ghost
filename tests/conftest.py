@@ -4,6 +4,7 @@ import socket
 import pytest
 
 from ghost.config import get_settings
+from ghost.platform import StopHotkey
 
 _REAL_CONNECT = socket.socket.connect  # saved before any test patches it
 
@@ -28,6 +29,9 @@ def isolated_env(request, monkeypatch, tmp_path):
         if key.startswith(("GHOST_", "GROQ_")):
             monkeypatch.delenv(key)
     monkeypatch.chdir(tmp_path)
+    # `ghost do` registers the Stop key with Windows: no test of the CLI does (the hotkey tests
+    # do it themselves, briefly, with `-m desktop`)
+    monkeypatch.setattr("ghost.__main__.register_stop_hotkey", lambda on_press: StopHotkey())
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

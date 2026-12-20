@@ -5,9 +5,9 @@
 ```mermaid
 flowchart TB
     U[User] --> IF["Interface<br/>CLI (Phase 0-5) → FastAPI+WS+React (Phase 6)"]
-    IF --> AG["Agent loop<br/>(hand-rolled P3 → LangGraph P4)"]
+    IF --> AG["Agent graph (LangGraph, P4)<br/>model → prepare → approve → act"]
     AG <--> LLM["LLM gateway<br/>OpenAI-compatible client → Groq"]
-    AG <--> ST[("Agent state + checkpoints<br/>SQLite")]
+    AG <--> ST[("Saved task state<br/>tasks.db, untrusted")]
     AG -->|"tool_name + raw JSON args"| EX
 
     subgraph TRUST["Trusted, deterministic code (the security boundary)"]
@@ -34,15 +34,15 @@ flowchart TB
 | Component | Owns | Does NOT own |
 |---|---|---|
 | Interface (CLI → API/UI) | Taking requests, showing progress, collecting approvals, Stop | Decision logic |
-| Agent loop | Conversation/state, asking the LLM for the next step, routing, limits, deciding "done" | Validation, permissions, execution |
+| Agent graph | Conversation/state, asking the LLM for the next step, routing, limits, deciding "done", pausing for the owner's answer, saving and resuming | Validation, permissions, execution |
 | LLM gateway | Calling the model, retries on 429/5xx, structured output parsing, token accounting | Knowing what tools do |
 | Tool registry | `name → (description, Args model, risk tier, function)`; JSON schemas for the LLM | Permission decisions |
-| Executor | The one way to run a tool: validate → policy → approve → run → verify → audit | Choosing which tool |
+| Executor | The one way to run a tool: validate → policy → approve → run → verify → audit; in two halves (`prepare`, `commit`) so a caller can pause between them | Choosing which tool |
 | Policy engine | Pure `(tool, args, context) → ALLOW / ASK / DENY` + reason | LLM calls (never) |
 | Approval channel | Showing the exact operation to the human; timeout = deny | — |
 | Tools | Doing one thing, returning a typed `Observation`, verifying post-conditions | Security policy |
 | Platform adapters | Hiding Windows vs GNOME/Wayland differences behind one interface | — |
-| Storage | SQLite: audit, tasks, checkpoints, memory. Files: screenshots | — |
+| Storage | SQLite: audit (`ghost.db`), saved tasks (`tasks.db`), later memory. Files: screenshots | — |
 
 ## End-to-end execution flow
 
@@ -83,8 +83,8 @@ sequenceDiagram
 ### How tool calling works internally
 The request to the model includes tool definitions: name, description and a JSON Schema generated from each tool's Pydantic `Args` model. The model is trained to reply either with text or with a `tool_calls` entry: a tool name plus a JSON string of arguments. **Nothing executes on the model side.** Our code validates those arguments, runs the tool through the executor and appends a `role: "tool"` message containing the result, then calls the model again. That loop *is* the agent. Tool-selection quality depends mostly on clear tool names and descriptions and on offering a small, relevant tool set.
 
-### The loop as built (Phase 3)
-`ghost do "<task>"` runs `agent/loop.py:run_task`. It is about 210 lines of plain Python:
+### The loop's rules (built in Phase 3, run by the graph since Phase 4)
+The rules below are unchanged; since Phase 4 `ghost do "<task>"` runs them as the nodes of the graph described in the next section (`agent/graph.py`, with the rules' data and report in `agent/record.py`). As the Phase 3 loop it was about 210 lines of plain Python:
 
 ```
 messages = [system prompt, task]          # the prompt names the allowed folders
@@ -103,13 +103,35 @@ repeat:
 - **Honest completion**: after the model's summary Ghost prints its own record (every call with its status, `verified` and audit id, including denied and not-checked ones, and how many operations were approved). Ghost does not compare it with the model's summary: the summary is printed with a `  | ` marker beside it, and a note appears only when a `done` task had a failed or denied action.
 - **The gateway** (`llm.py`) sends redacted messages to the configured `https` endpoint with the key from settings only; the SDK's retry handles 429, 5xx and connection errors and honours `retry-after`.
 
+### The graph (Phase 4, built)
+
+```
+START -> model -> prepare -> approve -> act -> (next call of the same reply, or model) ... -> END
+            \-> finish / limits / text-only reply -> END or model
+```
+
+| Node | Does | If the process dies here |
+|---|---|---|
+| `model` | checks the limits, sends one request (waiting in slices of 0.1 s, so Stop does not wait for a slow answer) | the request is sent again; nothing happened on the computer |
+| `prepare` | `Executor.prepare`: validate, policy; a denied or invalid call ends here, with its audit row. Otherwise the call is *held* in the executor's memory and the record gets an `interrupted` placeholder | runs again; it changes nothing |
+| `approve` | `interrupt()`: pauses. The driver asks the owner in this process and keeps the answer in the executor | the owner is asked again |
+| `act` | `Executor.commit`: policy again, the answer's hash, audit `started`, run, verify, audit | decided from the audit log (below) |
+
+- **The saved state is plain data and not trusted** (`tasks.db`, `ghost_tasks` table for the list; LangGraph's own tables for the state, written with a serializer that allows no pickle and no stored type but its own pause marker; every field is checked again when loaded). Whatever it says, an action runs only if the executor of the *running* process held it, with an answer given in that process, once. A token or a "yes" read from the file finds nothing: the call is prepared and asked again (D33).
+- **The report never depends on clean-up.** `_Run` keeps the last state a node returned; the result is built from it before the task is saved or deleted, and each clean-up step (save, delete, close, release the lock, a second Ctrl+C) is allowed to fail without losing it. If deleting fails, the owner is told to run `ghost forget <id>`. A resume is refused if the audit log knows of a call more than one ahead of the saved record (an old copy of `tasks.db`).
+- **A crash during `act`** is read from the audit row (`task_id`, `call_id`): none, it did not start, ask again; `started`, or approved and then `cancelled`, it may have run, so it is *not repeated* and the model is told "unknown, look first" (D34); finished, the recorded status is used; a read that needs no prompt is simply repeated; a prompt that was cut off or not answered is asked again; a denial the owner gave is counted. **The audit log wins over the saved state:** the same lookup is made before every call is prepared (not only in `act`), because the saved state can be older than the log (an old copy of `tasks.db`, or a step that was not saved); the model's current call is then not run but answered with what the log says about the earlier call that has its number. Steps are saved with `durability="sync"`, so the step before `act` is on disk before `act` runs.
+- **Resume** (`resume_task`): read and validate the state, refuse another provider or model, rebuild the private-read mark (D29) from the state *and* the audit log, rebuild the system prompt from today's settings, continue. Counters, denials and the repeat memory come back, so a resume is no way round a limit. Approved sites and the browser do not come back.
+- **One task, one process:** an exclusive lock file per task (`data/locks`), released by the operating system even if the process is killed.
+- **Stop:** Ctrl+C and Ctrl+Alt+End (`platform.StopHotkey`, `RegisterHotKey` on a thread of its own) set the same cancel flag.
+- **LangGraph is contained:** only `agent/graph.py` imports it, after removing every `LANGSMITH_*`/`LANGCHAIN_*`/`LANGGRAPH_*` variable (tracing off, D32). The steps run on the calling thread, so a Playwright page opened in one step works in the next and Ctrl+C arrives.
+
 ### Failure handling: three levels
 1. **Transient** (429/5xx, timeouts): retried with backoff inside the gateway or tool. The model never sees them.
 2. **Bad call** (invalid args, path denied, not found): returned to the model as an observation, and it re-plans. Validation error text lets it self-repair.
 3. **Stuck** (repeated failures, step/time/token limit): stop, report failure honestly and ask the user.
 
 ### Completion and cancellation
-The model ends a task with `finish(outcome, summary, evidence)` (a loop-level tool, not a registry tool). It is accepted only if the evidence cites audit ids of calls of this task that succeeded and did not fail their own verification (`verified: null` is accepted; `done` with no evidence is an answer only). A `CancelToken` is checked between steps and inside long tools (Ctrl+C now, a hotkey in Phase 4, a Stop button in Phase 6).
+The model ends a task with `finish(outcome, summary, evidence)` (a loop-level tool, not a registry tool). It is accepted only if the evidence cites audit ids of calls of this task that succeeded and did not fail their own verification (`verified: null` is accepted; `done` with no evidence is an answer only). A `CancelToken` is checked between steps and inside long tools (Ctrl+C and the Ctrl+Alt+End Stop key since Phase 4, a Stop button in Phase 6).
 
 ## Model strategy
 

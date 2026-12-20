@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 4 (LangGraph),** next to be planned. Phases 0, 1a, 1b, 3 and 2 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 4 (LangGraph),** built and architect-approved; the owner's acceptance and merge come next. Then Phase 2b (a stricter browser, plan approved). Phases 0, 1a, 1b, 3 and 2 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -64,6 +64,7 @@ uv run ruff format .         # format
 uv run ghost info --json     # platform / config diagnostics
 uv run ghost llm-check       # two small real requests: can the model call our tools? (D25)
 uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOTS)
+uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues one (real API), `ghost forget <id>` deletes it
 ```
 
 ## Code facts that span files
@@ -73,7 +74,10 @@ uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOT
 - **Logging** (`log.py`): JSON lines on **stderr**, with secret redaction on the serialized line. stdout is reserved for command output.
 - **Platform** (`platform.py`): `detect_platform()` takes `env`, `sys_platform` and `proc_version` as parameters, so tests can fake Linux/Wayland/WSL on Windows. On Windows, querying monitors **sets process DPI awareness as a side effect**. Pass `query_monitors=False` in unit tests.
 - **Adding a tool**: register it in `tools/__init__.py: default_registry()`. Its args must subclass `ToolArgs`, and every path, window, element, address or page-element argument must use `FsPath`, `WindowRef`, `ElementRef`, `WebUrl` or `WebRef`, because the policy finds targets only through those markers. R2+ tools need `verify` and `describe`, and `describe` must show every argument (the approval hash covers only those lines).
-- **Agent**: only `llm.py` imports `openai`. `agent/loop.py: run_task` passes every tool call to the executor with `caller="agent"`; the policy is stricter for that caller. Tests use `tests/fake_llm.py`, and the default run blocks sockets.
+- **Agent**: only `llm.py` imports `openai`, and only `agent/graph.py` imports `langgraph`, after it has removed the tracing variables (D32). Its `run_task` and `resume_task` pass every tool call to the executor with `caller="agent"`; the policy is stricter for that caller. Tests use `tests/fake_llm.py`, and the default run blocks sockets.
+- **Pause and resume** (D33-D36): the executor works in two halves, `prepare()` (decides, changes nothing) and `commit()` (decides again, then acts). The pending call and the owner's answer live only in executor memory, once. The task state in `data/tasks.db` is **untrusted**: it is validated when loaded and can never grant anything. On a resume the audit log wins over it, so an action that had started is never repeated. That relies on every step being saved before the next one starts (`durability="sync"`). The kill tests (`tests/kill_case.py`) end real processes.
+- **Stop key** (`platform.py`): Ctrl+Alt+End sets the cancel token while a task runs (D37).
+
 - **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
 - **Browser** (off unless `GHOST_BROWSER=true`): only `tools/browser/session.py` imports `playwright`, lazily. All traffic goes through `proxy.py` (https, port 443, public addresses). The rules are in `security/browser.py`; `probe.js` reads element facts on a page that may lie, so its answer is parsed strictly. Approved sites and the "has read private data" flag (D29) live per task in `executor.web`; `end_task()` clears them. Unit tests use `tests/fake_browser.py`.
 
@@ -85,7 +89,7 @@ uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOT
   - Agent model: `openai/gpt-oss-120b` (Groq Production; text only).
   - Vision model: `qwen/qwen3.8-27b`. **Groq Preview: it can be withdrawn at short notice** (its predecessor `qwen3.6-27b` was shut down in Sept 2026). It is used only behind one `describe(screenshot, question)` function.
   - Re-verify model IDs against console.groq.com at the start of each LLM-related phase.
-- LangGraph from Phase 4 (after a hand-rolled loop in Phase 3). **No LangChain** unless a specific piece removes real code.
+- LangGraph (Phase 4, after a hand-rolled loop in Phase 3) for the agent graph and its saved state only (D32). It installs LangChain packages; **never import `langchain`** unless a specific piece removes real code.
 - Playwright for the browser (Phase 2). SQLite (stdlib `sqlite3`) + local files for storage.
 - CLI until Phase 6. Then a local FastAPI + WebSocket API and a React/TypeScript UI.
 - Every new dependency must be justified in the plan. Prefer stdlib.

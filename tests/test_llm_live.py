@@ -12,8 +12,9 @@ import pytest
 from conftest import FakeApprover
 
 from ghost.agent.check import run_check
-from ghost.agent.loop import format_report, run_task
+from ghost.agent.graph import run_task
 from ghost.agent.messages import agent_tool_names
+from ghost.agent.record import format_report
 from ghost.config import Settings
 from ghost.executor import Executor
 from ghost.llm import LLM

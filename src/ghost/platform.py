@@ -18,9 +18,10 @@ import logging
 import os
 import platform as _platform
 import sys
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal
 
 from pydantic import BaseModel
 
@@ -287,6 +288,121 @@ def flush_console_input() -> None:
         termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
     except termios.error as e:
         raise OSError(str(e)) from e
+
+
+def try_lock_file(path: Path) -> IO[bytes] | None:
+    """Take an exclusive lock on `path` (created if missing) without waiting. Returns the open
+    file, which holds the lock until it is closed or the process ends (even if it is killed), or
+    None if another handle already holds it. Ghost uses it for "one process per task"."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")  # noqa: SIM115 - the caller closes it: it is the lock
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+STOP_KEY = "Ctrl+Alt+End"
+_HOTKEY_ID = 0x6768  # "gh": only this process's thread queue sees it
+_WM_HOTKEY, _WM_QUIT, _WM_USER, _PM_NOREMOVE = 0x0312, 0x0012, 0x0400, 0
+_MOD_ALT, _MOD_CONTROL, _MOD_NOREPEAT, _VK_END = 0x1, 0x2, 0x4000, 0x23
+_ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+
+
+class StopHotkey:
+    """The Stop key (Ctrl+Alt+End), registered with Windows while a task runs. Ghost is told
+    when exactly this combination is pressed, anywhere, and sees no other key. `active` is False
+    (and `note` says why) if it could not be registered: another program has it, or this is not
+    Windows. Use as a context manager, or call `close()`."""
+
+    def __init__(self) -> None:
+        self.active = False
+        self.note = ""
+        self.thread_id = 0
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> StopHotkey:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Unregister the key (idempotent). Always called when the task ends."""
+        thread, self._thread = self._thread, None
+        if thread is None:
+            return
+        import ctypes
+
+        # A thread id belongs to this thread only while it lives: Windows gives it to another
+        # thread, maybe in another program, afterwards, and WM_QUIT would end that program (A84).
+        # (A thread whose registration failed has already ended.)
+        if thread.is_alive():
+            ctypes.windll.user32.PostThreadMessageW(self.thread_id, _WM_QUIT, 0, 0)
+        thread.join(2)
+        self.active = False
+
+
+def register_stop_hotkey(on_press: Callable[[], None]) -> StopHotkey:
+    """Call `on_press` (on another thread) whenever Ctrl+Alt+End is pressed, until `close()`.
+    The registration is made on a thread of its own, which owns the message loop Windows needs."""
+    hotkey = StopHotkey()
+    if sys.platform != "win32":
+        hotkey.note = f"the {STOP_KEY} Stop key exists only on Windows for now"
+        return hotkey
+    ready = threading.Event()
+
+    def listen() -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32")
+        hotkey.thread_id = kernel32.GetCurrentThreadId()
+        msg = wintypes.MSG()
+        # touch the queue so that it exists before anyone posts to this thread
+        user32.PeekMessageW(ctypes.byref(msg), None, _WM_USER, _WM_USER, _PM_NOREMOVE)
+        ok = user32.RegisterHotKey(
+            None, _HOTKEY_ID, _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT, _VK_END
+        )
+        if not ok:
+            error = ctypes.get_last_error()
+            taken = error == _ERROR_HOTKEY_ALREADY_REGISTERED
+            hotkey.note = (
+                f"{STOP_KEY} is already used by another program"
+                if taken
+                else f"{STOP_KEY} could not be registered (Windows error {error})"
+            )
+            ready.set()
+            return
+        hotkey.active = True
+        ready.set()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == _WM_HOTKEY and msg.wParam == _HOTKEY_ID:
+                    try:
+                        on_press()
+                    except Exception:
+                        log.exception("the Stop key handler failed")
+        finally:
+            user32.UnregisterHotKey(None, _HOTKEY_ID)
+
+    thread = threading.Thread(target=listen, daemon=True, name="ghost-stop-key")
+    hotkey._thread = thread
+    thread.start()
+    if not ready.wait(5):
+        hotkey.note = f"{STOP_KEY} could not be registered in time"
+    return hotkey
 
 
 def process_chain(pid: int | None = None) -> frozenset[int]:
