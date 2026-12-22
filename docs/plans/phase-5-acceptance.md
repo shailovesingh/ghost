@@ -1,6 +1,6 @@
 # Phase 5 owner acceptance (manual)
 
-> **Status:** not done yet.
+> **Status: done.** The owner ran it on 2026-12-22: all steps matched.
 
 The automated part never sends a real picture: `uv run pytest -q` and `-m desktop` use a fake vision model. The orchestrator ran the real-model checks on 2026-12-22 (D25), using only a Ghost-owned test window, with everything around it blacked out:
 - `ghost llm-check` passed.
