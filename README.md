@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phases 3 (LLM and the agent), 2 (browser) and 4 (LangGraph: pause, resume, Stop key) are done and verified by the owner with the real model.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phases 3 (LLM and the agent), 2 (browser), 4 (LangGraph: pause, resume, Stop key) and 2b (a stricter browser: a click goes only where you approved) are done and verified by the owner with the real model.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.

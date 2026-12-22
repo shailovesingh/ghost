@@ -1,5 +1,7 @@
 # Phase 2b owner acceptance (manual)
 
+> **Status: done.** The owner ran it on 2026-12-22: all steps matched.
+
 The automated half (`uv run pytest -q`, `uv run pytest -q -m browser`) uses only pages made by the
 tests on this computer. Here you check **the real window on real sites**, from a **real console**
 (the approval prompt only accepts a real console, D14), with the real model (D25: only you and the
