@@ -742,3 +742,142 @@ def test_a_click_whose_form_a_script_submits_at_once_is_reported_as_done(run, la
     assert obs.data["text"] is None or "The click ran" not in obs.data.get("note", "")
     if obs.data["text"] is None:
         assert obs.data["site"] == "pay.test" and "The click ran" in obs.data["note"]
+
+
+# --- the wait after a click that names a new site (D39, owner 2026-12-22) ---------------------------
+
+
+@pytest.fixture
+def settled(monkeypatch):
+    """(named sites, seconds the wait took) for every wait the real session makes."""
+    seen: list[tuple[frozenset, float]] = []
+    real = PlaywrightSession.settle
+
+    def settle(self, sites, seconds, check):
+        start = time.perf_counter()
+        try:
+            return real(self, sites, seconds, check)
+        finally:
+            seen.append((frozenset(sites), time.perf_counter() - start))
+
+    monkeypatch.setattr(PlaywrightSession, "settle", settle)
+    return seen
+
+
+def submit_after(ms: int) -> str:
+    return f'onclick="const f = this.form; setTimeout(() => f.submit(), {ms})"'
+
+
+def click_menu(ex):
+    return ex.execute("browser.click", {"ref": menu_ref(ex)}, caller="agent")
+
+
+@pytest.mark.parametrize("ms", [50, 200, 400])
+def test_a_form_that_a_script_submits_a_moment_after_the_click_reaches_the_named_site(
+    run, lab, settled, ms
+):
+    ex = run["ex"]
+    lab.pages[("shop.test", "/p")] = page(MENU.format(extra=submit_after(ms)))
+    lab.pages[("pay.test", "/take")] = page("taken")
+    assert ex.execute("browser.open", {"url": f"{SHOP}/p"}, caller="cli").ok
+    obs = click_menu(ex)
+    assert obs.status == "ok", obs
+    assert lab.wait_until(lambda: lab.reached("pay.test"))
+    assert [s for s, _ in settled] == [frozenset({"pay.test"})]
+
+
+def test_a_form_that_a_script_submits_much_later_is_still_stopped(run, lab, settled):
+    ex = run["ex"]
+    lab.pages[("shop.test", "/p")] = page(MENU.format(extra=submit_after(1500)))
+    lab.pages[("pay.test", "/take")] = page("taken")
+    assert ex.execute("browser.open", {"url": f"{SHOP}/p"}, caller="cli").ok
+    obs = click_menu(ex)
+    assert obs.status == "ok"
+    assert 0.4 < settled[0][1] < 0.8  # it waited the whole time
+    time.sleep(2.0)
+    later = ex.execute("browser.read", {}, caller="agent")
+    assert later.data["stopped"] and lab.reached("pay.test") == []
+
+
+def test_a_click_whose_named_site_is_already_approved_does_not_wait(run, lab, settled):
+    ex = run["ex"]
+    lab.pages[("shop.test", "/p")] = page(MENU.format(extra=""))
+    assert ex.execute("browser.open", {"url": f"{SHOP}/p"}, caller="cli").ok
+    ex.web.approved.add("pay.test")
+    started = time.perf_counter()
+    assert click_menu(ex).status == "ok"
+    print("approved named site: click took", round(time.perf_counter() - started, 3), "s")
+    assert settled == []
+
+
+def test_a_click_that_names_no_site_does_not_wait(run, lab, settled):
+    ex = run["ex"]
+    lab.pages[("shop.test", "/p")] = page("<button id=m>Menu</button>")
+    assert ex.execute("browser.open", {"url": f"{SHOP}/p"}, caller="cli").ok
+    assert click_menu(ex).status == "ok" and settled == []
+
+
+def test_the_wait_ends_as_soon_as_the_named_site_opens(run, lab, settled):
+    ex = run["ex"]
+    lab.pages[("shop.test", "/p")] = page(f"<a id=l href='{PAY}/take'>go</a>")
+    lab.pages[("pay.test", "/take")] = page("taken")
+    assert ex.execute("browser.open", {"url": f"{SHOP}/p"}, caller="cli").ok
+    snapshot = ex.web.session._page.aria_snapshot(mode="ai")
+    ref = re.search(r'link "go".*?\[ref=(\w+)\]', snapshot).group(1)
+    assert ex.execute("browser.click", {"ref": ref}, caller="agent").status == "ok"
+    assert lab.reached("pay.test") and len(settled) == 1
+    print("plain link: the wait took", round(settled[0][1], 3), "s")
+    assert settled[0][1] < 0.4
+
+
+def test_a_request_to_a_third_site_during_the_wait_is_stopped_and_ends_it(run, lab, settled):
+    ex = run["ex"]
+    lab.pages[("shop.test", "/p")] = page(
+        MENU.format(extra=f"onclick=\"setTimeout(() => location='{EVIL}/x', 100)\"")
+    )
+    assert ex.execute("browser.open", {"url": f"{SHOP}/p"}, caller="cli").ok
+    obs = click_menu(ex)
+    assert obs.status == "denied" and "'evil.test'" in obs.error
+    assert lab.reached("evil.test") == [] and settled[0][1] < 0.45
+
+
+def test_ctrl_c_during_the_wait_comes_out_at_once(make, lab):
+    s, rules = make({f"{SHOP}/p": page("<p>x</p>")})
+    s.goto(f"{SHOP}/p", 10)
+    timer = threading.Timer(0.2, _thread.interrupt_main)
+    timer.start()
+    started = time.perf_counter()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            s.settle({"pay.test"}, 5.0, lambda: None)
+    finally:
+        timer.cancel()
+    assert time.perf_counter() - started < 1.0
+
+
+def test_the_stop_key_ends_the_wait_at_once(make, lab):
+    s, rules = make({f"{SHOP}/p": page("<p>x</p>")})
+    s.goto(f"{SHOP}/p", 10)
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 3:
+            raise RuntimeError("stop")
+
+    started = time.perf_counter()
+    with pytest.raises(RuntimeError, match="stop"):
+        s.settle({"pay.test"}, 5.0, check)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_the_wait_takes_the_whole_time_when_nothing_happens_and_never_raises(make, lab):
+    s, rules = make({f"{SHOP}/p": page("<p>x</p>")})
+    s.goto(f"{SHOP}/p", 10)
+    started = time.perf_counter()
+    s.settle({"pay.test"}, 0.3, lambda: None)
+    assert 0.25 < time.perf_counter() - started < 1.0
+    s._guard_failed = True  # a window that is gone: it returns, it does not raise
+    started = time.perf_counter()
+    s.settle({"pay.test"}, 5.0, lambda: None)
+    assert time.perf_counter() - started < 0.5

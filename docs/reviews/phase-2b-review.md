@@ -312,3 +312,64 @@ Phase 2b is approved for your acceptance test (`docs/plans/phase-2b-acceptance.m
 - **Accept knowingly:** a guard session that dies while Ghost is idle is noticed only at the next step. No page is known to cause this.
 - **Your decision, separately:** the settle after a click.
 - All findings A99-A110 are closed.
+
+---
+
+## Round 4 (the settle after a click, owner-approved; 2026-12-22)
+
+**Verdict: APPROVED** (1 MINOR: A111, a documentation fix).
+
+Reviewed: `git diff HEAD` on top of `cb4d4af`.
+- `PlaywrightSession.settle` and `_load_after` (`session.py`);
+- the call in `tools._click`, made only when `click_sites - approved` is not empty;
+- the fake session, the tests and the docs.
+
+### What I ran
+
+| What | Result |
+|---|---|
+| `ruff check .` / `ruff format --check .` | All checks passed / 106 files already formatted |
+| Default suite, 4 parallel groups | 475 + 1318 (1 skipped) + 17 + 5 = **1815 passed, 1 skipped** (matches) |
+| `-m browser`, 531 ids in 6 parallel parts | 89 + 89 + 89 + 88 + 86 (2 skipped) + 86 (2 skipped) = **527 passed, 4 skipped** (matches) |
+| Rule removal (scratch copy): no early end when the named site opened | `test_the_wait_ends_as_soon_as_the_named_site_opens` fails (the wait took 0.547 s); the other 10 settle tests pass. I did not repeat the developer's other four removals |
+| Probe (lab): after the click a script submits the form to `pay.test/take`, which redirects 302 → `pay.test/next`, which redirects 302 → `evil.test/x` | `settle` took 0.161 s. At its return: `opened=[pay.test/take, pay.test/next]`, `stopped=[evil.test/x]`. After the permission ended: evil got nothing, and the window was still on `shop.test/p` |
+
+Not run: `-m desktop`, real sites, a real console Ctrl+C.
+
+### The orchestrator's questions
+
+1. **Can a page use the wait to reach another site, lengthen the wait, or slip in a third-site hop?** No.
+   - The guard's rule is unchanged: during the wait only approved sites and the sites the prompt named are allowed. A third site is stopped whenever its request is decided, and any stop ends the wait early.
+   - The wait is bounded by a fixed deadline: 50 ms `wait_for_timeout` slices (a timer in Playwright's driver, which a busy page cannot stall), and a `load` wait capped at the time left (at least 50 ms). At most about 0.55 s in total.
+   - A page can only *shorten* the wait, by causing a stop or opening the named site.
+   - The permission still ends in the executor's `finally`, which the wait does not touch.
+2. **Can a hop arrive after `settle` returns, while the permission is still set?** Yes, but only to a named or approved site.
+   - The `load` wait does not guarantee every hop is seen: if the new document has not committed yet, the old page's `load` state can already be satisfied.
+   - After `settle`, `_click` still calls Playwright (`take_navigation`, then `_page_data` reads the page). Events decided there still see the permission, until the `finally`.
+   - So a later hop to the *named* site can still be allowed until the tool returns. A hop to any *third* site is stopped at any time, as my probe shows.
+
+   This is the same window as before the change (the permission always covered reading the result); the docs describe it wrongly (A111).
+3. **Ctrl+C, Stop and a broken guard during the wait.**
+   - **Ctrl+C:** it comes out of a slice at once (`test_ctrl_c_during_the_wait_comes_out_at_once`). The `finally` clears the permission, and the row is written as `cancelled`.
+   - **Stop:** the cancel token is checked each slice. It raises `Interrupted`, and the call is `cancelled` although the click ran. That is acceptable: resume treats a `cancelled` row as "may have run" (`agent/graph.py:559`), so the click is never repeated.
+   - **Broken guard:** `alive` turns false and the loop ends. If the window is closed, `wait_for_timeout` raises, which also ends it. The click's result then fails at `_page_data` with the fixed "closed or stopped" error.
+4. **Tests and docs.**
+   - Tests: the 11 new browser tests and 6 default tests cover each branch I could name: early end on the named site, a stop, nothing happening, no wait when nothing new is named, Ctrl+C, Stop, and a broken guard.
+   - PROJECT_BRAIN records the A108 gap correctly as accepted knowingly by the owner on 2026-12-22. The A108 limitation (line 78) and its log entry say so accurately.
+   - Acceptance step 2 is right.
+   - D39 and the LEARNING_GUIDE answer each have one inaccurate sentence: A111.
+
+### A111 [MINOR] D39 and the LEARNING_GUIDE describe the end of the click's permission inaccurately
+- Where:
+  - `docs/DECISIONS.md` D39: "The permission still ends with the click; what happens after the wait is judged by the approved sites only".
+  - `docs/LEARNING_GUIDE.md:600`: "So the permission is not lengthened; the click just does not return until the page has had half a second to act".
+- Problem:
+  - The permission ends when the click *tool* returns, which is after the wait **and** after the result's page read (`_page_data`, which can take a second on a page with many frames). Requests decided during that read still see the named site.
+  - And the wait does lengthen the permission by up to 0.5 s in time; the "not lengthened" wording is spin, and the owner will repeat it in interviews. PROJECT_BRAIN's earlier version said so plainly.
+- Evidence: `executor.py:445-459` (the permission is cleared in the `finally` after `_run`), and `tools._click` (`settle`, then `take_navigation`, then `_page_data`). My probe shows the second hop being decided after `settle` returned.
+- Recommendation: say, in both places, "the permission ends when the click tool returns (after the wait and after the page has been read for the result); the wait makes the click, and so the permission, up to 0.5 s longer; anything later is judged by the approved sites only".
+  - Optional, if the owner prefers the tighter rule: `_click` could clear `web.click_urls` right after `settle`. The A109 case at 0 ms is now covered by the wait itself.
+- Why it matters: the docs are what the owner uses to explain the security boundary; "the window is open a bit longer, by design" is a better answer than "it isn't".
+
+### Recommendation to the owner
+The settle is implemented as approved, bounded, and does not widen where the window can go. Fix the two sentences (A111) whenever convenient; they do not block the acceptance test.

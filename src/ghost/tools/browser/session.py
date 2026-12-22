@@ -49,7 +49,7 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
@@ -82,6 +82,7 @@ _LOCK_EVAL = (
     "{value: window.eval, writable: false, configurable: false, enumerable: false});"
 )
 _ENGINE = "ghostprobe"
+_SETTLE_SLICE_MS = 50  # how long one step of `settle` handles events
 _MARK = "ghost-probe"  # the first argument of the probe's message (probe.js has the same value)
 
 # One line of the page text: `- role "name" [ref=e2] [attr]: value`. The name is quoted and escaped,
@@ -334,6 +335,30 @@ class PlaywrightSession:
             )
         with contextlib.suppress(Exception):
             self._ctx.close()
+
+    def settle(self, sites: Collection[str], seconds: float, check: Callable[[], None]) -> None:
+        """See `BrowserSession.settle`. The slices are 50 ms of Playwright's event loop, so the
+        guard decides whatever the page started; Ctrl+C lands in a slice."""
+        end = time.monotonic() + seconds
+        while self.alive and time.monotonic() < end:
+            check()
+            if self._stopped:
+                return
+            if any(
+                (addr := live_address(url)) is not None and host_key(addr.host) in sites
+                for url in self._opened
+            ):
+                self._load_after(end)  # redirects and the document itself, not for ever
+                return
+            try:
+                self._page.wait_for_timeout(_SETTLE_SLICE_MS)
+            except PlaywrightError:  # the window is gone or going: the caller sees it
+                return
+
+    def _load_after(self, end: float) -> None:
+        left = max(0.05, end - time.monotonic())
+        with contextlib.suppress(PlaywrightError):
+            self._page.wait_for_load_state("load", timeout=left * 1000)
 
     def _guard_closed(self, *_: object) -> None:
         """The protocol session of the guard ended while the window lives on: nothing is paused

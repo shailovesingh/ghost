@@ -98,6 +98,9 @@ class FakeSession:
         self._maybe_fail()
         return PageState(url=self.url)
 
+    def settle(self, sites, seconds, check) -> None:
+        self.calls.append(("settle", frozenset(sites)))
+
     def drain(self) -> None:
         self.calls.append(("drain",))
 

@@ -497,3 +497,79 @@ def test_a_read_whose_page_left_stays_an_error(web):
     moving_read(web, "https://other.test/x")
     obs = web.call("browser.read")
     assert not obs.ok and obs.status == "error"
+
+
+# --- the wait after a click that names a new site (D39, owner 2026-12-22) ---------------
+
+
+def settles(web):
+    return [c for c in web.session.calls if c[0] == "settle"]
+
+
+def test_a_click_that_names_a_new_site_waits_while_it_still_has_the_permission(web):
+    web.open()
+    seen = []
+    real = web.session.settle
+
+    def settle(sites, seconds, check):
+        seen.append((web.executor.web.click_sites, seconds))
+        real(sites, seconds, check)
+
+    web.session.settle = settle
+    web.call("browser.click", {"ref": "e4"})  # a link to other.test
+    assert seen == [(frozenset({"other.test"}), 0.5)]
+    assert web.executor.web.click_urls == ()  # and the permission ended with the click
+
+
+def test_a_click_whose_named_site_is_already_approved_does_not_wait(web):
+    web.open()
+    web.call("browser.click", {"ref": "e3"})  # a link inside shop.test
+    assert settles(web) == []
+    web.executor.web.approved.add("other.test")
+    web.call("browser.click", {"ref": "e4"})
+    assert settles(web) == []
+
+
+def test_a_click_that_names_no_site_does_not_wait(web):
+    web.open()
+    web.session.pages[SHOP].elements["e7"] = el("e7", tag="button", type="", label="Menu")
+    web.call("browser.click", {"ref": "e7"})
+    assert settles(web) == []
+
+
+def test_only_the_new_sites_are_waited_for(web):
+    from ghost.tools.browser import EnclosingForm
+
+    web.open()
+    web.session.pages[SHOP].elements["e6"] = el(
+        "e6",
+        tag="button",
+        type="",
+        label="Go",
+        href=None,
+        outer_href="https://other.test/o",
+        enclosing_form=EnclosingForm(action="https://shop.test/x", method="post"),
+    )
+    web.call("browser.click", {"ref": "e6"})
+    assert settles(web) == [("settle", frozenset({"other.test"}))]
+
+
+def test_a_stop_stays_a_stop_after_the_wait(web):
+    web.open()
+    web.session.pages[SHOP].on_click["e4"] = lambda s: s.stopped.append("https://evil.test/x")
+    obs = web.call("browser.click", {"ref": "e4"})
+    assert obs.status == "denied" and web.executor.web.click_urls == ()
+
+
+def test_stop_during_the_wait_ends_the_click_and_the_permission(web):
+    """The cancel token (Stop key) and Ctrl+C reach the wait: `check` is the tool's own."""
+    web.open()
+
+    def settle(sites, seconds, check):
+        web.executor.cancel.cancel()
+        check()
+        raise AssertionError("the wait went on")
+
+    web.session.settle = settle
+    obs = web.call("browser.click", {"ref": "e4"})
+    assert obs.status == "cancelled" and web.executor.web.click_urls == ()

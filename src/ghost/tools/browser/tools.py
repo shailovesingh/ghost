@@ -53,6 +53,7 @@ from ghost.tools.browser import BrowserSession, Navigation, WebState
 
 PIECE_BUDGET = 3800  # characters of page text per result, after JSON escaping (the cap is 6,000)
 URL_SHOWN = 500
+SETTLE_SECONDS = 0.5  # how long a click that names a new site waits for a script to send its form
 _NOT_CHECKED = "effect not checked; read the page to see what happened"
 
 
@@ -412,6 +413,10 @@ def _click(args: ClickArgs, ctx: ToolContext) -> dict[str, Any]:
     except ToolError as e:
         nav = _join(before, session.take_navigation())
         raise (_stop_error(nav) if nav.stopped else e) from None
+    # A script may send the form a moment after the click returned. Only a click that names a site
+    # the owner has not approved yet needs the wait (D39); the permission still holds here.
+    if web.click_sites - web.approved:
+        session.settle(web.click_sites - web.approved, SETTLE_SECONDS, ctx.check)
     nav = session.take_navigation()
     if nav.stopped:  # the click ran, but where it led was not approved
         raise _stop_error(_join(before, nav))

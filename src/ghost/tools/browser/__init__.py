@@ -10,7 +10,7 @@ receives them only as labelled data, and only from sites the owner approved (dec
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -146,6 +146,14 @@ class BrowserSession(Protocol):
         ...
 
     def click(self, ref: str, timeout_s: float) -> None: ...
+
+    def settle(self, sites: Collection[str], seconds: float, check: Callable[[], None]) -> None:
+        """After a click: handle the window's events for at most `seconds`, in short slices, so a
+        page that submits a form from a script a moment later is decided while the click's
+        permission still holds. Ends early once a document request to one of `sites` was opened,
+        or any request was stopped. Calls `check` between slices (Stop, Ctrl+C: it raises). Never
+        raises for an ordinary page (D39, owner's decision 2026-12-22)."""
+        ...
 
     def fill(self, ref: str, text: str, timeout_s: float) -> None: ...
 

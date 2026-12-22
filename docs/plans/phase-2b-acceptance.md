@@ -24,7 +24,10 @@ Use PowerShell 7 or Windows Terminal from the repo root. Replace the sites with 
    (a footer link to a social site is usual). Expected:
    - the click prompt shows `link goes to: https://<site B>/...`; answer `y`;
    - the click is allowed to reach that one site (the prompt named it), so the window moves to
-     site B, **but only because you approved this click**;
+     site B, **but only because you approved this click**. If the site sends its form by a script
+     a moment later, Ghost waits for it (at most half a second, only for a click that names a
+     site you have not approved yet; a plain link does not wait). A page that moves later than
+     that is stopped;
    - the result says the page is on site B, which you have not approved, and shows no text of it;
      to read it the model must call `browser.open` for site B, and you are asked again;
    - repeat and answer `n` to the click prompt: the window stays on site A and the task ends
