@@ -433,3 +433,76 @@ def test_window_info_must_say_whether_it_hosts_a_browser():
     with pytest.raises(ValidationError, match="hosts_shell_browser"):
         WindowInfo(**fields)
     assert WindowInfo(**fields, hosts_shell_browser=True).hosts_shell_browser is True
+
+
+# --- Phase 5: the stacking order that pictures are masked against --------------------------
+
+
+class _FakeUser32:
+    def __init__(self, windows):
+        self._w = windows
+
+    def IsWindowVisible(self, h):  # noqa: N802
+        return self._w[h]["visible"]
+
+    def IsIconic(self, h):  # noqa: N802
+        return self._w[h].get("iconic", False)
+
+
+class _FakeWin32:
+    def __init__(self, windows):
+        self.windows = windows
+        self.user32 = _FakeUser32(windows)
+
+    def top_level_windows(self):
+        return list(self.windows)  # topmost first, as EnumWindows gives them
+
+    def cloaked(self, h):
+        return self.windows[h].get("cloaked", False)
+
+    def rect(self, h):
+        return self.windows[h]["rect"]
+
+    def pid(self, h):
+        return self.windows[h]["pid"]
+
+    def class_name(self, h):
+        return self.windows[h]["cls"]
+
+    def owner_of(self, h):
+        return self.windows[h].get("owner", 0)
+
+    def process_name(self, pid):
+        return {5: "notepad", 6: "chat"}.get(pid, "")
+
+
+def _adapter_with(windows):
+    from ghost.tools.desktop.windows import WindowsAdapter
+
+    adapter = WindowsAdapter.__new__(WindowsAdapter)  # no Windows needed: the Win32 layer is fake
+    adapter._w = _FakeWin32(windows)
+    return adapter
+
+
+def test_stacking_keeps_the_order_and_untitled_windows_and_drops_what_is_not_drawn():
+    box = Rect(left=0, top=0, right=100, bottom=50)
+    empty = Rect(left=5, top=5, right=5, bottom=50)
+    windows = {
+        10: {"visible": True, "rect": box, "pid": 5, "cls": "#32768"},  # a menu: untitled, kept
+        11: {"visible": True, "rect": box, "pid": 6, "cls": "Chat"},
+        12: {"visible": False, "rect": box, "pid": 6, "cls": "Hidden"},
+        13: {"visible": True, "cloaked": True, "rect": box, "pid": 6, "cls": "Cloaked"},
+        14: {"visible": True, "iconic": True, "rect": box, "pid": 6, "cls": "Minimised"},
+        15: {"visible": True, "rect": empty, "pid": 6, "cls": "NoArea"},
+        16: {"visible": True, "rect": box, "pid": 0, "cls": "Unknown"},  # owner unknown
+        17: {"visible": True, "rect": box, "pid": 5, "cls": "Notepad", "owner": 18},
+    }
+    stack = _adapter_with(windows).stacking()
+    assert [(e.ref, e.pid, e.process_name, e.class_name) for e in stack] == [
+        ("w:10", 5, "notepad", "#32768"),
+        ("w:11", 6, "chat", "Chat"),
+        ("w:16", 0, "", "Unknown"),  # kept, and its pid 0 makes it foreign for every target
+        ("w:17", 5, "notepad", "Notepad"),
+    ]
+    assert all(e.rect == box for e in stack)
+    assert [e.owner for e in stack] == [None, None, None, "w:18"]  # A113: who owns whom

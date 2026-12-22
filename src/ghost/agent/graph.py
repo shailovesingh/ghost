@@ -271,7 +271,11 @@ class _Run:
         offered = [t for n in sorted(executor.agent_tools) if (t := registry.get(n)) is not None]
         self.tools, self.by_model = build_tools(offered)
         self.system = system_prompt(
-            executor.roots, sorted(executor.desktop_apps), executor.web.enabled, resumed
+            executor.roots,
+            sorted(executor.desktop_apps),
+            executor.web.enabled,
+            resumed,
+            "desktop.describe" in executor.agent_tools,
         )
         self.started, self.waited, self.base = clock(), 0.0, base_seconds
         # The last state a node returned. The result is built from this, not from the file: a save

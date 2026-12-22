@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # Ghost's own browser (Phase 2, D31). Off by default: the browser tools are not offered to the
     # agent and Playwright is not even imported. When on, it opens a visible window.
     browser: bool = False
+    # Looking at a window (Phase 5, D42). Off by default: the two picture tools are not offered to
+    # the agent, the policy refuses them and no vision request is ever built. When on, each call
+    # sends ONE masked picture of ONE window to `vision_model`, after the owner approves it.
+    vision: bool = False
 
     @field_validator("log_level", mode="before")
     @classmethod

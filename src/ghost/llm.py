@@ -2,6 +2,8 @@
 
 `LLM.chat(messages, tools)` sends one chat-completions request to any OpenAI-compatible endpoint
 (Groq by default) and returns a plain `Reply`. It knows nothing about what the tools do.
+`LLM.describe(png, question, system)` is the one function that looks at a picture (decision D1,
+Phase 5): the same client and the same guarantees, the vision model, no tools.
 
 What it guarantees, because the request carries the user's data to a third party:
 
@@ -12,7 +14,7 @@ What it guarantees, because the request carries the user's data to a third party
 - every outgoing message is passed through `ghost.log.redact` with the key as a known secret
   (a second layer, not a guarantee: only known key shapes are recognised);
 - the SDK and HTTP loggers are held at WARNING (at DEBUG they log request bodies). Ghost itself
-  logs only the model name, token counts and timing.
+  logs only the model name, token counts and timing (for a picture: its size, never the picture).
 
 Retries (429, 408, 409, 5xx, connection errors) are the SDK's: it honours `retry-after` and
 `retry-after-ms` up to two minutes and then raises instead of waiting longer (checked in
@@ -21,6 +23,7 @@ Retries (429, 408, 409, 5xx, connection errors) are the SDK's: it honours `retry
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import time
@@ -40,6 +43,7 @@ log = logging.getLogger("ghost.llm")
 # Groq recommends 0.0-0.5 for tool calling.
 TEMPERATURE = 0.2
 MAX_COMPLETION_TOKENS = 2048
+VISION_MAX_COMPLETION_TOKENS = 512  # an answer about a picture is short (a sentence, or a number)
 TIMEOUT_S = 60.0
 MAX_RETRIES = 4
 _ERROR_CAP = 300
@@ -80,6 +84,15 @@ class Reply(BaseModel):
     finish_reason: str | None = None
     seconds: float = 0.0
     rate_limit: dict[str, str] = Field(default_factory=dict)  # x-ratelimit-* headers, if sent
+
+
+class VisionReply(BaseModel):
+    """What the vision model said about one picture. `text` is untrusted: it can repeat any text
+    that is visible in the picture."""
+
+    text: str = ""
+    usage: Usage = Field(default_factory=Usage)
+    seconds: float = 0.0
 
 
 class ChatModel(Protocol):
@@ -126,6 +139,7 @@ class LLM:
             raise LLMError("config", "no API key: set GROQ_API_KEY (in .env or the environment)")
         self._key = key
         self.model = settings.agent_model
+        self.vision_model = settings.vision_model
         for name in _CHATTY_LOGGERS:
             logging.getLogger(name).setLevel(logging.WARNING)
         http_kwargs: dict[str, Any] = {"follow_redirects": False}
@@ -150,25 +164,12 @@ class LLM:
         if tools:
             # parallel_tool_calls=False: one call at a time keeps approvals and audit readable.
             extra = {"tools": list(tools), "tool_choice": "auto", "parallel_tool_calls": False}
-        started = time.monotonic()
-        try:
-            raw = self._client.chat.completions.with_raw_response.create(
-                model=self.model,
-                messages=redact_messages(messages, [self._key]),
-                temperature=TEMPERATURE,
-                max_completion_tokens=MAX_COMPLETION_TOKENS,
-                **extra,
-            )
-            completion = raw.parse()
-        except openai.APIStatusError as e:
-            raise self._status_error(e) from None
-        except openai.APITimeoutError:
-            raise LLMError("timeout", f"the model did not answer within {TIMEOUT_S:.0f}s") from None
-        except openai.APIConnectionError:
-            raise LLMError("connection", "could not reach the model endpoint") from None
-        except openai.OpenAIError as e:
-            raise LLMError("response", self._clean(f"{type(e).__name__}: {e}")) from None
-        seconds = time.monotonic() - started
+        raw, completion, seconds = self._request(
+            self.model,
+            redact_messages(messages, [self._key]),
+            MAX_COMPLETION_TOKENS,
+            **extra,
+        )
         try:
             reply = self._reply(raw, completion, seconds)
         except (AttributeError, TypeError, ValueError, KeyError):
@@ -188,6 +189,101 @@ class LLM:
             },
         )
         return reply
+
+    def describe(self, png: bytes, question: str, system: str) -> VisionReply:
+        """Ask the vision model one question about one picture (a PNG). No tools, a short answer.
+
+        The picture goes into the request as a `data:` URL and nowhere else: it is not logged, and
+        it is not passed through `redact` (base64 has no `_`, `-` or white space, so no key shape
+        can be in it, and the picture is pixels Ghost itself drew). The words around it (the
+        system text and the question) are redacted like every message.
+        Groq's `reasoning_format="hidden"` keeps reasoning text out of the answer.
+        """
+        text_parts = redact_messages(
+            [{"role": "system", "content": system}, {"role": "user", "content": question}],
+            [self._key],
+        )
+        url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        messages = [
+            text_parts[0],
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": text_parts[1]["content"]},
+                    {"type": "image_url", "image_url": {"url": url}},
+                ],
+            },
+        ]
+        try:
+            raw, completion, seconds = self._request(
+                self.vision_model,
+                messages,
+                VISION_MAX_COMPLETION_TOKENS,
+                extra_body={"reasoning_format": "hidden"},
+            )
+        except LLMError as e:
+            if e.kind == "not_found":  # Preview models are withdrawn at short notice (D1, D42)
+                raise LLMError(
+                    "not_found",
+                    f"the vision model {self.vision_model!r} was not found (withdrawn or renamed?):"
+                    " set GHOST_VISION_MODEL to another vision model",
+                ) from None
+            raise
+        try:
+            if not isinstance(completion, ChatCompletion):
+                raise TypeError("not a chat completion")
+            if not completion.choices:
+                raise LLMError("response", "the model returned no choices")
+            u = completion.usage
+            reply = VisionReply(
+                text=scrub(completion.choices[0].message.content or ""),
+                usage=Usage(
+                    prompt_tokens=u.prompt_tokens,
+                    completion_tokens=u.completion_tokens,
+                    total_tokens=u.total_tokens,
+                )
+                if u
+                else Usage(),
+                seconds=seconds,
+            )
+        except (AttributeError, TypeError, ValueError, KeyError):
+            raise LLMError("response", "the endpoint's answer had an unexpected shape") from None
+        log.info(
+            "llm vision call",
+            extra={
+                "model": self.vision_model,
+                "picture_bytes": len(png),
+                "prompt_tokens": reply.usage.prompt_tokens,
+                "completion_tokens": reply.usage.completion_tokens,
+                "seconds": round(seconds, 2),
+            },
+        )
+        return reply
+
+    def _request(
+        self, model: str, messages: list[Any], max_tokens: int, **extra: Any
+    ) -> tuple[Any, Any, float]:
+        """One chat-completions request, with the SDK's retries. Returns `(raw, parsed, seconds)`;
+        every failure is an `LLMError` whose message never holds the key."""
+        started = time.monotonic()
+        try:
+            raw = self._client.chat.completions.with_raw_response.create(
+                model=model,
+                messages=messages,
+                temperature=TEMPERATURE,
+                max_completion_tokens=max_tokens,
+                **extra,
+            )
+            completion = raw.parse()
+        except openai.APIStatusError as e:
+            raise self._status_error(e) from None
+        except openai.APITimeoutError:
+            raise LLMError("timeout", f"the model did not answer within {TIMEOUT_S:.0f}s") from None
+        except openai.APIConnectionError:
+            raise LLMError("connection", "could not reach the model endpoint") from None
+        except openai.OpenAIError as e:
+            raise LLMError("response", self._clean(f"{type(e).__name__}: {e}")) from None
+        return raw, completion, time.monotonic() - started
 
     @staticmethod
     def _reply(raw: Any, completion: Any, seconds: float) -> Reply:

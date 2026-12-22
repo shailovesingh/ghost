@@ -297,3 +297,116 @@ def test_run_tool_prints_its_result_before_it_closes_the_browser(monkeypatch, tm
     with pytest.raises(KeyboardInterrupt):
         main(["run-tool", "fs.list_dir", json.dumps({"path": str(root)})])
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+# --- Phase 5: GHOST_VISION in `info`, `llm-check`, `run-tool` and the agent banner ---------------
+
+
+def test_info_shows_the_vision_setting_and_model(monkeypatch, capsys):
+    assert main(["info", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["config"]["vision"] is False
+    assert main(["info"]) == 0
+    assert "Vision:    off" in capsys.readouterr().out
+    monkeypatch.setenv("GHOST_VISION", "true")
+    get_settings.cache_clear()
+    assert main(["info", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["config"]["vision"] is True
+    assert main(["info"]) == 0
+    assert "Vision:    on (GHOST_VISION, model qwen/qwen3.8-27b)" in capsys.readouterr().out
+
+
+class _VisionModel(_Model):
+    vision_model = "fake/vision"
+
+    def __init__(self, answer, *script):
+        super().__init__(*script)
+        self.answer, self.pictures = answer, []
+
+    def describe(self, png, question, system):
+        from ghost.llm import VisionReply
+
+        self.pictures.append((png, question, system))
+        return VisionReply(text=self.answer)
+
+
+def test_llm_check_adds_one_vision_request_with_a_made_up_picture_only_when_vision_is_on(
+    monkeypatch, capsys
+):
+    script = (
+        reply(call("fs__move_batch", {"moves": [{"src": "C:/s/a", "dst": "C:/s/b"}]}, id="x")),
+        reply(text="ok"),
+    )
+    off = _VisionModel("7", *script)
+    monkeypatch.setattr("ghost.__main__._make_llm", lambda settings: off)
+    assert main(["llm-check"]) == 0 and off.pictures == []  # off: no picture, no request
+    assert "vision" not in capsys.readouterr().out.lower()
+
+    monkeypatch.setenv("GHOST_VISION", "true")
+    get_settings.cache_clear()
+    on = _VisionModel("7", *script)
+    monkeypatch.setattr("ghost.__main__._make_llm", lambda settings: on)
+    assert main(["llm-check"]) == 0
+    out = capsys.readouterr().out
+    assert "PASS  the vision model read the number in a made-up picture" in out
+    ((png, question, system),) = on.pictures
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and "number only" in question and "number" in system
+
+    wrong = _VisionModel("about 7", *script)
+    monkeypatch.setattr("ghost.__main__._make_llm", lambda settings: wrong)
+    assert main(["llm-check"]) == 1
+    assert "FAIL  the vision model did not answer with 7" in capsys.readouterr().out
+
+
+def test_llm_check_reports_a_failed_vision_request(monkeypatch, capsys):
+    from ghost.llm import LLMError
+
+    class Withdrawn(_VisionModel):
+        def describe(self, png, question, system):
+            raise LLMError(
+                "not_found", "the vision model 'x' was not found: set GHOST_VISION_MODEL"
+            )
+
+    monkeypatch.setenv("GHOST_VISION", "true")
+    get_settings.cache_clear()
+    script = (
+        reply(call("fs__move_batch", {"moves": [{"src": "C:/s/a", "dst": "C:/s/b"}]}, id="x")),
+        reply(text="ok"),
+    )
+    llm = Withdrawn("", *script)
+    monkeypatch.setattr("ghost.__main__._make_llm", lambda settings: llm)
+    assert main(["llm-check"]) == 1
+    assert "GHOST_VISION_MODEL" in capsys.readouterr().out
+
+
+def test_run_tool_refuses_a_picture_while_vision_is_off(monkeypatch, tmp_path, capsys):
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("GHOST_DESKTOP_APPS", '["notepad"]')
+    get_settings.cache_clear()
+    code = main(["run-tool", "desktop.describe", '{"window": "w:1", "question": "what?"}'])
+    assert code == 3
+    assert "pictures are off" in capsys.readouterr().out
+
+
+def test_the_lazy_vision_function_builds_the_model_only_when_a_picture_is_sent():
+    from ghost.__main__ import _lazy_vision
+    from ghost.config import Settings
+    from ghost.llm import LLMError
+
+    describe = _lazy_vision(Settings(vision=True))  # building it needs no key
+    with pytest.raises(LLMError, match="GROQ_API_KEY"):
+        describe(b"png", "q", "s")
+
+
+def test_the_agent_banner_says_whether_vision_is_on(monkeypatch, tmp_path, capsys):
+    root = _configure(monkeypatch, tmp_path)
+    _use(monkeypatch, reply(finish("failed", "nothing")))
+    main(["do", "x"])
+    assert "vision: off" in capsys.readouterr().err
+    monkeypatch.setenv("GHOST_VISION", "true")
+    get_settings.cache_clear()
+    monkeypatch.setattr(
+        "ghost.__main__._make_llm", lambda settings: _VisionModel("0", reply(finish("failed", "n")))
+    )
+    main(["do", "x"])
+    assert "vision: on (model qwen/qwen3.8-27b, asked every time)" in capsys.readouterr().err
+    assert root.exists()

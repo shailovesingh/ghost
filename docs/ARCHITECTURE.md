@@ -140,7 +140,7 @@ The model ends a task with `finish(outcome, summary, evidence)` (a loop-level to
 | Reasoning + tool calling | `openai/gpt-oss-120b` (`GHOST_AGENT_MODEL`) | Groq Production. Text only |
 | Vision | `qwen/qwen3.8-27b` (`GHOST_VISION_MODEL`) | Groq **Preview**; max 3 images/request |
 
-Vision is a *tool* (`screen.describe`) that returns text to the reasoning model, so there is one decision-maker. For clicking, elements come from the accessibility tree (UIA / AT-SPI), and the vision model picks a numbered mark ("Set-of-Mark") instead of guessing raw pixel coordinates.
+Vision is a *tool* (`desktop.describe`, `desktop.find`; Phase 5, built) that returns text to the reasoning model, so there is one decision-maker. For clicking, elements come from the accessibility tree (UIA / AT-SPI), and the vision model picks a numbered mark ("Set-of-Mark") instead of guessing raw pixel coordinates.
 
 ## The browser (Phase 2, built)
 
@@ -164,13 +164,34 @@ flowchart LR
 - **One browser per task.** `Executor.end_task()` closes it (also after Ctrl+C); it closes only the processes Playwright started.
 - **Tests.** Default tests use `tests/fake_browser.py` (no browser, no network). `-m browser` starts a real headless Chromium on pages made by the tests (`route.fulfill`), with fake name lookups and connections.
 
+## Vision (Phase 5, built)
+
+```mermaid
+flowchart LR
+    AG[Agent] -->|desktop.describe / desktop.find| EX[Executor]
+    EX --> POL["Policy: vision on? app listed?<br/>uploads_image = ASK for every caller"]
+    POL -->|"ask: picture goes to host X, model Y"| OWN[Owner]
+    EX --> T["tools/desktop/tools.py"]
+    T -->|"stacking() - grab() - stacking()"| AD["Windows adapter<br/>EnumWindows order + mss"]
+    T --> PE["perception.py (Pillow)<br/>mask, scale, marks, PNG"]
+    PE -->|"PNG saved in data/screenshots"| DISK[(local)]
+    PE -->|"LLM.describe(png, question)"| LLM[Vision model]
+    LLM -->|text or a number| T
+```
+
+- **Off by default (D42).** `GHOST_VISION=false`: the tools are not offered, the policy refuses them and no vision request can be built.
+- **What is in the picture (D43).** One window, clipped to its monitor. Ghost lists the windows from the top of the screen down (`stacking()`), grabs the pixels (`grab()`), lists again and compares (three lists a try: one before the UI tree walk, one right before the grab, one after it; all must be equal, or it retries once, then refuses). Only the pixels of the target's own windows that are really on top there are kept: the window itself, a window whose chain of owners leads to it (its dialogs, panes and pop-ups) and an unowned Win32 menu (`#32768`). Any other window of the same program (a second document, the taskbar when the target is File Explorer) is foreign. Every other pixel is black, as are password fields (an Edit box whose password flag could not be read counts as one) and every element the read rules hide from this caller as text (so a child window of another program inside the target is black). A window whose UI tree has more than 500 nodes or more than 16 levels is refused, because password fields could not be ruled out; so is a window of which nothing is visible.
+- **Set-of-Mark (D44).** `find` takes up to 50 visible elements from the UI Automation tree (interactive ones first), draws a coloured box and a number on each and asks the model for the number. The table number to element reference stays in Ghost's memory. The answer must be a bare number from the table or `0` ("none"); anything else is "no clear answer". The tool returns the element (never its value) and acting on it is a separate approved call.
+- **What leaves, and what is recorded.** The picture is scaled to at most 1280 px on the long side and encoded as PNG (at most 3,000,000 bytes). The approval prompt shows the question, the target and the provider host and model. The exact PNG is saved locally (newest 50 kept) and the audit row records only its sha256, size and dimensions. The model's text is capped at 2,000 characters and handed back as untrusted data.
+- **Pillow (D45)** is imported only by `perception.py`, builds images from Ghost's own raw pixels (`Image.frombytes`) and never opens an image file.
+
 ## Computer interaction by platform
 
 | Capability | Windows 11 (primary, P1b) | Ubuntu GNOME / Wayland (P1c) |
 |---|---|---|
 | Files | `pathlib` / `shutil` | same |
 | Browser | Playwright's Chromium, empty profile per task, through Ghost's filter proxy (built, Windows-tested) | same (not yet tested) |
-| Screenshot | `mss` | xdg-desktop-portal Screenshot (consent dialog) |
+| Screenshot / window picture | `mss` + Win32 window order (Phase 5) | xdg-desktop-portal Screenshot (consent dialog) |
 | UI tree / actions | UI Automation | AT-SPI over D-Bus |
 | Input | SendInput via the UIA library | RemoteDesktop portal |
 | Windows list/focus | UIA / Win32 | GNOME Shell extension (no public Wayland API) |

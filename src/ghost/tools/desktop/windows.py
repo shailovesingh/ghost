@@ -33,6 +33,7 @@ from ghost.tools.desktop import (
     ElementInfo,
     Rect,
     ShotInfo,
+    StackEntry,
     WindowInfo,
     clip,
     is_target_or_inside,
@@ -114,6 +115,7 @@ def parse_element_ref(ref: str) -> tuple[int, str]:
 # --- Win32 through ctypes ------------------------------------------------------------------
 
 _GA_ROOT = 2
+_GW_OWNER = 4
 _SW_RESTORE = 9
 _DWMWA_EXTENDED_FRAME_BOUNDS = 9
 _DWMWA_CLOAKED = 14
@@ -141,6 +143,7 @@ class _Win32:
         u.EnumChildWindows.argtypes = [H, self._enum_proc, wintypes.LPARAM]
         u.EnumChildWindows.restype = B
         u.GetAncestor.argtypes, u.GetAncestor.restype = [H, UI], H
+        u.GetWindow.argtypes, u.GetWindow.restype = [H, UI], H
         u.GetForegroundWindow.argtypes, u.GetForegroundWindow.restype = [], H
         u.ShowWindow.argtypes, u.ShowWindow.restype = [H, ctypes.c_int], B
         u.GetWindowTextLengthW.argtypes, u.GetWindowTextLengthW.restype = [H], ctypes.c_int
@@ -211,6 +214,9 @@ class _Win32:
 
     def is_top_level(self, hwnd: int) -> bool:
         return self.user32.GetAncestor(hwnd, _GA_ROOT) == hwnd
+
+    def owner_of(self, hwnd: int) -> int:
+        return self.user32.GetWindow(hwnd, _GW_OWNER) or 0
 
     def root_of(self, hwnd: int) -> int:
         return self.user32.GetAncestor(hwnd, _GA_ROOT) or 0
@@ -412,7 +418,10 @@ class WindowsAdapter:
             )
             if get(lambda prop=prop: control.GetPropertyValue(prop), False)
         ]
-        is_password = bool(get(lambda: control.IsPassword, False))
+        try:
+            is_password, password_unknown = bool(control.IsPassword), False
+        except self._com_error:
+            is_password, password_unknown = False, True  # the picture treats an Edit as one (A120)
         class_name = clip(get(lambda: control.ClassName, ""))
         return ElementInfo(
             ref=element_ref(hwnd, get(control.GetRuntimeId, [])),
@@ -430,6 +439,7 @@ class WindowsAdapter:
             enabled=bool(get(lambda: control.IsEnabled, False)),
             focusable=bool(get(lambda: control.IsKeyboardFocusable, False)),
             is_password=is_password,
+            password_unknown=password_unknown,
             patterns=patterns,
             value=None if (is_password or not value) else self._peek_value(control, patterns),
             depth=depth,
@@ -615,6 +625,47 @@ class WindowsAdapter:
         return ShotInfo(
             path=str(dest), width=shot.width, height=shot.height, monitor=index, rect=region
         )
+
+    def stacking(self) -> list[StackEntry]:
+        """Every window that is drawn, topmost first (`EnumWindows` order; measured on this
+        machine: a menu comes before its window, a later window before an earlier one). Visible and
+        not cloaked (a cloaked window, e.g. on another virtual desktop, is not on screen), not
+        minimised, with an area. Untitled windows are kept: menus, tooltips and overlays are
+        exactly what a picture of another window must be masked against."""
+        w = self._w
+        out = []
+        for hwnd in w.top_level_windows():
+            if not w.user32.IsWindowVisible(hwnd) or w.cloaked(hwnd) or w.user32.IsIconic(hwnd):
+                continue
+            rect = w.rect(hwnd)
+            if rect.empty:
+                continue
+            pid = w.pid(hwnd)
+            owner = w.owner_of(hwnd)
+            out.append(
+                StackEntry(
+                    ref=window_ref(hwnd),
+                    pid=pid,
+                    process_name=self._process_name(pid) if pid else "",
+                    class_name=clip(w.class_name(hwnd)),
+                    rect=rect,
+                    owner=window_ref(owner) if owner else None,
+                )
+            )
+        return out
+
+    def grab(self, rect: Rect) -> bytes:
+        import mss
+
+        if rect.empty:
+            raise ToolError("nothing to capture: the area is empty")
+        with mss.MSS() as sct:
+            shot = sct.grab(
+                {"left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height}
+            )
+            if (shot.width, shot.height) != (rect.width, rect.height):
+                raise ToolError("the screen capture does not have the size that was asked for")
+            return bytes(shot.rgb)
 
     def focus(self, window_ref: str) -> None:
         self._w.bring_to_front(self._top_hwnd(window_ref))

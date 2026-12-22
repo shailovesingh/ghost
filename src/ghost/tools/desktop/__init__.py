@@ -99,6 +99,9 @@ class ElementInfo(BaseModel):
     enabled: bool
     focusable: bool
     is_password: bool
+    # True when reading `IsPassword` failed: the answer "not a password" is a guess. Only the
+    # picture's masking uses it (A120); it is not part of any tool's output.
+    password_unknown: bool = Field(default=False, exclude=True)
     patterns: list[Pattern] = Field(default_factory=list)
     value: str | None = None  # None for password fields; capped at TEXT_CAP characters
     depth: int = 0  # position in a `ui_tree` result
@@ -120,6 +123,22 @@ class ShotInfo(BaseModel):
     rect: Rect
 
 
+class StackEntry(BaseModel):
+    """One window of the screen's stacking order (`DesktopAdapter.stacking`): what a picture of
+    another window must be masked against (D43). Untitled windows (menus, tooltips, overlays) are
+    included, which `WindowInfo` lists leave out."""
+
+    ref: str
+    pid: int  # 0: the owner could not be determined (such a window is never "the target's")
+    process_name: str
+    class_name: str
+    rect: Rect
+    # The window that owns this one (a dialog's or a pop-up's owner), as a `w:` ref; None if it
+    # has no owner. A picture keeps a window of the target's process only if the chain of owners
+    # leads to the target (A113).
+    owner: str | None = None
+
+
 class DesktopAdapter(Protocol):
     """What a platform must provide. Every method raises `ToolError` on an expected failure."""
 
@@ -133,6 +152,10 @@ class DesktopAdapter(Protocol):
     def element(self, ref: str) -> ElementInfo: ...  # re-find by ref; raises if gone
     def element_at(self, x: int, y: int) -> ElementInfo | None: ...
     def screenshot(self, monitor: int | None, window: str | None, dest: Path) -> ShotInfo: ...
+    # Every visible, non-cloaked, non-minimised top-level window, topmost first (Phase 5, D43).
+    def stacking(self) -> list[StackEntry]: ...
+    # The raw pixels of a screen rectangle: `width * height * 3` bytes of RGB, rows top to bottom.
+    def grab(self, rect: Rect) -> bytes: ...
     def focus(self, window_ref: str) -> None: ...
     def foreground(self) -> WindowInfo | None: ...
     def invoke(self, ref: str) -> None: ...

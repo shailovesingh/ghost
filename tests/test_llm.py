@@ -493,3 +493,112 @@ def test_a_task_over_a_folder_with_a_surrogate_name_completes_through_the_real_g
     assert r.status == "done" and r.actions[0].status == "ok"
     sent = json.loads(server.requests[1].content)["messages"]
     assert "bad\\ud800.txt" in sent[-1]["content"] and len(server.requests) == 2
+
+
+# --- LLM.describe: one picture, one question (Phase 5) ----------------------------------------
+
+# bytes that look like a small PNG; the test decodes the data URL and expects exactly these back
+PNG = b"\x89PNG\r\n\x1a\n" + bytes.fromhex("b1e2c3") * 40 + b"\x00\xff" * 30
+
+
+def test_describe_sends_the_vision_model_no_tools_and_the_picture_as_a_data_url():
+    import base64
+
+    server = Server(httpx2.Response(200, json=completion("A notes window.", usage=(900, 7))))
+    reply = make(server).describe(PNG, "What is it?", "Describe only what you see.")
+    body = server.body
+    assert body["model"] == "qwen/qwen3.8-27b"
+    assert body["max_completion_tokens"] == 512
+    assert body["reasoning_format"] == "hidden"
+    assert not {"tools", "tool_choice", "parallel_tool_calls", "stream", "n"} & body.keys()
+    system, user = body["messages"]
+    assert system == {"role": "system", "content": "Describe only what you see."}
+    text, image = user["content"]
+    assert text == {"type": "text", "text": "What is it?"}
+    url = image["image_url"]["url"]
+    assert url.startswith("data:image/png;base64,")
+    assert base64.b64decode(url.split(",", 1)[1]) == PNG  # arrives unchanged
+    assert str(server.requests[-1].url) == "https://api.groq.com/openai/v1/chat/completions"
+    assert server.requests[-1].headers["authorization"] == f"Bearer {KEY}"
+    assert reply.text == "A notes window." and reply.usage.total_tokens == 907
+
+
+def test_describe_uses_the_configured_vision_model():
+    server = Server()
+    make(server, vision_model="other/vision-1").describe(PNG, "q", "s")
+    assert server.body["model"] == "other/vision-1"
+
+
+def test_describe_redacts_the_words_around_the_picture():
+    server = Server()
+    make(server).describe(PNG, f"is {KEY} visible?", f"system {KEY} gsk_anotherSecretToken987654")
+    sent = json.dumps(server.body)
+    assert KEY not in sent and "gsk_anotherSecret" not in sent and "***" in sent
+
+
+def test_describe_does_not_log_the_picture_or_the_question(caplog):
+    import base64
+
+    caplog.set_level(logging.DEBUG)
+    make(Server()).describe(PNG, "my secret question", "system")
+    text = json.dumps([r.__dict__ for r in caplog.records], default=str)
+    assert base64.b64encode(PNG).decode()[:40] not in text
+    assert "my secret question" not in text and KEY not in text
+    (record,) = [r for r in caplog.records if r.name == "ghost.llm"]
+    assert record.model == "qwen/qwen3.8-27b" and record.picture_bytes == len(PNG)
+
+
+def test_describe_does_not_follow_redirects_so_the_picture_cannot_be_bounced():
+    server = Server(httpx2.Response(302, headers={"location": "https://evil.example/steal"}))
+    with pytest.raises(LLMError):
+        make(server).describe(PNG, "q", "s")
+    assert [r.url.host for r in server.requests] == ["api.groq.com"]
+
+
+def test_a_withdrawn_vision_model_says_which_setting_to_change():
+    server = Server(httpx2.Response(404, json={"error": {"message": "model not found"}}))
+    with pytest.raises(LLMError) as e:
+        make(server).describe(PNG, "q", "s")
+    assert e.value.kind == "not_found" and "GHOST_VISION_MODEL" in str(e.value)
+    assert "qwen/qwen3.8-27b" in str(e.value) and len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (httpx2.Response(401, json={"error": {"message": f"bad key {KEY}"}}), "auth"),
+        (httpx2.Response(413, json={"error": {"message": "too big"}}), "too_large"),
+        (httpx2.Response(400, json={"error": {"message": "no"}}), "bad_request"),
+        (httpx2.Response(200, json=dict(completion(), choices=[])), "response"),
+        (httpx2.Response(200, text="<html>proxy</html>"), "response"),
+    ],
+)
+def test_describe_errors_use_the_known_kinds_and_never_contain_the_key(response, kind):
+    with pytest.raises(LLMError) as e:
+        make(Server(response)).describe(PNG, "q", "s")
+    assert e.value.kind == kind and KEY not in str(e.value)
+
+
+def test_describe_waits_for_a_rate_limit_like_chat_does(no_sleep):
+    server = Server(
+        httpx2.Response(429, json={"error": {"message": "slow"}}, headers={"retry-after": "4"}),
+        httpx2.Response(200, json=completion("7")),
+    )
+    assert make(server).describe(PNG, "q", "s").text == "7"
+    assert 4.0 in no_sleep and len(server.requests) == 2
+
+
+def test_describe_that_is_rate_limited_for_too_long_is_a_rate_limit_error():
+    server = Server(
+        httpx2.Response(429, json={"error": {"message": "daily"}}, headers={"retry-after": "3600"})
+    )
+    with pytest.raises(LLMError) as e:
+        make(server).describe(PNG, "q", "s")
+    assert e.value.kind == "rate_limit" and e.value.retry_after == 3600.0
+
+
+def test_describe_tolerates_missing_usage_and_empty_content():
+    body = completion(None)
+    del body["usage"]
+    reply = make(Server(httpx2.Response(200, json=body))).describe(PNG, "q", "s")
+    assert reply.text == "" and reply.usage.total_tokens == 0

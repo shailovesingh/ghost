@@ -7,7 +7,7 @@ from typing import Any
 
 from ghost.platform import Monitor
 from ghost.tools.base import Interrupted, ToolContext, ToolError
-from ghost.tools.desktop import ElementInfo, Rect, ShotInfo, WindowInfo
+from ghost.tools.desktop import ElementInfo, Rect, ShotInfo, StackEntry, WindowInfo
 
 MONITOR = Monitor(
     index=0, name="FAKE1", x=0, y=0, width=1920, height=1080, scale=1.25, primary=True
@@ -36,6 +36,25 @@ def make_window(
         "hosts_shell_browser": False,
     }
     return WindowInfo(**(base | kw))
+
+
+def make_entry(
+    ref: str = "w:1",
+    pid: int = 100,
+    rect: Rect = WIN_RECT,
+    process: str = "notes",
+    cls: str = "W",
+    owner: str | None = None,
+) -> StackEntry:
+    return StackEntry(
+        ref=ref, pid=pid, process_name=process, class_name=cls, rect=rect, owner=owner
+    )
+
+
+def pixel(x: int, y: int) -> tuple[int, int, int]:
+    """The colour of the fake screen at (x, y): never black, different almost everywhere, so a
+    test can tell exactly which pixels of a picture came from the screen and which were masked."""
+    return (30 + x % 200, 30 + y % 200, 99)
 
 
 def make_element(
@@ -83,6 +102,13 @@ class FakeAdapter:
         self.readable = True
         self.on_chunk: Any = None  # called before each typed chunk (a test hook)
         self.shot_bytes = b"\x89PNG fake"
+        # Phase 5: the stacking order, topmost first (None: one entry per window, in the order the
+        # windows were added). `on_stacking(n)` runs at the start of the n-th `stacking()` call and
+        # may change `stack`, to simulate a screen that changes while a picture is taken.
+        self.stack: list[StackEntry] | None = None
+        self.on_stacking: Any = None
+        self.stacking_calls = 0
+        self.grab_size_wrong = False
 
     # -- builders ---------------------------------------------------------------------------
 
@@ -116,8 +142,8 @@ class FakeAdapter:
     def ui_tree(self, ref: str, max_depth: int, max_nodes: int, check: Any) -> list[ElementInfo]:
         self.window(ref)
         out = []
-        for e in self.els.values():
-            if e.window_ref == ref and len(out) < max_nodes:
+        for e in self.els.values():  # like the real adapter: nothing below `max_depth`
+            if e.window_ref == ref and e.depth <= max_depth and len(out) < max_nodes:
                 check()
                 out.append(e)
         return out
@@ -143,6 +169,35 @@ class FakeAdapter:
         rect = self.window(window).rect if window else Rect(left=0, top=0, right=1920, bottom=1080)
         return ShotInfo(
             path=str(dest), width=rect.width, height=rect.height, monitor=monitor, rect=rect
+        )
+
+    def stacking(self) -> list[StackEntry]:
+        self.stacking_calls += 1
+        if self.on_stacking:
+            self.on_stacking(self.stacking_calls)
+        if self.stack is not None:
+            return list(self.stack)
+        return [
+            StackEntry(
+                ref=w.ref,
+                pid=w.pid,
+                process_name=w.process_name,
+                class_name=w.class_name,
+                rect=w.rect,
+            )
+            for w in self.win.values()
+        ]
+
+    def grab(self, rect: Rect) -> bytes:
+        self.calls.append(
+            ("grab", str(rect.left), str(rect.top), str(rect.right), str(rect.bottom))
+        )
+        w, h = rect.width + (1 if self.grab_size_wrong else 0), rect.height
+        return bytes(
+            channel
+            for y in range(rect.top, rect.top + h)
+            for x in range(rect.left, rect.left + w)
+            for channel in pixel(x, y)
         )
 
     def focus(self, window_ref: str) -> None:

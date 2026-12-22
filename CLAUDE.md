@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: none in flight.** Phases 0, 1a, 1b, 3, 2, 4 and 2b are done, in that order (D20). The next phase (5 Vision per the roadmap, or 1c) is to be planned with the owner. PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 5 (vision),** built and architect-approved; the owner's acceptance and merge come next. Phases 0, 1a, 1b, 3, 2, 4 and 2b are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -58,6 +58,7 @@ uv run pytest tests/test_config.py::test_name   # one test (or -k <expr>)
 uv run pytest -m desktop     # opt-in: real desktop, Ghost-owned windows only; briefly takes focus
 uv run pytest -m llm         # opt-in: calls the real Groq API with the owner's key and quota (D25)
 uv run playwright install chromium   # once: the browser for Phase 2
+uv run pytest -m vision      # opt-in: calls the real Groq vision model with the owner's key and quota (D25); the orchestrator/owner runs it, not the agents
 uv run pytest -m browser     # opt-in: real headless Chromium on made-up pages, no internet (repeat after a Playwright update)
 uv run ruff check .          # lint
 uv run ruff format .         # format
@@ -79,6 +80,7 @@ uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues 
 - **Stop key** (`platform.py`): Ctrl+Alt+End sets the cancel token while a task runs (D37).
 
 - **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
+- **Vision** (off unless `GHOST_VISION=true`, D42): only `tools/desktop/perception.py` imports Pillow, and only to build, scale, draw on and encode Ghost's own pixels, never to open a file (D45; a test scans the source). `desktop.describe` and `desktop.find` are R1 tools with `uploads_image=True`: the policy asks for every caller, never batched, and refuses them while vision is off. The picture holds only the target process's pixels, the rest black (D43; `stacking()` before and after `grab()`); `find` draws numbers on UI Automation elements and parses the model's answer strictly (D44). The model's text is untrusted. `LLM.describe` in `llm.py` is the only vision request. Unit tests use `FakeVision` and `fake_desktop.py`; `-m vision` is the real-model eval.
 - **Browser** (off unless `GHOST_BROWSER=true`): only `tools/browser/session.py` imports `playwright`, lazily. All traffic goes through `proxy.py` (https, port 443, public addresses). The rules are in `security/browser.py`; `probe.js` runs in Chromium's isolated world (D38) and reads element facts on a page that may lie, so its answer is parsed strictly. A guard in `session.py` (`Fetch.requestPaused`) lets the main window request a document only from an approved site, or for the length of one click the site its approved prompt named (`navigation_allowed`, D39); anything else is answered with 204 before it leaves, and a broken guard closes the browser. Events are handled only while Ghost calls Playwright, so `drain()` runs before every browser action. Approved sites and the "has read private data" flag (D29) live per task in `executor.web`; `end_task()` clears them. Unit tests use `tests/fake_browser.py`.
 
 ## Stack

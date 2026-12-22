@@ -13,10 +13,10 @@ _REAL_CONNECT = socket.socket.connect  # saved before any test patches it
 def isolated_env(request, monkeypatch, tmp_path):
     """Each test sees no GHOST_*/GROQ_* variables and no .env file, and no network.
 
-    Tests marked `llm` (opt-in, they call the real API) are the one exception: they need the
-    owner's real environment, so they build their own settings and keep the network.
+    Tests marked `llm` or `vision` (opt-in, they call the real API) are the one exception: they
+    need the owner's real environment, so they build their own settings and keep the network.
     """
-    if request.node.get_closest_marker("llm"):
+    if request.node.get_closest_marker("llm") or request.node.get_closest_marker("vision"):
         yield
         return
 
@@ -116,6 +116,7 @@ def make_env(
     registry: ToolRegistry | None = None,
     *,
     desktop_apps: tuple[str, ...] = TEST_DESKTOP_APPS,
+    settings_kw: dict | None = None,  # more settings, e.g. {"vision": True}
     **executor_kw,
 ) -> Env:
     root = (tmp_path / "root").resolve()
@@ -123,7 +124,9 @@ def make_env(
     data = (tmp_path / "data").resolve()
     for d in (root, outside):
         d.mkdir()
-    settings = Settings(allowed_roots=[root], data_dir=data, desktop_apps=list(desktop_apps))
+    settings = Settings(
+        allowed_roots=[root], data_dir=data, desktop_apps=list(desktop_apps), **(settings_kw or {})
+    )
     audit = AuditLog(data / "ghost.db")
     approver, cancel = FakeApprover(), CancelToken()
     registry = registry or default_registry()
@@ -134,3 +137,36 @@ def make_env(
 @pytest.fixture
 def env(tmp_path) -> Env:
     return make_env(tmp_path)
+
+
+# --- the Ghost-owned eval window of Phase 5 (Windows, desktop tests only) ----------------------
+
+
+@pytest.fixture
+def start_vision_window():
+    """Start `helpers/vision_window.py` (ten controls) and kill exactly that process afterwards.
+    Returns `start(x, y) -> (title, hwnd, pid)`."""
+    import contextlib
+    import subprocess
+    import sys
+    import uuid
+
+    script = Path(__file__).parent / "helpers" / "vision_window.py"
+    started: list[subprocess.Popen] = []
+
+    def start(x: int = 300, y: int = 200) -> tuple[str, int, int]:
+        title = f"Ghost Vision Eval {uuid.uuid4().hex[:6]}"
+        proc = subprocess.Popen(
+            [sys.executable, str(script), title, str(x), str(y)], stdout=subprocess.PIPE, text=True
+        )
+        started.append(proc)
+        line = proc.stdout.readline().split()  # "READY <pid> <hwnd>"
+        assert line[:1] == ["READY"], f"the eval window did not start: {line}"
+        return title, int(line[2]), int(line[1])
+
+    yield start
+    for proc in started:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        proc.wait(timeout=10)
+        proc.stdout.close()

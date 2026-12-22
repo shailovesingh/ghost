@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from ghost.security.paths import PathDenied, resolve_in_roots
 
 if TYPE_CHECKING:  # only for annotations: tools.desktop and tools.browser import this module
+    from ghost.llm import VisionReply
     from ghost.tools.browser import WebState
     from ghost.tools.desktop import DesktopAdapter
 
@@ -322,6 +323,9 @@ class ToolContext:
     # The browser's per-task state: its session, the approved sites, the "private data was read"
     # flag. None: no browser at all (every browser tool is denied).
     web: WebState | None = None
+    # `LLM.describe` when GHOST_VISION is on (D42), else None: a tool that uploads a picture is
+    # refused by the policy without it, and no vision request can be built.
+    vision: Callable[[bytes, str, str], VisionReply] | None = None
 
     @property
     def is_agent(self) -> bool:
@@ -406,10 +410,15 @@ class Tool:
     # True: the result carries the text of a web page, which goes to the LLM provider when the agent
     # asked. The approval text says so (the browser tools that load a page).
     sends_page_text: bool = False
+    # True: the tool sends a picture of the screen to the vision model (D43). The policy asks for
+    # EVERY caller (a person at the CLI too), never batches it, and refuses it when vision is off.
+    uploads_image: bool = False
 
     def __post_init__(self) -> None:
         if self.risk >= RiskTier.R2 and (self.verify is None or self.describe is None):
             raise ValueError(f"{self.name}: R2+ tools must define verify and describe")
+        if self.uploads_image and self.describe is None:
+            raise ValueError(f"{self.name}: a tool that uploads a picture must define describe")
 
 
 class ToolRegistry:

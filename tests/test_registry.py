@@ -294,6 +294,8 @@ def test_desktop_tools_are_registered_with_the_planned_tiers():
         "desktop.list_windows": "R1",
         "desktop.ui_tree": "R1",
         "desktop.screenshot": "R1",
+        "desktop.describe": "R1",
+        "desktop.find": "R1",
         "desktop.focus_window": "R2",
         "desktop.invoke": "R2",
         "desktop.click": "R2",

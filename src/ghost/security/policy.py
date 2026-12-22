@@ -65,6 +65,9 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
     if agent and tool.name not in ctx.agent_tools:
         return Decision(Verdict.DENY, "this tool is not available to the agent")
 
+    if tool.uploads_image and ctx.vision is None:  # D42: pictures are off unless GHOST_VISION is on
+        return Decision(Verdict.DENY, "pictures are off (GHOST_VISION is not on)")
+
     if reason := tool_denial(tool.name, ctx.web):  # the browser is off, or private data was read
         return Decision(Verdict.DENY, reason)
 
@@ -105,6 +108,12 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
             return Decision(Verdict.DENY, e.reason)
         return Decision(Verdict.ALLOW, "R1 read of a site the owner approved", paths)
 
+    if tool.uploads_image:
+        # D43: a picture of the screen goes to a cloud model, so it is asked for EVERY caller, a
+        # person at the CLI included, and that comes before the rule that lets a person read.
+        return Decision(
+            Verdict.ASK, "a picture goes to the vision model: always asked", paths, egress=True
+        )
     if tool.risk <= RiskTier.R0 or (tool.risk == RiskTier.R1 and not agent):
         return Decision(Verdict.ALLOW, f"{tool.risk.name} within allowed roots", paths)
     if tool.risk == RiskTier.R1:

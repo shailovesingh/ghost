@@ -9,6 +9,7 @@ desktop (decision D19). Screenshots are written under pytest's `tmp_path`, never
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import struct
 import subprocess
@@ -20,6 +21,9 @@ from pathlib import Path
 
 import pytest
 from conftest import make_env
+from fake_llm import FakeVision
+
+from ghost.tools.desktop import Rect
 
 pytestmark = [
     pytest.mark.desktop,
@@ -46,9 +50,15 @@ class Target:
 def start_target():
     started: list[tuple[subprocess.Popen, int]] = []
 
-    def start(label: str = "main", x: int = 300, y: int = 200, owner: int | None = None) -> Target:
+    def start(
+        label: str = "main",
+        x: int = 300,
+        y: int = 200,
+        owner: int | None = None,
+        menu: bool = False,
+    ) -> Target:
         title = f"GhostTarget {label} {uuid.uuid4().hex[:8]}"
-        extra = [] if owner is None else [str(owner)]
+        extra = ([] if owner is None else [str(owner)]) + (["--menu"] if menu else [])
         proc = subprocess.Popen(
             [sys.executable, str(HELPER), title, str(x), str(y), *extra],
             stdout=subprocess.PIPE,
@@ -401,3 +411,211 @@ def test_every_part_of_a_file_dialog_is_denied_for_input_but_can_be_read(
     # reading is still fine: the tree above came through ui_tree, and a screenshot of the window
     shot = env.run("desktop.screenshot", {"window": window["ref"]})
     assert shot.ok, shot.error
+
+
+# --- Phase 5: pictures of one window (stacking, grab, masking, marks) ----------------------
+
+
+def real_adapter():
+    from ghost.tools.desktop import get_adapter
+
+    return get_adapter()
+
+
+def stack_index(stack, ref):
+    return next(i for i, e in enumerate(stack) if e.ref == ref)
+
+
+def test_the_real_stacking_order_puts_the_newer_window_first_and_matches_the_window_rects(
+    start_target,
+):
+    below = start_target("below", x=300, y=200)
+    above = start_target("above", x=450, y=280)
+    adapter = real_adapter()
+    stack = adapter.stacking()
+    assert stack_index(stack, above.ref) < stack_index(stack, below.ref)
+    for target in (below, above):
+        (entry,) = [e for e in stack if e.ref == target.ref]
+        assert entry.pid == target.pid and entry.rect == adapter.window(target.ref).rect
+    assert all(not e.rect.empty for e in stack)  # every entry has an area
+
+
+def test_a_real_menu_is_an_untitled_window_of_the_target_process_and_comes_first(start_target):
+    target = start_target("menu", x=100, y=100, menu=True)
+    assert target.proc.stdout.readline().strip() == "MENU"
+    adapter = real_adapter()
+    assert wait_for(lambda: any(e.class_name == "#32768" for e in adapter.stacking()), seconds=5)
+    stack = adapter.stacking()
+    (menu,) = [e for e in stack if e.class_name == "#32768" and e.pid == target.pid]
+    assert menu.process_name.lower().startswith("python")
+    assert menu.owner is None  # measured: a Win32 menu has no owner, so the class is what marks it
+    assert next(e for e in stack if e.ref == target.ref).owner is None
+    assert stack_index(stack, menu.ref) < stack_index(stack, target.ref)  # in front of its window
+
+
+def test_grabbed_pixels_line_up_with_the_physical_rectangles_at_this_scaling(env, start_target):
+    """DPI: the button's UI Automation rectangle and the grabbed pixels agree to the pixel."""
+    target = start_target()
+    adapter = real_adapter()
+    button = find(tree(env, target), name="Press me")["rect"]
+    r = Rect(left=button["left"], top=button["top"], right=button["right"], bottom=button["bottom"])
+    area = Rect(left=r.left - 6, top=r.top - 6, right=r.right + 6, bottom=r.bottom + 6)
+    cy, cx, white = (r.top + r.bottom) // 2, (r.left + r.right) // 2, (255, 255, 255)
+
+    def edges_agree() -> bool:
+        raw = adapter.grab(area)
+        assert len(raw) == area.width * area.height * 3
+
+        def px(x, y):
+            i = ((y - area.top) * area.width + (x - area.left)) * 3
+            return tuple(raw[i : i + 3])
+
+        return (
+            (px(r.left - 1, cy) == white and px(r.left, cy) != white)  # the left edge
+            and (px(r.right - 1, cy) != white and px(r.right, cy) == white)  # the right edge
+            and (px(cx, r.top - 1) == white and px(cx, r.top) != white)  # the top edge
+            and (px(cx, r.bottom - 1) != white and px(cx, r.bottom) == white)  # the bottom edge
+        )
+
+    assert wait_for(edges_agree)  # (the window may need a moment to paint)
+
+
+@pytest.fixture
+def venv(tmp_path):
+    """The real adapter and real windows, with vision on and a scripted vision model."""
+    vision = FakeVision(*["ok"] * 20)
+    env = make_env(tmp_path, settings_kw={"vision": True}, vision=vision)
+    env.vision = vision
+    return env
+
+
+def sent_picture(env, obs):
+    """`(the PNG bytes that were sent, the decoded picture)`; they must equal the saved file."""
+    from PIL import Image
+
+    sent = env.vision.calls[-1][0]
+    assert Path(obs.data["image"]["path"]).read_bytes() == sent
+    return sent, Image.open(io.BytesIO(sent))
+
+
+def test_a_window_of_another_process_lying_over_the_target_is_black_in_the_picture(
+    venv, start_target
+):
+    target = start_target("below", x=300, y=200)
+    over = start_target("above", x=450, y=280)  # another process (also python.exe), in front
+    assert over.pid != target.pid
+    adapter = real_adapter()
+    window, covering = adapter.window(target.ref).rect, adapter.window(over.ref).rect
+    obs = venv.run("desktop.describe", {"window": target.ref, "question": "what is this?"})
+    assert obs.ok, obs.error
+    _, img = sent_picture(venv, obs)
+    assert img.size == (window.width, window.height)  # 1.0: it is smaller than 1280
+
+    def at(x, y):
+        return img.getpixel((x - window.left, y - window.top))
+
+    # every pixel of the overlap is exactly black ...
+    hidden = [
+        at(x, y)
+        for x in range(covering.left, window.right, 7)
+        for y in range(covering.top, window.bottom, 7)
+    ]
+    assert hidden and set(hidden) == {(0, 0, 0)}
+    # ... the target's own bare background is still there (white), and the picture is not black
+    assert at(window.left + 7, window.bottom - 7) == (255, 255, 255)
+    # the password field of the target is black whatever it shows
+    pw = find(tree(venv, target), automation_id="102")["rect"]
+    assert {
+        at(x, y)
+        for x in range(pw["left"], pw["right"], 5)
+        for y in range(pw["top"], pw["bottom"], 5)
+    } == {(0, 0, 0)}
+    # the audit has the hash, not the picture
+    (row,) = [r for r in venv.audit.latest(20) if r["id"] == obs.audit_id]
+    assert obs.data["image"]["sha256"] in row["reason"]
+
+
+def test_the_targets_own_menu_is_kept_in_the_picture(venv, start_target):
+    target = start_target("menu", x=100, y=100, menu=True)
+    assert target.proc.stdout.readline().strip() == "MENU"
+    adapter = real_adapter()
+    assert wait_for(lambda: any(e.class_name == "#32768" for e in adapter.stacking()), seconds=5)
+    obs = venv.run("desktop.describe", {"window": target.ref, "question": "what is open?"})
+    if not obs.ok and "kept changing" in (obs.error or ""):
+        pytest.skip("the menu was dismissed while the picture was taken")
+    assert obs.ok, obs.error
+    (menu,) = [e for e in adapter.stacking() if e.class_name == "#32768" and e.pid == target.pid]
+    window = adapter.window(target.ref).rect
+    _, img = sent_picture(venv, obs)
+    shown = [
+        img.getpixel((x - window.left, y - window.top))
+        for x in range(menu.rect.left + 2, min(menu.rect.right, window.right) - 2)
+        for y in range(menu.rect.top + 2, min(menu.rect.bottom, window.bottom) - 2)
+    ]
+    assert shown and sum(1 for p in shown if p != (0, 0, 0)) > 0.9 * len(shown)
+
+
+def test_find_marks_the_real_elements_and_the_one_it_returns_can_be_clicked(venv, start_target):
+    target = start_target()
+    venv.vision.script = ["2"]  # interactive first, in tree order: 1 = the edit box, 2 = the button
+    obs = venv.run("desktop.find", {"window": target.ref, "description": "the press button"})
+    assert obs.ok and obs.data["found"], (obs.error, obs.data)
+    element = obs.data["element"]
+    # the edit box, the button, the title bar and its four controls, the menu bar: the password
+    # field is not numbered
+    assert element["name"] == "Press me" and obs.data["marks"] == 8
+    _, img = sent_picture(venv, obs)
+    window = real_adapter().window(target.ref).rect
+    from ghost.tools.desktop import perception
+
+    rect = element["rect"]
+    middle = (rect["top"] + rect["bottom"]) // 2 - window.top
+    edge = img.getpixel((rect["left"] - window.left, middle))
+    assert edge == perception._MARK_COLOURS[2]  # the box of mark 2 is on the button's edge
+    # acting on it is a separate call, asked as before
+    click = venv.run("desktop.click", {"element": element["ref"]})
+    assert click.ok, click.error
+    assert wait_for(lambda: target.title + " [pressed]" in window_titles(venv))
+
+
+def test_describe_is_refused_for_every_caller_until_vision_is_on(env, start_target):
+    env.approver.approve = False  # a regression must not send anything
+    env.executor.agent_tools = frozenset({"desktop.describe"})  # offered, but vision is off
+    target = start_target()
+    for caller in ("cli", "agent"):
+        obs = env.executor.execute(
+            "desktop.describe", {"window": target.ref, "question": "x"}, caller=caller
+        )
+        assert obs.status == "denied" and "off" in obs.error
+    assert not env.approver.requests
+
+
+# the controls of helpers/vision_window.py (the vision eval's window), by automation id
+EVAL_IDS = {
+    "201": "Save", "202": "Cancel", "203": "Search", "204": "Remember me", "205": "",
+    "206": "", "207": "", "208": "", "209": "", "210": "Order 4417 ready",
+}  # fmt: skip
+
+
+def test_the_eval_window_offers_all_ten_controls_as_distinct_real_candidates(
+    venv, start_vision_window
+):
+    """The harness of the opt-in `-m vision` eval, checked without the model: every one of the
+    ten controls is a numbered candidate, and a pick of each number is a distinct real element."""
+    title, hwnd, _ = start_vision_window()
+    ref = f"w:{hwnd}"
+    nodes = venv.run("desktop.ui_tree", {"window": ref, "max_depth": 6}).data["nodes"]
+    by_id = {n["automation_id"]: n for n in nodes if n["automation_id"] in EVAL_IDS}
+    assert set(by_id) == set(EVAL_IDS), sorted(by_id)
+    for cid, name in EVAL_IDS.items():
+        assert (
+            by_id[cid]["name"] == name and by_id[cid]["rect"]["right"] > by_id[cid]["rect"]["left"]
+        )
+    picked = {}
+    for n in range(1, 40):
+        venv.vision.script = [str(n)]
+        obs = venv.run("desktop.find", {"window": ref, "description": "anything"})
+        if not obs.data["found"]:
+            break
+        picked[obs.data["element"]["automation_id"]] = obs.data["element"]["ref"]
+    assert set(EVAL_IDS) <= set(picked), sorted(picked)  # every control can be reached by a mark

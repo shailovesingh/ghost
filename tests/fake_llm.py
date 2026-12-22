@@ -7,7 +7,7 @@ import itertools
 import json
 from typing import Any
 
-from ghost.llm import LLMError, Reply, ToolCall, Usage
+from ghost.llm import LLMError, Reply, ToolCall, Usage, VisionReply
 
 _ids = itertools.count(1)
 
@@ -72,3 +72,20 @@ class FakeLLM:
 
 def api_error(kind: str = "rate_limit", text: str = "HTTP 429: slow down") -> LLMError:
     return LLMError(kind, text)
+
+
+class FakeVision:
+    """A stand-in for `LLM.describe`: answers from a script of texts (an exception is raised) and
+    keeps every `(png, question, system)` it was sent. No network, no key."""
+
+    def __init__(self, *script: str | Exception) -> None:
+        self.script = list(script)
+        self.calls: list[tuple[bytes, str, str]] = []
+
+    def __call__(self, png: bytes, question: str, system: str) -> VisionReply:
+        self.calls.append((png, question, system))
+        assert self.script, "the vision model was called more often than the test scripted"
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return VisionReply(text=item, usage=Usage(prompt_tokens=900, total_tokens=905), seconds=0.1)

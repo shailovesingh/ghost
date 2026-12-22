@@ -43,6 +43,7 @@ def _info(settings: Settings, as_json: bool) -> int:
             "allowed_roots": [str(p) for p in settings.allowed_roots],
             "desktop_apps": settings.desktop_apps,
             "browser": settings.browser,
+            "vision": settings.vision,
         },
     }
     if as_json:
@@ -71,6 +72,8 @@ def _info(settings: Settings, as_json: bool) -> int:
     print(f"  Allowed:   {', '.join(c['allowed_roots']) or '(none)'}")
     print(f"  Desktop apps: {', '.join(c['desktop_apps']) or '(none: no desktop input)'}")
     print(f"  Browser:   {'on (GHOST_BROWSER)' if c['browser'] else 'off'}")
+    vision = f"on (GHOST_VISION, model {c['vision_model']})" if c["vision"] else "off"
+    print(f"  Vision:    {vision}")
     return 0
 
 
@@ -126,6 +129,21 @@ def _stop_key(cancel: CancelToken) -> Iterator[None]:
         key.close()
 
 
+def _lazy_vision(settings: Settings):  # -> a describe function that builds the model on use
+    """For `run-tool`: the model is built when a picture is really about to be sent, so a missing
+    key shows up as that tool's error and does not stop the other tools."""
+    models: list = []
+
+    def describe(png: bytes, question: str, system: str):
+        from ghost.llm import LLM
+
+        if not models:
+            models.append(LLM(settings))  # raises LLMError("config") without a key
+        return models[0].describe(png, question, system)
+
+    return describe
+
+
 def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
     """Run one tool through the full executor path, asking for approval on the terminal."""
     cancel = CancelToken()
@@ -135,6 +153,7 @@ def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
         AuditLog(settings.data_dir / "ghost.db", [secret]),
         CliApprover(cancel=cancel),
         cancel=cancel,
+        vision=_lazy_vision(settings) if settings.vision else None,
     )
     try:
         with _ctrl_c_cancels(cancel):
@@ -165,6 +184,11 @@ def _llm_check(settings: Settings) -> int:
         return 2
     print(f"Checking tool calling with {llm.model} at {settings.llm_base_url.host} ...")
     ok = run_check(llm, default_registry())
+    if settings.vision:
+        from ghost.agent.check import run_vision_check
+
+        print(f"Checking the vision model {settings.vision_model} (a made-up picture) ...")
+        ok = run_vision_check(llm) and ok
     print("llm-check: " + ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 
@@ -197,12 +221,15 @@ def _agent(settings: Settings, secret: str):  # -> (llm, registry, executor, can
         CliApprover(cancel=cancel),
         cancel=cancel,
         agent_tools=agent_tool_names(registry, settings),
+        vision=llm.describe if settings.vision else None,
     )
     desktop = ", ".join(sorted(executor.desktop_apps)) or "off"
     browser = "on (visible window, empty profile)" if settings.browser else "off"
+    vision = f"on (model {settings.vision_model}, asked every time)" if settings.vision else "off"
     print(
         f"Ghost agent: model {llm.model} at {settings.llm_base_url.host}; "
-        f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}.\n"
+        f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}; "
+        f"vision: {vision}.\n"
         "File text and window contents are sent to that provider only after you approve each "
         "read. Pages of a site you approved, and file and folder names, are sent without "
         "asking. Ctrl+C stops it; a stopped task can be continued with `ghost resume`.",

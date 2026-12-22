@@ -83,6 +83,14 @@ def process_key(name: str) -> str:
 _GENERIC_HOSTS = frozenset(
     {"applicationframehost", "dllhost", "svchost", "rundll32", "wscript", "cscript", "mshta"}
 )
+
+
+def is_generic_host(process: str) -> bool:
+    """Does one process of this (normalised) name show the windows of many programs? Then a
+    process id says nothing about which program a window belongs to (Phase 5 masking)."""
+    return process in _GENERIC_HOSTS
+
+
 _FORBIDDEN_NAME_CHARS = frozenset('\\/:*?"<>|')
 
 

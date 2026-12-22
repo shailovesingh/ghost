@@ -18,6 +18,8 @@ METHODS = (
     "element",
     "element_at",
     "screenshot",
+    "stacking",
+    "grab",
     "focus",
     "foreground",
     "invoke",

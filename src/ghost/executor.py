@@ -26,7 +26,7 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -52,6 +52,9 @@ from ghost.tools.base import (
 )
 from ghost.tools.browser import BrowserSession, WebState
 from ghost.tools.desktop import DesktopAdapter, get_adapter
+
+if TYPE_CHECKING:  # `ghost.llm` imports the OpenAI SDK, which commands like `ghost info` never need
+    from ghost.llm import VisionReply
 
 __all__ = ["CancelToken", "Executor", "Prepared"]
 
@@ -138,6 +141,7 @@ class Executor:
         ghost_pids: frozenset[int] | None = None,
         agent_tools: frozenset[str] = frozenset(),
         browser: Callable[[], BrowserSession] | None = None,
+        vision: Callable[[bytes, str, str], VisionReply] | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
@@ -160,6 +164,10 @@ class Executor:
         # session is built lazily, and `playwright` is imported only then: with GHOST_BROWSER off
         # it never is. `browser` replaces the factory (tests only: a constructor parameter).
         self.web = WebState(enabled=settings.browser, factory=browser or self._default_browser)
+        # `LLM.describe` of the real model, only if GHOST_VISION is on (D42): without it the policy
+        # refuses every tool that uploads a picture and no vision request can be built.
+        self._vision = vision if settings.vision else None
+        self._vision_model = settings.vision_model
         # Where an agent's reads are sent, for the approval text (D21).
         url = settings.llm_base_url
         self._llm_host = (url.host or "?") + (f":{url.port}" if url.port not in (80, 443) else "")
@@ -194,6 +202,7 @@ class Executor:
             desktop_apps=self.desktop_apps,
             agent_tools=self.agent_tools,
             web=self.web,
+            vision=self._vision,
         )
 
     def _request(
@@ -205,7 +214,10 @@ class Executor:
         ops = list(tool.describe(args, decision.paths))
         # before the note about where a read goes; a browser step's lines are one operation
         operations = 1 if tool.single_operation else len(ops)
-        if decision.egress:
+        if tool.uploads_image:  # D43: say what leaves, where to, and to which model
+            model = self._vision_model
+            ops.append(f"the picture will be sent to {self._llm_host} (vision model {model!r})")
+        elif decision.egress:
             # a read sends what it read; a browser step sends the page it ends up on
             what = (
                 "the content read" if tool.risk <= RiskTier.R1 else "the text of the resulting page"

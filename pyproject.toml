@@ -9,6 +9,7 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3.2,<4",
     "mss>=10.2 ; sys_platform == 'win32'",
     "openai>=3.72,<4",
+    "pillow>=12,<13",
     "playwright>=1.66,<2",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
@@ -39,10 +40,12 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 testpaths = ["tests"]
 # Desktop tests drive a real window on the live desktop (`pytest -m desktop`); llm tests call the
 # real model API with the owner's key (`pytest -m llm`); browser tests start a real headless
-# Chromium on pages made by the tests themselves (`pytest -m browser`). All three are opt-in.
-addopts = "-m 'not desktop and not llm and not browser'"
+# Chromium on pages made by the tests themselves (`pytest -m browser`); vision tests show a
+# Ghost-owned window to the real vision model (`pytest -m vision`). All four are opt-in.
+addopts = "-m 'not desktop and not llm and not browser and not vision'"
 markers = [
     "desktop: drives a Ghost-owned window on the live Windows desktop (opt-in)",
     "browser: starts a real headless Chromium on test-made pages, no real sites (opt-in)",
     "llm: calls the real LLM API and uses the owner's key and quota (opt-in)",
+    "vision: shows a Ghost-owned window to the real vision model, uses the owner's key (opt-in)",
 ]
