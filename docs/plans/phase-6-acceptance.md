@@ -1,6 +1,6 @@
 # Phase 6 owner acceptance (manual)
 
-> **Status:** not done yet.
+> **Status: done.** The owner ran it on 2026-12-22: all steps matched.
 
 The automated part runs `ghost ui` with a fake model. It covers:
 - `uv run pytest -q`, `-m ui` (Playwright's own Chromium, plus real console Ctrl+C and Ctrl+Break);
