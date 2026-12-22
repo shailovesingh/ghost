@@ -10,6 +10,7 @@ import sys
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
+from typing import TextIO
 
 from pydantic import ValidationError
 
@@ -18,7 +19,7 @@ from ghost.config import Settings, get_settings
 from ghost.executor import CancelToken, Executor
 from ghost.log import setup_logging
 from ghost.platform import STOP_KEY, register_stop_hotkey
-from ghost.security.approval import CliApprover
+from ghost.security.approval import Approver, CliApprover
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
 from ghost.tools.system import system_info
@@ -193,9 +194,17 @@ def _llm_check(settings: Settings) -> int:
     return 0 if ok else 1
 
 
-def _agent(settings: Settings, secret: str):  # -> (llm, registry, executor, cancel) or None
-    """What `do` and `resume` share: the model, the registry and an executor that serves the agent
-    (and so is the only way it acts). None after printing why not."""
+def _agent(
+    settings: Settings,
+    secret: str,
+    *,
+    cancel: CancelToken | None = None,
+    approver: Approver | None = None,
+):  # -> (llm, registry, executor, cancel) or None
+    """What `do`, `resume` and `ui` share: the model, the registry and an executor that serves the
+    agent (and so is the only way it acts). The approver is the console's unless the caller brings
+    one (the UI's), together with the cancel token that approver waits on. None after printing why
+    not."""
     from ghost.agent.messages import agent_tool_names
 
     for stream in (sys.stdout, sys.stderr):  # file names can hold characters a console lacks
@@ -213,12 +222,12 @@ def _agent(settings: Settings, secret: str):  # -> (llm, registry, executor, can
     if llm is None:
         return None
     registry = default_registry()
-    cancel = CancelToken()
+    cancel = cancel if cancel is not None else CancelToken()
     executor = Executor(
         registry,
         settings,
         AuditLog(settings.data_dir / "ghost.db", [secret]),
-        CliApprover(cancel=cancel),
+        approver if approver is not None else CliApprover(cancel=cancel),
         cancel=cancel,
         agent_tools=agent_tool_names(registry, settings),
         vision=llm.describe if settings.vision else None,
@@ -311,6 +320,38 @@ def _resume(settings: Settings, secret: str, task_id: str) -> int:
     return result.exit_code
 
 
+def _ui(settings: Settings, secret: str, open_browser: bool) -> int:
+    """`ghost ui`: the same agent, asked and watched in a page on this computer (D46-D48)."""
+    if _agent(settings, secret) is None:  # the same checks and messages as `ghost do`, at once
+        return 2
+    store = _task_store(settings)
+    if store is None:
+        return 2
+    from ghost.agent.graph import forget_tasks, run_task
+    from ghost.api.server import serve  # the only place fastapi and uvicorn are loaded
+
+    forget_tasks(store, store.expired())
+
+    def launch(task: str, cancel: CancelToken, approver: Approver, out: TextIO):
+        setup = _agent(settings, secret, cancel=cancel, approver=approver)
+        if setup is None:
+            return None
+        llm, registry, executor, _ = setup
+        with _stop_key(cancel):  # Ctrl+Alt+End stops it from any program
+            return run_task(
+                task,
+                llm,
+                executor,
+                registry,
+                out=out,
+                store=store,
+                llm_url=str(settings.llm_base_url),
+                llm_model=llm.model,
+            )
+
+    return serve(settings, launch, open_browser=open_browser)
+
+
 def _tasks(settings: Settings) -> int:
     """List the saved tasks that can be resumed (no LangGraph needed for this)."""
     from ghost.agent.store import RETENTION_DAYS
@@ -381,6 +422,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     forget = sub.add_parser("forget", help="delete saved tasks")
     forget.add_argument("task_ids", nargs="*", metavar="task_id")
     forget.add_argument("--all", action="store_true", help="delete every saved task")
+    ui = sub.add_parser("ui", help="open the local page: give tasks, approve and stop in a browser")
+    ui.add_argument(
+        "--no-browser", action="store_true", help="only print the address, do not open a browser"
+    )
     sub.add_parser("llm-check", help="check that the model can call tools (two small requests)")
     audit = sub.add_parser("audit", help="show the latest audit log rows")
     audit.add_argument("--limit", type=int, default=20)
@@ -410,6 +455,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _tasks(settings)
     if args.command == "forget":
         return _forget(settings, args.task_ids, args.all)
+    if args.command == "ui":
+        return _ui(settings, secret, not args.no_browser)
     if args.command == "llm-check":
         return _llm_check(settings)
     if args.command == "audit":

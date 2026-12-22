@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     # the agent, the policy refuses them and no vision request is ever built. When on, each call
     # sends ONE masked picture of ONE window to `vision_model`, after the owner approves it.
     vision: bool = False
+    # The port of `ghost ui` (Phase 6, D46). 0 = any free port. Only the port can be chosen: the
+    # address is fixed to 127.0.0.1 in code, because a setting is one edit from 0.0.0.0.
+    ui_port: int = Field(0, ge=0, le=65535)
 
     @field_validator("log_level", mode="before")
     @classmethod

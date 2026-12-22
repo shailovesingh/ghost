@@ -49,6 +49,10 @@ class JsonFormatter(logging.Formatter):
         super().__init__()
         self._secrets = [s for s in secrets if s]
 
+    def add_secret(self, value: str) -> None:
+        if value:
+            self._secrets.append(value)
+
     def format(self, record: logging.LogRecord) -> str:
         entry: dict[str, object] = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
@@ -69,3 +73,10 @@ def setup_logging(level: str = "INFO", secrets: Iterable[str] = ()) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+
+
+def add_secret(value: str) -> None:
+    """Redact one more value (the UI's launch token, made after logging was set up) from now on."""
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler.formatter, JsonFormatter):
+            handler.formatter.add_secret(value)

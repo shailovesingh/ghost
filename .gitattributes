@@ -1,0 +1,6 @@
+# The built page is committed and a test compares it byte by byte with a fresh build, so git must
+# not change one byte of it: no line-ending conversion (D49).
+src/ghost/api/static/** -text
+# The page's source is always LF, also in a checkout with core.autocrlf=true (Windows): Vite copies
+# ui/index.html into the build, line endings included, so a CRLF copy would build another file.
+ui/** text eol=lf

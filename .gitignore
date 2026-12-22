@@ -11,3 +11,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+
+# the page (Phase 6): its dependencies are installed with `npm ci --ignore-scripts`, never committed
+ui/node_modules/

@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TB
-    U[User] --> IF["Interface<br/>CLI (Phase 0-5) → FastAPI+WS+React (Phase 6)"]
+    U[User] --> IF["Interface<br/>CLI (Phase 0-5) + local page (Phase 6, built)"]
     IF --> AG["Agent graph (LangGraph, P4)<br/>model → prepare → approve → act"]
     AG <--> LLM["LLM gateway<br/>OpenAI-compatible client → Groq"]
     AG <--> ST[("Saved task state<br/>tasks.db, untrusted")]
@@ -184,6 +184,26 @@ flowchart LR
 - **Set-of-Mark (D44).** `find` takes up to 50 visible elements from the UI Automation tree (interactive ones first), draws a coloured box and a number on each and asks the model for the number. The table number to element reference stays in Ghost's memory. The answer must be a bare number from the table or `0` ("none"); anything else is "no clear answer". The tool returns the element (never its value) and acting on it is a separate approved call.
 - **What leaves, and what is recorded.** The picture is scaled to at most 1280 px on the long side and encoded as PNG (at most 3,000,000 bytes). The approval prompt shows the question, the target and the provider host and model. The exact PNG is saved locally (newest 50 kept) and the audit row records only its sha256, size and dimensions. The model's text is capped at 2,000 characters and handed back as untrusted data.
 - **Pillow (D45)** is imported only by `perception.py`, builds images from Ghost's own raw pixels (`Image.frombytes`) and never opens an image file.
+
+## The local page (Phase 6, built)
+
+```mermaid
+flowchart LR
+    TAB["Your browser tab<br/>React page, token in memory"] <-->|"one WebSocket, JSON"| SRV["api/server.py<br/>FastAPI on 127.0.0.1:port<br/>Host, Origin, token, headers"]
+    SRV --> SES["api/session.py: UiSession<br/>one page, one task"]
+    SES -->|worker thread| RT["run_task (agent/graph.py)"]
+    RT --> EX[Executor]
+    EX -->|"Approver.ask()"| WA["api/approver.py: WebApprover"]
+    WA -->|approval card, then your click| SES
+```
+
+- **It is only another way to answer `Approver.ask()` and to read the step lines.** Every tool call still goes through the one executor and the same policy; the page can start a task (text only), answer the one open question, and stop. Nothing it sends reaches the model except the task text.
+- **Who may talk to it (D46).** `ghost ui` binds `127.0.0.1` (fixed in code), makes a 256-bit token at each launch and hands it to the page in the URL fragment (`#t=`, never sent to a server). Every call needs it: `/api/status` in the `X-Ghost-Token` header, the WebSocket as its first message within 5 s (nothing is sent before). The `Host` must be exactly `127.0.0.1:<port>` (421 otherwise: DNS rebinding), the WebSocket `Origin` exactly `http://127.0.0.1:<port>`, there are no CORS headers, and the static files get a strict CSP (`default-src 'self'`, no inline script, no `eval`, `frame-ancestors 'none'`) and `X-Frame-Options: DENY`. One page at a time: a new one replaces the old.
+- **Messages (`api/messages.py`).** Pydantic models with `extra="forbid"` and strict types. From the page: `hello`, `start` (1-2,000 characters), `answer` (question id, hash, yes/no), `stop`. To the page: `status`, `step`, `approval`, `approval_closed`, `result`, `notice`. Anything invalid closes the connection.
+- **Approvals (D47).** `WebApprover` keeps one open question, waits for the answer in short slices (so Stop and the 120 s limit work), and takes the first of the answer and the timeout. An answer for another question is ignored; an answer for this question with another hash denies it. Text shown in the card goes through `printable()` and React renders it as text.
+- **One task (D48).** `UiSession` runs `run_task` on a worker thread with a new executor, approver and cancel token per task (built by `__main__._ui`, which reuses `_agent()`). `ghost ui` also registers the Stop key (Ctrl+Alt+End), and Ctrl+C in the console cancels the task and stops the server.
+- **The page (D49).** Source in `ui/` (React 19, TypeScript, Vite); the build is committed in `api/static/`. `fastapi` and `uvicorn` are imported only by `api/server.py`, which only `ghost ui` loads.
+- **Tests.** The default suite uses Starlette's test client with the fake model (token, Host, Origin, headers, messages, a whole task with approvals, source and build checks); `-m ui` runs the real server and a real headless Chromium (Playwright's own, not the agent's browser), including a page on another port that tries to connect, read and frame the UI.
 
 ## Computer interaction by platform
 

@@ -5,6 +5,7 @@ description = "Personal AI computer-use agent (Windows-first, Linux-ready)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.168,<1",
     "langgraph>=1.3.5,<2",
     "langgraph-checkpoint-sqlite>=3.2,<4",
     "mss>=10.2 ; sys_platform == 'win32'",
@@ -14,6 +15,8 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
     "uiautomation>=2.0.29 ; sys_platform == 'win32'",
+    "uvicorn>=0.58,<1",
+    "websockets>=17,<18",
 ]
 
 [project.scripts]
@@ -41,11 +44,13 @@ testpaths = ["tests"]
 # Desktop tests drive a real window on the live desktop (`pytest -m desktop`); llm tests call the
 # real model API with the owner's key (`pytest -m llm`); browser tests start a real headless
 # Chromium on pages made by the tests themselves (`pytest -m browser`); vision tests show a
-# Ghost-owned window to the real vision model (`pytest -m vision`). All four are opt-in.
-addopts = "-m 'not desktop and not llm and not browser and not vision'"
+# Ghost-owned window to the real vision model (`pytest -m vision`); ui tests run `ghost ui` and a
+# real headless Chromium against it on 127.0.0.1 (`pytest -m ui`). All five are opt-in.
+addopts = "-m 'not desktop and not llm and not browser and not vision and not ui'"
 markers = [
     "desktop: drives a Ghost-owned window on the live Windows desktop (opt-in)",
     "browser: starts a real headless Chromium on test-made pages, no real sites (opt-in)",
     "llm: calls the real LLM API and uses the owner's key and quota (opt-in)",
     "vision: shows a Ghost-owned window to the real vision model, uses the owner's key (opt-in)",
+    "ui: runs `ghost ui` and a real headless Chromium on 127.0.0.1, fake model, no internet; sends real Ctrl+C and Ctrl+Break to a `ghost ui` child with its own hidden console (opt-in)",
 ]

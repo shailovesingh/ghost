@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 6 (local API and UI),** plan approved; implementation comes next. Phases 0, 1a, 1b, 3, 2, 4, 2b and 5 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 6 (a local window: `ghost ui`),** built and architect-approved; the owner's acceptance and merge come next. Phases 0, 1a, 1b, 3, 2, 4, 2b and 5 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -60,11 +60,14 @@ uv run pytest -m llm         # opt-in: calls the real Groq API with the owner's 
 uv run playwright install chromium   # once: the browser for Phase 2
 uv run pytest -m vision      # opt-in: calls the real Groq vision model with the owner's key and quota (D25); the orchestrator/owner runs it, not the agents
 uv run pytest -m browser     # opt-in: real headless Chromium on made-up pages, no internet (repeat after a Playwright update)
+uv run pytest -m ui          # opt-in: `ghost ui` and Playwright's own headless Chromium on 127.0.0.1, fake model
+cd ui && npm ci --ignore-scripts && npm run build   # rebuild the page into src/ghost/api/static/ (commit the result)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run ghost info --json     # platform / config diagnostics
 uv run ghost llm-check       # two small real requests: can the model call our tools? (D25)
 uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOTS)
+uv run ghost ui [--no-browser]   # the local page: tasks, steps, approvals and Stop in your browser (real API)
 uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues one (real API), `ghost forget <id>` deletes it
 ```
 
@@ -78,6 +81,7 @@ uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues 
 - **Agent**: only `llm.py` imports `openai`, and only `agent/graph.py` imports `langgraph`, after it has removed the tracing variables (D32). Its `run_task` and `resume_task` pass every tool call to the executor with `caller="agent"`; the policy is stricter for that caller. Tests use `tests/fake_llm.py`, and the default run blocks sockets.
 - **Pause and resume** (D33-D36): the executor works in two halves, `prepare()` (decides, changes nothing) and `commit()` (decides again, then acts). The pending call and the owner's answer live only in executor memory, once. The task state in `data/tasks.db` is **untrusted**: it is validated when loaded and can never grant anything. On a resume the audit log wins over it, so an action that had started is never repeated. That relies on every step being saved before the next one starts (`durability="sync"`). The kill tests (`tests/kill_case.py`) end real processes.
 - **Stop key** (`platform.py`): Ctrl+Alt+End sets the cancel token while a task runs (D37).
+- **UI** (`ghost ui`, D46-D49): only `src/ghost/api/` imports `fastapi` and `uvicorn`, and only `ghost ui` loads `api/server.py` (a test checks that `do` and `info` do not). The server listens on 127.0.0.1 only (`LOCAL_HOST`, not a setting; `GHOST_UI_PORT` picks the port), makes a new token per launch (URL fragment, `hmac.compare_digest`, in log redaction via `log.add_secret`), checks `Host` and the WebSocket `Origin` exactly, sends no CORS headers and a strict CSP. `WebApprover` (`api/approver.py`) answers `Approver.ask()` from the page with the console's rules; `UiSession` (`api/session.py`) runs one `run_task` at a time on a worker thread with a new executor, approver and cancel token (`__main__._agent(cancel=, approver=)`). The page is in `ui/` (React, TypeScript, Vite); `src/ghost/api/static/` is its committed build (`.gitattributes` keeps its line endings), and a test checks it against a fresh build. Never use `dangerouslySetInnerHTML`, `innerHTML`, `eval` or Markdown in `ui/src` (a test scans for them). Default tests use Starlette's `TestClient` (needs the `loopback` fixture on Windows) and `tests/ui_support.py`.
 
 - **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
 - **Vision** (off unless `GHOST_VISION=true`, D42): only `tools/desktop/perception.py` imports Pillow, and only to build, scale, draw on and encode Ghost's own pixels, never to open a file (D45; a test scans the source). `desktop.describe` and `desktop.find` are R1 tools with `uploads_image=True`: the policy asks for every caller, never batched, and refuses them while vision is off. The picture holds only the target process's pixels, the rest black (D43; `stacking()` before and after `grab()`); `find` draws numbers on UI Automation elements and parses the model's answer strictly (D44). The model's text is untrusted. `LLM.describe` in `llm.py` is the only vision request. Unit tests use `FakeVision` and `fake_desktop.py`; `-m vision` is the real-model eval.
@@ -93,7 +97,7 @@ uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues 
   - Re-verify model IDs against console.groq.com at the start of each LLM-related phase.
 - LangGraph (Phase 4, after a hand-rolled loop in Phase 3) for the agent graph and its saved state only (D32). It installs LangChain packages; **never import `langchain`** unless a specific piece removes real code.
 - Playwright for the browser (Phase 2). SQLite (stdlib `sqlite3`) + local files for storage.
-- CLI until Phase 6. Then a local FastAPI + WebSocket API and a React/TypeScript UI.
+- CLI, plus (Phase 6) a local FastAPI + one WebSocket and a React/TypeScript page (`ghost ui`, built with Vite, the build committed; Node is needed only to rebuild it).
 - Every new dependency must be justified in the plan. Prefer stdlib.
 
 ## Architecture rules
