@@ -29,6 +29,16 @@ class PageState(BaseModel):
     status: int | None = None
 
 
+class Navigation(BaseModel):
+    """What the main window tried since the last time it was asked (D39): `stopped` are the
+    addresses of document requests that were not sent because their site is not approved, `opened`
+    the ones that were sent. Both are addresses as the browser asked for them (untrusted text
+    that only the host of is trusted; show them with `shown_address`)."""
+
+    stopped: list[str] = Field(default_factory=list)
+    opened: list[str] = Field(default_factory=list)
+
+
 class PageContent(BaseModel):
     title: str
     text: str  # the page as text with element references, frames of other sites left out
@@ -114,6 +124,17 @@ class BrowserSession(Protocol):
 
     def state(self) -> PageState: ...
 
+    def drain(self) -> None:
+        """Decide every request the page started while nobody was looking, now, under the rules
+        as they are (called before a browser action widens them: A101)."""
+        ...
+
+    def take_navigation(self) -> Navigation:
+        """The main window's document requests since the last call, then forget them. The window
+        may only go to sites the owner approved (D39); a request to another site is *stopped
+        before it leaves* and listed in `stopped`."""
+        ...
+
     def read_text(self, host_key: str, timeout_s: float) -> PageContent:
         """The page as text. Raises if the page is not on `host_key` (as read before, during
         and after), and leaves out frames that are, and values of secret fields."""
@@ -137,7 +158,9 @@ class WebState:
     holds for every caller (CLI, tests, the agent); the loop only starts and ends a task.
 
     `approved` holds site keys (host without a leading `www.`) the owner approved by approving an
-    `open` or `follow_link`; `private_read` is the D29 flag. The policy only reads this object.
+    `open` or `follow_link`; `private_read` is the D29 flag; `click_urls` is what the approved click
+    prompt named. The policy only reads this object, and the browser window may only go to
+    `approved` and `click_sites` (D39).
     """
 
     enabled: bool = False  # GHOST_BROWSER
@@ -145,6 +168,21 @@ class WebState:
     session: BrowserSession | None = None
     approved: set[str] = field(default_factory=set)
     private_read: bool = False
+    # The addresses named by the click prompt the owner approved (links, form targets). Their
+    # sites may be gone to while that click runs, and not a moment longer: the executor sets this
+    # right before the click and clears it right after, whatever happens (D39, A99).
+    click_urls: tuple[str, ...] = ()
+
+    @property
+    def click_sites(self) -> frozenset[str]:
+        from ghost.security.browser import sites_of  # (it imports this module)
+
+        return sites_of(self.click_urls)
+
+    def drain(self) -> None:
+        """Before a browser action widens the rules: decide what the page started meanwhile."""
+        if self.session is not None and self.session.alive:
+            self.session.drain()
 
     def current(self) -> BrowserSession | None:
         """The open session, or None if no page was ever opened. A session whose window was closed
@@ -165,6 +203,7 @@ class WebState:
         """Forget the task (approvals, the private-data flag) and close the browser. Never raises
         for an ordinary failure: a broken browser must not hide the task's record."""
         self.approved = set()
+        self.click_urls = ()
         self.private_read = False
         session, self.session = self.session, None
         if session is not None:

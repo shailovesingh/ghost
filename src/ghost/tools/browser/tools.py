@@ -28,11 +28,14 @@ from ghost.security.browser import (
     MAX_LINK,
     WebDenied,
     check_url,
+    click_notice,
     current_page,
     host_key,
     live_address,
     recheck,
     shown_address,
+    stopped_data,
+    stopped_text,
     unapproved,
 )
 from ghost.tools.base import (
@@ -46,7 +49,7 @@ from ghost.tools.base import (
     WebRef,
     WebUrl,
 )
-from ghost.tools.browser import BrowserSession, WebState
+from ghost.tools.browser import BrowserSession, Navigation, WebState
 
 PIECE_BUDGET = 3800  # characters of page text per result, after JSON escaping (the cap is 6,000)
 URL_SHOWN = 500
@@ -70,6 +73,31 @@ def _timeout(ctx: ToolContext) -> float:
     """Seconds one browser step may take: the page timeout, and never past the executor's
     deadline."""
     return max(1.0, min(20.0, ctx.deadline - time.monotonic()))
+
+
+def _stop_error(nav: Navigation) -> ToolError:
+    """The refusal for a window that Ghost stopped (D39): the request was not sent."""
+    return ToolError(stopped_text(nav.stopped), {"stopped": stopped_data(nav.stopped)}, denied=True)
+
+
+def _join(before: Navigation, nav: Navigation) -> Navigation:
+    """The stops of an earlier moment and of this step, together: none may go unrecorded."""
+    return Navigation(stopped=before.stopped + nav.stopped, opened=nav.opened)
+
+
+def _note(data: dict[str, Any], text: str) -> None:
+    """Add a sentence to `data["notice"]`: the executor writes it into the audit row too."""
+    data["notice"] = f"{data['notice']}; {text}" if data.get("notice") else text
+
+
+def _with_stops(data: dict[str, Any], nav: Navigation) -> dict[str, Any]:
+    """Tell the model, and the audit record, about requests that were stopped without the action
+    failing (a page that tried to leave by itself while nobody was looking)."""
+    if nav.stopped:
+        data["stopped"] = stopped_data(nav.stopped)
+        data["stopped_note"] = stopped_text(nav.stopped)
+        _note(data, stopped_text(nav.stopped))
+    return data
 
 
 # --- text in pieces ------------------------------------------------------------------------
@@ -147,6 +175,15 @@ def piece(text: str, start: int, find: str | None) -> dict[str, Any]:
     return out
 
 
+def _elsewhere(data: dict[str, Any], url: str) -> dict[str, Any]:
+    """The page is on a site the owner has not approved: the model learns the site and the start
+    of the address (once, here, inside the untrusted data), never the query, and no text."""
+    data["url"] = shown_address(url)
+    data["text"] = None
+    data["note"] = unapproved(url)
+    return data
+
+
 def _page_data(
     ctx: ToolContext,
     session: BrowserSession,
@@ -155,25 +192,38 @@ def _page_data(
     find: str | None = None,
     status: int | None = None,
     requested: str | None = None,
+    nav: Navigation | None = None,
+    ran: bool = False,
 ) -> dict[str, Any]:
     """What the model gets about the page the browser is on *now*: its text if the site is
-    approved, otherwise only the site and address."""
+    approved, otherwise only the site and address. `ran`: an action (a click) has run, so a page
+    that leaves the approved site during the read is an answer, not a failure (A109)."""
     web = _web(ctx)
     state = session.state()
     data: dict[str, Any] = {"status": status}
+    if nav is not None:
+        _with_stops(data, nav)
     if requested is not None:
         data["requested_site"] = requested
     addr = live_address(state.url)
     data["site"] = addr.host if addr else None
     if addr is None or host_key(addr.host) not in web.approved:
-        # Not approved: the model learns the site and the start of the address (once, here,
-        # inside the untrusted data), never the query, and no text.
-        data["url"] = shown_address(state.url)
-        data["text"] = None
-        data["note"] = unapproved(state.url)
-        return data
+        return _elsewhere(data, state.url)
     data["url"] = state.url if len(state.url) <= URL_SHOWN else state.url[:URL_SHOWN] + "..."
-    content = session.read_text(host_key(addr.host), _timeout(ctx))
+    try:
+        content = session.read_text(host_key(addr.host), _timeout(ctx))
+    except ToolError:
+        if not ran:
+            raise
+        # The page may have left the approved site while it was read (a click whose form was
+        # submitted by a script a moment later). Then the answer is the same as for any page on
+        # another site, not a failure: the action itself ran (A109).
+        now = session.state().url
+        gone = live_address(now)
+        if gone is not None and host_key(gone.host) in web.approved:
+            raise
+        data["site"] = gone.host if gone else None
+        return _elsewhere(data, now)
     data["title"] = content.title
     return data | piece(content.text, start, find)
 
@@ -190,8 +240,24 @@ def _open(args: OpenArgs, ctx: ToolContext) -> dict[str, Any]:
     recheck(args, ctx.decided, web)
     address = check_url(args.url)
     session = web.open_session()
-    state = session.goto(address.url, _timeout(ctx))
-    return _page_data(ctx, session, status=state.status, requested=host_key(address.host))
+    return _go(ctx, session, address.url, host_key(address.host))
+
+
+def _go(ctx: ToolContext, session: BrowserSession, url: str, site: str) -> dict[str, Any]:
+    """Open an address the owner approved. A redirect to another site is stopped before it is
+    sent (D39): then the page is not on `site` and the model is told which site it was."""
+    before = session.take_navigation()  # what the page tried earlier: told, not this step's
+    try:
+        state = session.goto(url, _timeout(ctx))
+    except ToolError as e:  # a stop explains the failure better than "could not load"
+        nav = _join(before, session.take_navigation())
+        raise (_stop_error(nav) if nav.stopped else e) from None
+    nav = session.take_navigation()
+    both = _join(before, nav)
+    data = _page_data(ctx, session, status=state.status, requested=site, nav=both)
+    if nav.stopped and (data["site"] is None or host_key(data["site"]) != site):
+        raise _stop_error(nav)
+    return data
 
 
 def _describe_open(args: OpenArgs, paths: Mapping[str, str]) -> list[str]:
@@ -224,8 +290,7 @@ def _follow_link(args: FollowLinkArgs, ctx: ToolContext) -> dict[str, Any]:
     # Open the address the owner approved: the third line of the identity (no second lookup).
     approved = ctx.decided["ref"].split("\n")[2].removeprefix("address: ")
     address = check_url(approved, limit=MAX_LINK)
-    state = session.goto(address.url, _timeout(ctx))
-    return _page_data(ctx, session, status=state.status, requested=host_key(address.host))
+    return _go(ctx, session, address.url, host_key(address.host))
 
 
 def _describe_follow_link(args: FollowLinkArgs, paths: Mapping[str, str]) -> list[str]:
@@ -248,7 +313,8 @@ def _read(args: ReadArgs, ctx: ToolContext) -> dict[str, Any]:
         current_page(_web(ctx))
     except WebDenied as e:
         raise ToolError(e.reason, denied=True) from None
-    return _page_data(ctx, _session(ctx), start=args.start, find=args.find)
+    session = _session(ctx)
+    return _page_data(ctx, session, start=args.start, find=args.find, nav=session.take_navigation())
 
 
 def _describe_read(args: ReadArgs, paths: Mapping[str, str]) -> list[str]:
@@ -304,7 +370,7 @@ def _fill(args: FillArgs, ctx: ToolContext) -> dict[str, Any]:
                 "read_back": info.selected_text if info.tag == "select" else info.value,
             }
         )
-    return {"filled": done}
+    return _with_stops({"filled": done}, session.take_navigation())
 
 
 def _verify_fill(args: FillArgs, data: dict[str, Any], ctx: ToolContext) -> Verification:
@@ -340,8 +406,24 @@ def _click(args: ClickArgs, ctx: ToolContext) -> dict[str, Any]:
     web = _web(ctx)
     recheck(args, ctx.decided, web)
     session = _session(ctx)
-    session.click(args.ref, _timeout(ctx))
-    return _page_data(ctx, session)
+    before = session.take_navigation()  # a page that moved by itself during the prompt: not ours
+    try:
+        session.click(args.ref, _timeout(ctx))
+    except ToolError as e:
+        nav = _join(before, session.take_navigation())
+        raise (_stop_error(nav) if nav.stopped else e) from None
+    nav = session.take_navigation()
+    if nav.stopped:  # the click ran, but where it led was not approved
+        raise _stop_error(_join(before, nav))
+    data = _page_data(ctx, session, nav=before, ran=True)
+    if data.get("text") is None:  # it left the approved site: say that the click did happen
+        data["note"] = (
+            f"{data.get('note', '')}. The click ran and this page is where it led: do not click "
+            "again to retry"
+        )
+    if notice := click_notice(nav.opened, web.click_urls):  # D41: right site, other address
+        _note(data, notice)
+    return data
 
 
 def _no_check(args: Any, data: dict[str, Any], ctx: ToolContext) -> Verification | None:
@@ -409,7 +491,9 @@ def register(registry: ToolRegistry) -> None:
         Tool(
             "browser.click",
             "Click an element by its ref from browser.read, for example a submit button. The "
-            "user is asked every time. Use browser.follow_link for links.",
+            "user is asked every time. Use browser.follow_link for links: a click never opens a "
+            "new window or tab, and it may only lead to the site the user approved in the "
+            "question (or one already approved).",
             ClickArgs,
             RiskTier.R3,
             _click,

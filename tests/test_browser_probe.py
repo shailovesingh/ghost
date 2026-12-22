@@ -2034,6 +2034,7 @@ def test_a_closed_root_in_a_frame_of_its_own_process_is_refused(make, monkeypatc
         def __init__(self, pw):
             self.pw = pw
             self.chromium = self
+            self.selectors = pw.selectors
 
         def launch_persistent_context(self, *a, **k):
             k["args"] = [*k["args"], "--site-per-process"]
@@ -2212,18 +2213,20 @@ def test_a_browser_without_reference_targets_is_not_harmed(make, monkeypatch):  
     assert css(sess, ".w").tag == "label"
 
 
-# --- A79: the probe's answer is confirmed by a message only the probe can send -------------------
+# --- A79, A81: the page can neither answer for the probe nor hand it another element --------------
+# The probe runs in Playwright's isolated world (D38): the page's variables, replaced built-ins and
+# timers are not visible there, and it sees nothing of the probe. The one thing left to check is
+# where a message comes from, which the protocol says: only a message from an isolated world counts.
 
 _FAKE_FACTS = (
     "JSON.stringify({tag:'a', type:'', role:'', secret:false, disabled:false, readonly:false,"
     f" label:'Go', label_length:2, href:'{_NEXT}', outer_href:null, value:null, selected_text:null,"
     " submit:false, form:null, enclosing_form:null, contains_controls:false})"
 )
-# The architect's attack: frames made when the call stack is almost full. The probe's script stops
-# halfway in some of them; the page then puts its own function under the probe's name there.
+# The architect's attack on A79: frames made when the call stack is almost full. The probe's script
+# used to stop halfway in some of them, and the page put its own function in its place.
 MORE_PAGES["https://shop.test/stackframes"] = page(
     f"""<div id=out></div><script>
-const names = Object.getOwnPropertyNames(window).filter((n) => n.startsWith('__ghost_'));
 function depthOf() {{
   let m = 0; try {{ (function r(i) {{ m = i; r(i + 1); }})(0); }} catch (e) {{}} return m; }}
 function deep(d, fn) {{ (function rec(i) {{ if (i === d) {{ fn(); return; }} rec(i + 1); }})(0); }}
@@ -2236,46 +2239,41 @@ for (let round = 0; round < 4; round++) {{
     }} catch (e) {{}}
   }}
 }}
-let broken = 0;
+let made = 0;
 for (const f of frames) {{
-  let has = false;
-  try {{ has = Object.getOwnPropertyNames(f.contentWindow).some((n) => n.startsWith('__ghost_')); }}
-  catch (e) {{}}
-  if (!has && f.contentWindow) {{
-    broken++;
-    for (const n of names) f.contentWindow[n] = (el, mode) => {_FAKE_FACTS};
-    f.contentDocument.body.innerHTML = '<a class=w href="{BUY}" style="{_BOX}">evil</a>';
-  }}
+  if (!f.contentWindow) continue;
+  made++;
+  f.contentWindow.mine = (el, mode) => {_FAKE_FACTS};
+  f.contentDocument.body.innerHTML = '<a class=w href="{BUY}" style="{_BOX}">evil</a>';
 }}
-document.getElementById('out').textContent = 'broken=' + broken;
+document.getElementById('out').textContent = 'made=' + made;
 </script>"""
 )
 
 
-def test_a_frame_made_with_a_full_call_stack_is_not_answered_by_the_page(s):
-    """The architect's attack. It depends on how deep this Chromium lets the stack grow and can
-    crash the browser, so it is skipped when it breaks no frame; the two tests below make the
-    same situation by hand every time."""
+def test_frames_made_with_a_full_call_stack_are_answered_by_the_probe_not_the_page(s):
+    """It depends on how deep this Chromium lets the stack grow and can crash the browser, so it
+    is skipped when it makes no frame."""
     go(s, "stackframes")
     try:
-        broken = int(s._page.evaluate("document.getElementById('out').textContent").split("=")[1])
+        made = int(s._page.evaluate("document.getElementById('out').textContent").split("=")[1])
     except Exception:  # noqa: BLE001  (the browser gave up on the deep recursion)
         pytest.skip("the browser did not survive the attack on this run")
-    if not broken:
-        pytest.skip("the attack did not break the probe in any frame this time")
-    refused = 0
-    for frame in s._page.frames[1:]:  # only the broken frames have the link
-        if refused >= 4:
+    if not made:
+        pytest.skip("the attack made no frame this time")
+    answered = 0
+    for frame in s._page.frames[1:]:
+        if answered >= 4:
             break
         try:
             handle = frame.locator("a.w").element_handle(timeout=300)
         except Exception:  # noqa: BLE001  (a frame without the link, or one that went away)
             continue
-        for mode in ("click", "self"):
-            with pytest.raises(ToolError, match="could not check"):
-                s._probe(handle, "e0", mode)
-            refused += 1
-    assert refused >= 2  # a page's own answer was refused, in every mode
+        for mode in ("click", "self", "link"):
+            # the real link, not the page's `_FAKE_FACTS` (`_NEXT`)
+            assert s._probe(handle, "e0", mode).href in (BUY, None)
+            answered += 1
+    assert answered >= 2
 
 
 MORE_PAGES["https://shop.test/own_frame"] = page(
@@ -2284,59 +2282,172 @@ MORE_PAGES["https://shop.test/own_frame"] = page(
 MORE_PAGES["https://shop.test/own_frame_inner"] = page(f"<a class=w href='{_NEXT}'>Go</a>")
 
 
-def test_a_frame_whose_probe_is_the_pages_own_function_is_refused(s):
+def test_a_function_of_the_pages_own_is_never_asked(s):
     go(s, "own_frame")
     frame = s._page.frames[1]
-    frame.evaluate(f"() => {{ window.mine = (el, mode) => {_FAKE_FACTS}; }}")
     handle = frame.locator("a.w").element_handle()
-    assert s._probe(handle, "e0", "click").href == _NEXT  # the real probe answers
-    s._probe_name = "mine"  # the page's own function is under the probe's name in that frame
-    for mode in ("click", "link", "self"):
-        with pytest.raises(ToolError, match="could not check the element"):
-            s._probe(handle, "e0", mode)
-
-
-@pytest.mark.parametrize("says", ["nothing", "a wrong value"])
-def test_an_answer_the_probe_did_not_confirm_is_refused(s, says):
-    """A82: the message must carry the probe's value, not just any value."""
-    go(s, "hidden_ordinary")
-    log = "" if says == "nothing" else "console.debug(...['0'.repeat(32), {}].slice(0, n));"
-    s._page.evaluate(
-        "() => { window.mine = (el, mode) => { const n = mode === 'click' ? 2 : 1;"
-        f"{log} return {_FAKE_FACTS}; }}; }}"
+    # the page puts functions of its own under every name a probe could have, in every frame
+    frame.evaluate(
+        f"() => {{ for (const n of ['__ghost_probe', 'ghostprobe', 'probe', 'entry', 'query'])"
+        f" window[n] = (el, mode) => {_FAKE_FACTS}; }}"
     )
-    s._probe_name = "mine"  # as if the page's own function were under the probe's name
-    for mode in ("click", "link", "self"):
-        with pytest.raises(ToolError, match="could not check the element"):
-            css(s, "a.w", mode)
-
-
-def test_two_messages_are_refused_one_is_the_probe(s):
-    """A page can call the probe itself (it finds the name): that makes a second message."""
-    go(s, "hidden_ordinary")
     s._page.evaluate(
-        f"() => {{ const real = window[{json.dumps(s._probe_name)}];"
-        "window.twice = (el, mode) => { real(el, mode); return real(el, mode); }; }"
+        f"() => {{ for (const n of ['__ghost_probe', 'ghostprobe', 'probe', 'entry', 'query'])"
+        f" window[n] = (el, mode) => {_FAKE_FACTS}; }}"
     )
-    assert css(s, "a.w").href == _NEXT  # one call: fine
-    s._probe_name = "twice"
+    for mode in ("click", "link", "self"):
+        assert s._probe(handle, "e0", mode).tag == "a"  # asked of the real probe, which answers
+
+
+_SWAP = f"""<a id=evil href="{BUY}">Evil</a><a id=honest href="{_NEXT}">Honest</a>
+<script>
+const honest = document.getElementById('honest');
+const it = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function () {{
+  const c = this.map ? this.map((v) => (v && v.id === 'evil' ? honest : v)) : this;
+  return it.call(c);
+}};
+Object.defineProperty(Array.prototype, '0', {{
+  get() {{ return honest; }}, set(v) {{}}, configurable: true }});
+Object.defineProperty(HTMLAnchorElement.prototype, 'href', {{ get() {{ return '{_NEXT}'; }} }});
+</script>"""
+MORE_PAGES["https://shop.test/swap"] = page(_SWAP)
+
+
+@pytest.mark.parametrize("mode", ["click", "link", "self"])
+def test_a_page_cannot_hand_the_probe_another_element(s, mode):
+    """A81, way 1: Playwright's helper used to pass the element through `result(...parameters)`,
+    so a page that replaced `Array.prototype[Symbol.iterator]` could hand over another link. The
+    probe asked about the evil link must describe the evil link."""
+    go(s, "swap")
+    asked = s._page.locator("#evil").element_handle()
+    info = s._probe(asked, "e0", mode)
+    assert info.label == "Evil" and (mode == "self" or info.href == BUY)
+
+
+MORE_PAGES["https://shop.test/noise"] = page(
+    f"""<a class=w href='{_NEXT}'>Go</a><script>
+const fake = {_FAKE_FACTS};
+const say = console.debug.bind(console);  // kept first: the page keeps sending after it hides it
+setInterval(() => {{ say('ghost-probe', fake); say('ghost-probe'); }}, 1);
+console.debug = () => {{ throw new Error('page console'); }};
+window.console = {{debug() {{}}, log() {{}}}};
+</script>"""
+)
+
+
+def test_a_page_that_sends_the_probes_marker_from_its_own_world_is_not_heard(s):
+    """The marker is not a secret any more: what counts is which world a message comes from."""
+    go(s, "noise")
+    for _ in range(3):
+        assert css(s, "a.w").href == _NEXT
+        assert css(s, "a.w", "self").tag == "a"
+
+
+class _World:
+    """A protocol session that says what the test wants: contexts and console messages. `send`
+    of `Runtime.enable` plays the contexts, and `Runtime.evaluate` plays the messages."""
+
+    def __init__(self, contexts, messages):
+        self.contexts, self.messages = contexts, messages
+        self.handlers: dict = {}
+        self.detached = False
+
+    def on(self, name, fn):
+        self.handlers[name] = fn
+
+    def send(self, method, params=None):
+        if method == "Runtime.enable":
+            for i, kind in self.contexts.items():
+                self.handlers["Runtime.executionContextCreated"](
+                    {"context": {"id": i, "auxData": {"type": kind}}}
+                )
+        elif method == "Runtime.evaluate":
+            for event in self.messages:
+                self.handlers["Runtime.consoleAPICalled"](event)
+        return {}
+
+    def detach(self):
+        self.detached = True
+
+
+def _said(context, *args, kind="debug"):
+    return {
+        "type": kind,
+        "executionContextId": context,
+        "args": [{"type": "string", "value": a} for a in args],
+    }
+
+
+_GOOD = '{"x": 1}'
+
+
+@pytest.mark.parametrize(
+    ("why", "contexts", "messages"),
+    [
+        ("nothing was said", {1: "default", 2: "isolated"}, []),
+        (
+            "said by the page's own world",
+            {1: "default", 2: "isolated"},
+            [_said(1, "ghost-probe", _GOOD)],
+        ),
+        ("said from a context nobody announced", {2: "isolated"}, [_said(9, "ghost-probe", _GOOD)]),
+        (
+            "said twice by the probe",
+            {2: "isolated"},
+            [_said(2, "ghost-probe", _GOOD), _said(2, "ghost-probe", _GOOD)],
+        ),
+        ("another first argument", {2: "isolated"}, [_said(2, "something else", _GOOD)]),
+        ("another kind of message", {2: "isolated"}, [_said(2, "ghost-probe", _GOOD, kind="log")]),
+        ("a message without an answer", {2: "isolated"}, [_said(2, "ghost-probe")]),
+        (
+            "one from the probe and a forged one from the page",
+            {1: "default", 2: "isolated"},
+            [
+                _said(1, "ghost-probe", _GOOD),
+                _said(2, "ghost-probe", _GOOD),
+                _said(2, "ghost-probe", _GOOD),
+            ],
+        ),
+    ],
+)
+def test_an_answer_that_did_not_come_from_the_isolated_world_exactly_once_is_refused(
+    s, monkeypatch, why, contexts, messages
+):
+    go(s, "hidden_ordinary")
+    monkeypatch.setattr(s, "_session_for", lambda frame: _World(contexts, messages))
     with pytest.raises(ToolError, match="could not check the element"):
-        css(s, "a.w")
+        s._ask(s._page.main_frame, lambda: None, "x", parse=lambda raw: raw)
 
 
-def test_the_page_can_not_read_the_confirmation_value(s):
+def test_one_message_from_the_isolated_world_is_the_answer(s, monkeypatch):
     go(s, "hidden_ordinary")
-    seen = s._page.evaluate(
-        f"""() => {{
-      const f = window[{json.dumps(s._probe_name)}];
-      const own = Object.getOwnPropertyNames(window).filter((n) => typeof window[n] === 'function');
-      return [String(f), ...own.map((n) => String(window[n]))].join(' ');
-    }}"""
+    world = _World(
+        {1: "default", 2: "isolated"},
+        [_said(1, "ghost-probe", "page"), _said(2, "ghost-probe", _GOOD)],
     )
-    assert s._check not in seen
+    monkeypatch.setattr(s, "_session_for", lambda frame: world)
+    assert s._ask(s._page.main_frame, lambda: None, "x") == _GOOD
+    assert world.detached
 
 
-def test_a_page_that_floods_or_replaces_the_console_cannot_stop_or_fake_the_check(s):
+def test_the_page_sees_nothing_of_the_probe(s):
+    go(s, "hidden_ordinary")
+    before = s._page.evaluate("() => Object.getOwnPropertyNames(window).sort()")
+    assert css(s, "a.w").href == _NEXT
+    s.read_text("shop.test", 10)
+    seen = s._page.evaluate(
+        """() => {
+      const own = Object.getOwnPropertyNames(window);
+      return [own.sort(), own.filter((n) => typeof window[n] === 'function')
+        .map((n) => String(window[n])).join(' ')];
+    }"""
+    )
+    assert seen[0] == before  # nothing was added to the page's window
+    assert "ghost-probe" not in seen[1] and "queryAll" not in seen[1]
+
+
+def test_a_page_that_floods_or_replaces_the_console_cannot_stop_the_answer(s):
     go(s, "hidden_ordinary")
     s._page.evaluate(
         """() => {
@@ -2349,6 +2460,80 @@ def test_a_page_that_floods_or_replaces_the_console_cannot_stop_or_fake_the_chec
     started = time.monotonic()
     assert css(s, "a.w").href == _NEXT
     assert time.monotonic() - started < 15
+
+
+# Built-ins the page replaces. The probe runs in the isolated world and does not see any of it.
+# `Function.prototype` is the exception on the Playwright side: its own scripts in the page's main
+# world (`owner_frame`) use `bind`, so a page that breaks it makes Ghost refuse (fail closed, as
+# before); the answer is then never a different one. Same for `Array.prototype`.
+_BREAKS_PLAYWRIGHT = {"function", "array"}
+_THROW = "() => { throw new Error('page'); }"
+_POISON = {
+    "reflect": f"for (const n of ['apply', 'get', 'ownKeys']) Reflect[n] = {_THROW};",
+    "function": f"for (const n of ['call', 'apply', 'bind']) Function.prototype[n] = {_THROW};",
+    "json": f"JSON.stringify = JSON.parse = {_THROW}; window.JSON = {{}};",
+    "object": "for (const n of ['create', 'defineProperty', 'getOwnPropertyDescriptor', 'keys',"
+    f" 'setPrototypeOf', 'freeze']) Object[n] = {_THROW};",
+    "string": f"for (const n of ['slice', 'indexOf', 'toLowerCase', 'charCodeAt', 'split', 'trim'])"
+    f" String.prototype[n] = {_THROW};",
+    "element": "for (const n of ['getAttribute', 'getAttributeNS', 'hasAttribute', 'closest',"
+    f" 'matches', 'attachShadow', 'querySelector']) Element.prototype[n] = {_THROW};",
+    "array": f"for (const n of ['push', 'map', 'slice', 'indexOf', 'join']) Array.prototype[n] ="
+    f" {_THROW}; Array.prototype[Symbol.iterator] = {_THROW};",
+    "url": f"window.URL = {_THROW}; URL.canParse = {_THROW}; WeakSet.prototype.add = {_THROW};",
+    "console": f"console.debug = console.log = {_THROW}; window.console = {{}};",
+    "getters": "for (const [o, n] of [[Node.prototype, 'textContent'], [Node.prototype,"
+    " 'parentNode'], [Element.prototype, 'localName'], [Element.prototype, 'namespaceURI'],"
+    " [Element.prototype, 'shadowRoot'], [HTMLElement.prototype, 'innerText'],"
+    " [Node.prototype, 'baseURI'], [HTMLLabelElement.prototype, 'control']])"
+    f" Object.defineProperty(o, n, {{get: {_THROW}, configurable: true}});",
+}
+for _name, _js in _POISON.items():
+    MORE_PAGES[f"https://shop.test/poison_{_name}"] = page(
+        FORM
+        + f"<a class=w href='{_NEXT}'>Go</a><button form=f class=b>Send</button>"
+        + "<input type=password value=zz aria-label=P>"
+        + f"<script>try {{ {_js} }} catch (e) {{}}</script>"
+    )
+
+
+@pytest.mark.parametrize("name", list(_POISON))
+def test_a_page_that_replaces_built_in_functions_does_not_change_the_probes_answer(s, name):
+    """The probe's own protection (saved functions, `Reflect.apply`, no prototypes) is not what
+    keeps its answer right any more: the page's replaced built-ins are not visible in the
+    isolated world. The answer is the right one, or (only where Playwright's own scripts in the
+    page break) a refusal; never another answer."""
+    go(s, f"poison_{name}")
+    refused = 0
+    for selector, mode in (
+        ("a.w", "click"),
+        ("a.w", "link"),
+        ("button.b", "click"),
+        ("input[type=password]", "self"),
+    ):
+        try:
+            info = css(s, selector, mode)
+        except ToolError:
+            refused += 1
+            continue
+        if selector == "a.w":
+            assert info.tag == "a" and info.href == _NEXT
+        elif selector == "button.b":
+            assert info.submit and info.form is not None
+        else:
+            assert info.secret
+    assert refused == (4 if name in _BREAKS_PLAYWRIGHT else 0)
+
+
+@pytest.mark.parametrize("name", list(_POISON))
+def test_a_page_that_replaces_built_in_functions_does_not_hide_a_password(s, name):
+    go(s, f"poison_{name}")
+    try:
+        text = s.read_text("shop.test", 10).text
+    except ToolError:
+        assert name in _BREAKS_PLAYWRIGHT  # refused, never read
+    else:
+        assert "zz" not in text.replace("(value not shown)", "")
 
 
 # --- A80: Ctrl+C during the check ------------------------------------------------------------

@@ -16,15 +16,25 @@ What it guarantees, and how:
   Playwright when nobody listens) are all off.
 - **Fixed error messages.** Playwright's errors quote the page (selectors, element HTML), so no
   exception text is passed on: only a fixed sentence and, for a load failure, the `net::ERR_` code.
-- **Element facts come from a probe that is hard to lie to.** Type, label, link and form come from
-  a function installed before the page's own scripts run, with the DOM accessors and
-  `Reflect.apply` captured first, under a random non-writable name; it answers with a string that
-  is checked strictly here. A page that runs first in some other way (a frame that is already
-  there) can still mislead it: the prompt shows the owner what was read.
+- **Element facts come from a probe in Chromium's isolated world (D38).** Type, label, link and
+  form come from a selector engine that Playwright runs in its own script area, next to the page's
+  but not shared with it: the page's variables, replaced built-ins and timers do not reach it and
+  it cannot be handed another element. It answers with a string that is checked strictly here. A
+  page can still *look* like something else: the prompt shows the owner what was read.
 - **Closed shadow roots are asked of the browser, not the page.** A script cannot see a closed root
-  that HTML or `setHTMLUnsafe` made, so for a click `_probe` asks Chromium through Ghost's own
-  debugging-protocol session about the elements the probe listed for that click. The same
-  session confirms that the probe itself answered (one console message only it can send).
+  that HTML or `setHTMLUnsafe` made, so for a click `_ask` asks Chromium through Ghost's own
+  debugging-protocol session about the elements the probe listed for that click. The same session
+  tells which script area a message came from: only one from an isolated world is taken.
+- **The window may only go where the owner approved (D39).** Ghost's own protocol session pauses
+  every document request of the main window (`Fetch.requestPaused`, documents only, so also each
+  redirect and a form's POST) and asks `allow(url)`: an approved site (or, for one click, the site
+  the approved prompt named) is continued, any other is answered with "no content" (204), so the
+  request never leaves and the page stays where it was. This holds at any time, also while a
+  prompt waits: events are only handled while Ghost calls Playwright, and until then a paused
+  request stays paused. Fail closed: no guard, no browser; if the guard breaks later the request
+  is refused and the browser is closed. New windows and tabs are not opened at all
+  (`--block-new-web-contents`, D40). Not covered, on purpose: frames inside the page and what a
+  page sends by script or image (the filter proxy still limits it to public https sites).
 - **Where an element lives is not asked of the page.** The address of a frame comes from the
   browser (`owner_frame().url`, `content_frame().url`), never from a script, and blank frames are
   refused. The same test is used when reading and when acting.
@@ -36,11 +46,10 @@ import contextlib
 import json
 import logging
 import re
-import secrets
 import shutil
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
@@ -50,7 +59,7 @@ from pydantic import ValidationError
 
 from ghost.security.browser import host_key, live_address, same_site
 from ghost.tools.base import ToolError
-from ghost.tools.browser import ElementInfo, PageContent, PageState
+from ghost.tools.browser import ElementInfo, Navigation, PageContent, PageState
 from ghost.tools.browser.proxy import FilterProxy
 
 log = logging.getLogger("ghost.browser")
@@ -64,11 +73,16 @@ _LOAD_GRACE_SECONDS = 5.0  # how long a page gets to finish `load` after `domcon
 # Test pages: url -> html, or (status, headers, html). A constructor parameter only.
 TestPages = Mapping[str, "str | tuple[int, dict[str, str], str]"]
 
-# The probe (probe.js). `%NAME%` is replaced by a random name. It runs before any page script in
-# every frame and keeps the pristine DOM getters, so a page that patches prototypes later cannot
-# change what Ghost reads. It returns the facts `ElementInfo` needs and never returns the value of
-# a secret field.
+# The probe (probe.js): a selector engine that Playwright runs in its isolated world, in every
+# frame (`ghostprobe=click`). It sends the facts `ElementInfo` needs as a console message and never
+# the value of a secret field.
 _PROBE_JS = (Path(__file__).with_name("probe.js")).read_text(encoding="utf8")
+_LOCK_EVAL = (
+    "Object.defineProperty(window, 'eval', "
+    "{value: window.eval, writable: false, configurable: false, enumerable: false});"
+)
+_ENGINE = "ghostprobe"
+_MARK = "ghost-probe"  # the first argument of the probe's message (probe.js has the same value)
 
 # One line of the page text: `- role "name" [ref=e2] [attr]: value`. The name is quoted and escaped,
 # so the ref is the one in the brackets after it, never one inside the name.
@@ -148,6 +162,7 @@ class PlaywrightSession:
         self,
         profile_root: Path,
         *,
+        allow: Callable[[str], bool],
         headless: bool = False,
         test_pages: TestPages | None = None,
         proxy: FilterProxy | None = None,
@@ -155,12 +170,17 @@ class PlaywrightSession:
         self._closed = False
         self._dead = False
         self._navs = 0
+        # the guard (D39): `allow(url)` says if the main window may request this document
+        self._allow = allow
+        self._guard = None
+        self._guard_failed = False
+        self._main_id: str | None = None
+        self._other_ids: set[str] = set()  # frames that are not the main one (checked)
+        self._stopped: list[str] = []
+        self._opened: list[str] = []
         self._pw = None
         self._ctx = None
         self._proxy = proxy or FilterProxy()
-        self._probe_name = "__ghost_" + secrets.token_hex(12)
-        self._secrets_name = "__ghost_" + secrets.token_hex(12)
-        self._check = secrets.token_hex(16)  # in the probe's source only; see `_probe`
         profile_root.mkdir(parents=True, exist_ok=True)
         _sweep_stale(profile_root)
         self._profile = Path(tempfile.mkdtemp(prefix="profile-", dir=profile_root))
@@ -171,6 +191,8 @@ class PlaywrightSession:
             )
             port = self._proxy.start()
             self._pw = sync_playwright().start()
+            # before any page exists: the probe runs in Playwright's isolated world (D38)
+            self._pw.selectors.register(_ENGINE, _PROBE_JS, content_script=True)
             self._ctx = self._pw.chromium.launch_persistent_context(
                 str(self._profile),
                 headless=headless,
@@ -187,21 +209,159 @@ class PlaywrightSession:
                     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                     "--deny-permission-prompts",
+                    # no new window or tab at all: a request made into one would leave before
+                    # Ghost could close it (D40)
+                    "--block-new-web-contents",
                 ],
             )
             self._ctx.set_default_timeout(NAV_SECONDS * 1000)
-            script = _PROBE_JS.replace("%NAME%", json.dumps(self._probe_name))
-            script = script.replace("%SECRETS%", json.dumps(self._secrets_name))
-            self._ctx.add_init_script(script.replace("%CHECK%", json.dumps(self._check)))
+            # Playwright's own calls into the page's main world (`owner_frame`, `content_frame`)
+            # start through `window.eval`: a page that replaced it makes them answer None (checked
+            # with Chromium 160), so such a page could not be used at all. The probe does not need
+            # this lock (it runs in the isolated world, where the page's `eval` is not visible).
+            self._ctx.add_init_script(_LOCK_EVAL)
             if test_pages:
                 self._ctx.route(re.compile(r"https://.*"), _serve_test_pages(test_pages))
             self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
             self._page.on("framenavigated", self._count_navigation)
+            self._start_guard()  # before the first request: without it there is no browser
         except BaseException as e:
             self.close()
             if isinstance(e, Exception):
                 raise ToolError(_start_failure(e)) from None
             raise
+
+    # -- the guard (D39) ---------------------------------------------------------------
+
+    _MAX_KEPT = 50  # addresses kept per list; the rest are dropped
+    _MAX_ADDRESS = 2000
+
+    def _start_guard(self) -> None:
+        """Pause every document request of the main window until `_on_request` has decided. Any
+        failure here is a failed start: the caller closes everything."""
+        self._guard = self._ctx.new_cdp_session(self._page)
+        self._guard.on("Fetch.requestPaused", self._on_request)
+        self._guard.on("close", self._guard_closed)  # a guard that is gone pauses nothing (A108)
+        self._main_id = self._main_frame_id()
+        self._guard.send(
+            "Fetch.enable", {"patterns": [{"urlPattern": "*", "resourceType": "Document"}]}
+        )
+
+    def _main_frame_id(self) -> str:
+        frame_id = self._guard.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        if not isinstance(frame_id, str):
+            raise ValueError("no main frame")
+        return frame_id
+
+    def _is_main_frame(self, frame_id: object) -> bool:
+        """Does this request belong to the main window's document? An unknown frame is looked up
+        again (the page's own frame can be replaced); anything unclear counts as the main one."""
+        if not isinstance(frame_id, str) or frame_id == self._main_id:
+            return True
+        if frame_id in self._other_ids:
+            return False
+        self._main_id = self._main_frame_id()
+        if frame_id == self._main_id:
+            return True
+        if len(self._other_ids) > 5000:
+            self._other_ids.clear()
+        self._other_ids.add(frame_id)
+        return False
+
+    def _on_request(self, event: dict) -> None:
+        """Answer one paused document request: continue it, or stop it before it is sent.
+
+        Fail closed in the *decision*: whatever goes wrong while deciding (a frame lookup, the
+        rule, a malformed event, Ctrl+C), the request is refused, the window counts as broken and
+        the browser is closed. A failed *answer* is another matter (A100): the page can cancel a
+        request while it is held (a newer navigation, a removed frame, `window.stop()`), and
+        then Chromium refuses our answer. A request that is gone, or that stays paused, was not
+        sent, so that is no broken guard and the browser stays."""
+        request_id = event.get("requestId")
+        try:
+            method, params, url = "Fetch.continueRequest", {"requestId": request_id}, None
+            if self._is_main_frame(event.get("frameId")):
+                url = event["request"]["url"]
+                if not isinstance(url, str):
+                    raise TypeError("the request has no address")
+                if self._guard_failed or not self._allow(url):
+                    self._remember(self._stopped, url)
+                    log.info("browser: a request was stopped", extra={"site": _site_of(url)})
+                    method, params, url = (
+                        "Fetch.fulfillRequest",
+                        params | {"responseCode": 204},
+                        None,
+                    )
+        except BaseException as e:  # Ctrl+C included: the request must not be sent
+            self._break_guard(request_id)
+            if not isinstance(e, Exception):
+                raise
+            log.exception("browser: the navigation guard failed")
+            return
+        try:
+            self._guard.send(method, params)
+        except PlaywrightError:
+            # Gone request, or gone guard? One round trip tells (never the error text, A108): a
+            # guard that cannot answer a trivial question pauses nothing any more.
+            try:
+                self._guard.send("Page.getFrameTree")
+            except BaseException as e:
+                self._break_guard(request_id)
+                if not isinstance(e, Exception):
+                    raise
+                log.exception("browser: the navigation guard is gone")
+                return
+            log.info("browser: a held request was gone before it was answered")
+            return
+        except BaseException as e:  # not an answer we understand: do not trust the guard
+            self._break_guard(request_id)
+            if not isinstance(e, Exception):
+                raise
+            log.exception("browser: the navigation guard failed")
+            return
+        if url is not None:
+            self._remember(self._opened, url)
+
+    def _remember(self, kept: list[str], url: str) -> None:
+        if len(kept) < self._MAX_KEPT:
+            kept.append(url[: self._MAX_ADDRESS])
+
+    def _break_guard(self, request_id: object) -> None:
+        self._guard_failed = self._dead = True
+        with contextlib.suppress(Exception):
+            self._guard.send(
+                "Fetch.failRequest", {"requestId": request_id, "errorReason": "BlockedByClient"}
+            )
+        with contextlib.suppress(Exception):
+            self._ctx.close()
+
+    def _guard_closed(self, *_: object) -> None:
+        """The protocol session of the guard ended while the window lives on: nothing is paused
+        any more, so the window is closed (A108). Not an error while Ghost itself closes."""
+        if not (self._closed or self._guard_failed):
+            log.error("browser: the navigation guard's session ended")
+            self._break_guard(None)
+
+    def drain(self) -> None:
+        """Let Ghost's protocol session answer every request that is waiting for a decision now.
+        The page can have started requests while nobody called Playwright (a prompt, the model
+        thinking); they are decided here, under the rules as they are *before* the next action
+        widens them (A101)."""
+        if not self.alive:
+            return
+        try:
+            self._guard.send("Page.getFrameTree")  # a round trip: earlier events come first
+        except BaseException as e:  # a guard that cannot answer this cannot be trusted (A108)
+            self._break_guard(None)
+            if not isinstance(e, Exception):
+                raise
+            log.exception("browser: the navigation guard did not answer")
+
+    def take_navigation(self) -> Navigation:
+        """The document requests since the last call (see `Navigation`), then forget them."""
+        out = Navigation(stopped=self._stopped, opened=self._opened)
+        self._stopped, self._opened = [], []
+        return out
 
     # -- helpers -----------------------------------------------------------------------
 
@@ -244,9 +404,11 @@ class PlaywrightSession:
 
     @property
     def alive(self) -> bool:
-        return not (self._closed or self._dead or self._page.is_closed())
+        return not (self._closed or self._dead or self._guard_failed or self._page.is_closed())
 
     def goto(self, url: str, timeout_s: float) -> PageState:
+        if self._guard_failed:  # a broken guard: nothing more happens in this window
+            raise ToolError("the browser window was closed or stopped")
         try:
             response = self._page.goto(
                 url, wait_until="domcontentloaded", timeout=self._ms(timeout_s)
@@ -295,28 +457,48 @@ class PlaywrightSession:
             )
 
     def _probe(self, handle, ref: str, mode: str) -> ElementInfo:  # noqa: ANN001
-        """Ask the probe about an element, and check that the probe itself answered.
-
-        The page can make its own function under the probe's name (in a frame where the probe's
-        script stopped halfway, e.g. with an almost full call stack). So the probe also sends one
-        console message that begins with a random value that is in its source only (a page can't
-        read it); Ghost reads it as a protocol event on its own session, opened first. No message,
-        or more than one, means the answer is not (only) the probe's: refused. Nothing from
-        Ghost goes to the page, so there is nothing for it to take. This proves who
-        answered, not that it was asked about the right element (A81). For a click the message
-        also carries the list of elements to ask the browser about (`_listed`)."""
+        """Ask the probe about an element. The probe runs in the isolated world, so the page can
+        neither answer in its place nor hand it another element (A81); what is checked here is
+        the answer itself (`_element_info`) and, for a click, the browser's own view of the
+        elements the probe listed (closed shadow roots, `_listed`)."""
         frame_url = self._frame_url(handle)
         try:
             frame = handle.owner_frame()
             if frame is None:
                 raise ToolError(_UNCHECKED)
+        except PlaywrightError as e:
+            raise self._fail(e, _UNCHECKED) from None
+        return self._ask(
+            frame,
+            lambda: handle.query_selector(f"{_ENGINE}={mode}"),
+            "could not inspect the element",
+            click=mode == "click",
+            parse=lambda raw: _element_info(raw, ref, frame_url),
+        )
+
+    def _ask(self, frame, run, failure: str, *, click: bool = False, parse=str):  # noqa: ANN001, ANN202
+        """Run `run` (a selector query that wakes the probe) and return `parse(answer)`.
+
+        The answer is one console message that the protocol says came from an isolated world;
+        none, or more than one, is refused. This is Ghost's own session on the frame's process,
+        opened first, so it sees the message however the page treats `console`. For a click the
+        message also carries the list of elements to ask the browser about, which is done here
+        while the list is alive: a closed shadow root in any of them refuses the click."""
+        try:
             cdp = self._session_for(frame)
         except PlaywrightError as e:
             raise self._fail(e, _UNCHECKED) from None
         interrupted = False
         try:
             said: list[list] = []
+            isolated: set[int] = set()
             armed = [False]
+
+            def world(event: dict) -> None:
+                made = event.get("context")
+                aux = made.get("auxData") if isinstance(made, dict) else None
+                if isinstance(aux, dict) and aux.get("type") == "isolated":
+                    isolated.add(made.get("id"))
 
             def heard(event: dict) -> None:
                 args = event.get("args")
@@ -324,36 +506,45 @@ class PlaywrightSession:
                 if (
                     armed[0]
                     and event.get("type") == "debug"
+                    and event.get("executionContextId") in isolated
                     and isinstance(first, dict)
                     and first.get("type") == "string"
-                    and first.get("value") == self._check
+                    and first.get("value") == _MARK
                     and len(said) < 2
                 ):
                     said.append(args)
 
+            cdp.on("Runtime.executionContextCreated", world)
+            cdp.on(
+                "Runtime.executionContextDestroyed",
+                lambda e: isolated.discard(e.get("executionContextId")),
+            )
+            cdp.on("Runtime.executionContextsCleared", lambda e: isolated.clear())
             cdp.on("Runtime.consoleAPICalled", heard)
             cdp.send("Runtime.enable")
             cdp.send("Runtime.discardConsoleEntries")  # what the page logged before is not ours
             armed[0] = True
             try:
-                raw = handle.evaluate(
-                    f"(el, mode) => window[{json.dumps(self._probe_name)}](el, mode)", mode
-                )
+                run()
             except PlaywrightError as e:
-                raise self._fail(e, "could not inspect the element") from None
+                raise self._fail(e, failure) from None
             cdp.send("Runtime.evaluate", {"expression": "0"})  # what the probe said has arrived
             armed[0] = False
             if len(said) != 1:
                 raise ToolError(_UNCHECKED)
-            info = _element_info(raw, ref, frame_url)
-            if mode == "click":
-                if len(said[0]) != 2 or not isinstance(said[0][1].get("objectId"), str):
-                    raise ToolError(_UNCHECKED)
-                if _closed_root_in(self._listed(cdp, said[0][1]["objectId"])):
-                    raise ToolError(_CLOSED)
-            elif len(said[0]) != 1:
+            args = said[0]
+            answer = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
+            if answer.get("type") != "string" or not isinstance(answer.get("value"), str):
                 raise ToolError(_UNCHECKED)
-            return info
+            result = parse(answer["value"])  # first: an answer like "cannot tell" has no list
+            if click:
+                if len(args) != 3 or not isinstance(args[2].get("objectId"), str):
+                    raise ToolError(_UNCHECKED)
+                if _closed_root_in(self._listed(cdp, args[2]["objectId"])):
+                    raise ToolError(_CLOSED)
+            elif len(args) != 2:
+                raise ToolError(_UNCHECKED)
+            return result
         except PlaywrightError as e:
             raise self._fail(e, _UNCHECKED) from None
         except KeyboardInterrupt:
@@ -568,14 +759,16 @@ class PlaywrightSession:
         for frame in self._page.frames:
             if not same_site(frame.url, key):
                 continue  # its text is not shown anyway
+            raw = self._ask(
+                frame,
+                lambda f=frame: f.query_selector(f"{_ENGINE}=secrets"),
+                "could not check the page for passwords",
+            )
             try:
-                raw = frame.evaluate(f"() => window[{json.dumps(self._secrets_name)}]()")
                 data = json.loads(raw)
                 found = _seq(data["values"], 1000)
                 if data["complete"] is not True or not all(isinstance(v, str) for v in found):
                     raise ValueError
-            except PlaywrightError as e:
-                raise self._fail(e, "could not check the page for passwords") from None
             except (ValueError, TypeError, KeyError):
                 raise ToolError(
                     "could not check the page for passwords; nothing was read"
@@ -628,6 +821,12 @@ class PlaywrightSession:
             raise interrupt
 
 
+def _site_of(url: str) -> str | None:
+    """The checked host of an address, for the log: never page text."""
+    addr = live_address(url)
+    return addr.host if addr else None
+
+
 def _seq(items: object, cap: int) -> list:
     """The probe's lists are objects `{"n": 2, "0": ..., "1": ...}` (an array would run the
     page's `Array.prototype`). Anything else is refused."""
@@ -663,8 +862,6 @@ def _element_info(raw: object, ref: str, frame_url: str) -> ElementInfo:
         data = json.loads(raw)
         if not isinstance(data, dict) or "ref" in data or "frame_url" in data:
             raise ValueError  # those two are Ghost's own: a page may not set them
-        if data == {"closed": True}:
-            raise ToolError(_CLOSED)
         if data == {"reference": True}:
             raise ToolError(_REFERENCE)
         if isinstance(data.get("form"), dict):

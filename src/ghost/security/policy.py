@@ -44,6 +44,9 @@ class Decision:
     # Sites this decision approves once the owner says yes (an `open` or a `follow_link`): the
     # executor adds them to the task's approved sites (decision D27).
     approves: tuple[str, ...] = ()
+    # The addresses an approved click prompt names: the browser window may go to their sites for
+    # that one click, until the next browser action (D39).
+    click_named: tuple[str, ...] = ()
 
 
 def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decision:
@@ -81,6 +84,7 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
             return Decision(Verdict.DENY, f"{loc}: {e.reason}")
 
     approves: list[str] = []
+    named: list[str] = []
     for loc, web_marker, web_value in iter_web_args(args):
         try:
             resolved = resolve_web(ctx.web, web_marker, web_value)
@@ -89,6 +93,7 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
         paths[loc] = resolved.identity
         if resolved.approves:
             approves.append(resolved.approves)
+        named += resolved.named
 
     is_browser = tool.name.startswith("browser.")
     if is_browser and tool.risk <= RiskTier.R1:
@@ -114,4 +119,5 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
         paths,
         egress=agent and tool.sends_page_text,
         approves=tuple(approves),
+        click_named=tuple(named),
     )

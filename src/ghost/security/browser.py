@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from pydantic import BaseModel
@@ -200,6 +200,68 @@ def shown_address(url: str, limit: int = 100) -> str | None:
     return addr.host + (path if len(path) <= limit else path[:limit] + "...")
 
 
+# --- where the window may go (D39) -------------------------------------------------------
+
+
+def navigation_allowed(
+    url: str, approved: Collection[str], one_click: Collection[str] = ()
+) -> bool:
+    """May Ghost's browser window request this document right now? Only if its site (the host
+    without a leading `www.`) is one the owner approved in this task, or, for one click, one the
+    approved click prompt named. An address Ghost does not open (`http:`, a port, an IP address, a
+    user name ...) is never allowed. This is the whole rule; it is asked for every document request
+    of the main window, at any time (not only during a click), also for each redirect."""
+    addr = live_address(url)
+    if addr is None:
+        return False
+    site = host_key(addr.host)
+    return site in approved or site in one_click
+
+
+def sites_of(urls: Iterable[str]) -> frozenset[str]:
+    """The sites of addresses that Ghost opens; the others name no site."""
+    return frozenset(host_key(a.host) for u in urls if (a := live_address(u)) is not None)
+
+
+def stopped_text(urls: Sequence[str]) -> str:
+    """What the model is told when the window was stopped. Only checked host names (never page
+    text) and no more of an address than `shown_address` gives, which is put in the data."""
+    hosts = list(dict.fromkeys(a.host for u in urls if (a := live_address(u)) is not None))
+    where = (
+        "the " + ("site " if len(hosts) == 1 else "sites ") + ", ".join(repr(h) for h in hosts[:3])
+        if hosts
+        else "an address Ghost does not open"
+    )
+    return (
+        f"Ghost stopped the page from going to {where}, which the owner has not approved; the "
+        "request was not sent. Call browser.open with an address to go there: the owner is asked"
+    )
+
+
+def stopped_data(urls: Sequence[str]) -> list[str | None]:
+    """The first few stopped addresses as the model may see them: host and the start of the path,
+    never the query (None: not an address Ghost opens)."""
+    return [shown_address(u) for u in urls[:5]]
+
+
+def _plain(url: str) -> str:
+    """An address without its query and fragment: a GET form adds a query to its target."""
+    return url.split("#", 1)[0].split("?", 1)[0]
+
+
+def click_notice(opened: Sequence[str], named: Sequence[str]) -> str | None:
+    """D41: the click went to an approved site but not to the address the prompt named (another
+    page of the same site, or what a redirect led to). Not stopped, but said: to the model and in
+    the record. None if every request was one the prompt named (or there were none)."""
+    promised = {_plain(u) for u in named}
+    other = [u for u in dict.fromkeys(opened) if _plain(u) not in promised]
+    if not other:
+        return None
+    said = ", ".join(shown_address(u) or "?" for u in named[:3]) or "no address"
+    got = ", ".join(shown_address(u) or "?" for u in other[:3])
+    return f"the prompt said {said}; the browser opened {got}"
+
+
 def current_page(web: WebState | None) -> tuple[BrowserSession, Address]:
     """The live session and its page address, if the page is on an approved site. Raises
     `WebDenied` for no page, a closed browser, an unreadable page or an unapproved site."""
@@ -362,6 +424,9 @@ def _form_lines(form: FormInfo, info_type: str = "") -> list[str]:
 class Resolved:
     identity: str  # lines joined with "\n"; what the owner sees and the hash covers
     approves: str | None = None  # the site this approves (an `open` or `follow_link`)
+    # The addresses a click prompt names (its link, the link around it, the form's target): the
+    # window may go to their sites for this click only (D39). Always shown in `identity`.
+    named: tuple[str, ...] = ()
 
 
 def resolve_web(web: WebState | None, marker: WebArg, value: str) -> Resolved:
@@ -410,31 +475,32 @@ def resolve_web(web: WebState | None, marker: WebArg, value: str) -> Resolved:
             "a part Ghost cannot look into): use the ref of the one you mean"
         )
     lines = [site, f"click: {element}"]
+    named: list[str] = []
     for field, text in (("href", "link goes to"), ("outer_href", "inside a link to")):
         if (href := getattr(info, field)) is not None:  # its address must be one Ghost opens
             try:
-                lines.append(f"{text}: {check_url(href, limit=MAX_LINK).url}")
+                named.append(check_url(href, limit=MAX_LINK).url)
             except WebDenied as e:
                 raise WebDenied(f"this is a link Ghost does not open: {e.reason}") from None
+            lines.append(f"{text}: {named[-1]}")
     if info.submit and info.form is not None:
-        lines += _form_lines(info.form, info.type)
+        lines += _form_lines(info.form, info.type)  # (it has checked the target)
+        named.append(check_url(info.form.action, limit=MAX_LINK).url)
     elif (inner := info.enclosing_form) is not None:  # it belongs to no form, but sits in one
         # Only shown, never a reason to refuse: script-driven sites are full of forms with
         # `javascript:void(0)`, and every button in them would be refused. A submit button's own
         # form and a link keep the strict rule.
         method = _attr(inner.method).upper()
         try:
-            lines.append(
-                f"inside a form that sends to: {check_url(inner.action, limit=MAX_LINK).url} "
-                f"({method})"
-            )
+            named.append(check_url(inner.action, limit=MAX_LINK).url)
+            lines.append(f"inside a form that sends to: {named[-1]} ({method})")
         except WebDenied:
             _real_receiver_visible(inner.action)
             lines.append(
                 "inside a form with a target Ghost does not open (the browser may still send to "
                 f"it): {_shown(inner.action, _SHOWN_TARGET)} ({method})"
             )
-    return Resolved("\n".join(lines))
+    return Resolved("\n".join(lines), named=tuple(named))
 
 
 def recheck(

@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: 2b (a stricter browser),** plan approved (`docs/plans/phase-2b.md`). Phases 0, 1a, 1b, 3, 2 and 4 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 2b (a stricter browser),** built and architect-approved; the owner's acceptance and merge come next. Phases 0, 1a, 1b, 3, 2 and 4 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -79,7 +79,7 @@ uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues 
 - **Stop key** (`platform.py`): Ctrl+Alt+End sets the cancel token while a task runs (D37).
 
 - **Desktop**: only `tools/desktop/windows.py` imports `uiautomation` and `mss`. The deny rules are in `security/desktop.py`. Unit tests use `tests/fake_desktop.py`.
-- **Browser** (off unless `GHOST_BROWSER=true`): only `tools/browser/session.py` imports `playwright`, lazily. All traffic goes through `proxy.py` (https, port 443, public addresses). The rules are in `security/browser.py`; `probe.js` reads element facts on a page that may lie, so its answer is parsed strictly. Approved sites and the "has read private data" flag (D29) live per task in `executor.web`; `end_task()` clears them. Unit tests use `tests/fake_browser.py`.
+- **Browser** (off unless `GHOST_BROWSER=true`): only `tools/browser/session.py` imports `playwright`, lazily. All traffic goes through `proxy.py` (https, port 443, public addresses). The rules are in `security/browser.py`; `probe.js` runs in Chromium's isolated world (D38) and reads element facts on a page that may lie, so its answer is parsed strictly. A guard in `session.py` (`Fetch.requestPaused`) lets the main window request a document only from an approved site, or for the length of one click the site its approved prompt named (`navigation_allowed`, D39); anything else is answered with 204 before it leaves, and a broken guard closes the browser. Events are handled only while Ghost calls Playwright, so `drain()` runs before every browser action. Approved sites and the "has read private data" flag (D29) live per task in `executor.web`; `end_task()` clears them. Unit tests use `tests/fake_browser.py`.
 
 ## Stack
 

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from ghost.security.browser import Address, live_address
 from ghost.tools.base import ToolError
 from ghost.tools.browser.proxy import FilterProxy
 
@@ -80,10 +81,20 @@ class Net:
 def make(tmp_path, loopback):
     sessions = []
 
-    def build(pages=PAGES, net=None):
+    def build(pages=PAGES, net=None, allow=None):
+        """`allow`: what the guard lets the window request. Default: every site that the test
+        pages name (the guard itself is tested in test_browser_guard.py)."""
         net = net or Net()
         proxy = FilterProxy(resolver=net.resolver, connector=net.connector)
-        s = PlaywrightSession(tmp_path / "browser", headless=True, test_pages=pages, proxy=proxy)
+        if allow is None:
+            hosts = {m for u in pages for m in re.findall(r"https://([a-z0-9.-]+)", u)}
+            hosts |= {
+                m for p in pages.values() for m in re.findall(r"https://([a-z0-9.-]+)", str(p))
+            }
+            allow = lambda url: (live_address(url) or Address("", "")).host in hosts  # noqa: E731
+        s = PlaywrightSession(
+            tmp_path / "browser", allow=allow, headless=True, test_pages=pages, proxy=proxy
+        )
         sessions.append(s)
         return s, net, proxy
 
@@ -179,7 +190,7 @@ def test_chromium_names_go_to_the_proxy_and_a_local_name_is_refused(make):
             "mixed.test": ["8.8.8.8", "10.0.0.5"],
         }
     )
-    s, net, proxy = make(net=net)
+    s, net, proxy = make(net=net, allow=lambda url: True)
     for host in ("public.test", "evil.test", "mixed.test", "nothere.test"):
         with pytest.raises(ToolError):
             s.goto(f"https://{host}/", 5)
@@ -425,10 +436,12 @@ def test_a_password_with_invisible_characters_is_still_caught_when_playwright_dr
         s.read_text("shop.test", 10)
 
 
-def test_a_failed_check_for_passwords_refuses_the_read(make):
+def test_a_failed_check_for_passwords_refuses_the_read(make, monkeypatch):
+    from ghost.tools.browser import session as module
+
     s, _, _ = make()
     s.goto(SHOP, 10)
-    s._secrets_name = "__does_not_exist"
+    monkeypatch.setattr(module, "_ENGINE", "noSuchEngine")  # the question goes to nobody
     with pytest.raises(ToolError):
         s.read_text("shop.test", 10)
 

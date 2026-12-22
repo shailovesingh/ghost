@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from ghost.tools.base import ToolError
 from ghost.tools.browser.session import (
@@ -60,8 +61,9 @@ def test_a_wrong_or_forged_answer_is_refused_with_a_fixed_message(raw):
         _element_info(raw, "e1", "https://shop.test/")
 
 
-def test_a_closed_shadow_root_answer_is_its_own_message():
-    with pytest.raises(ToolError, match="closed shadow root"):
+def test_the_old_closed_root_answer_is_no_answer_any_more():
+    """The probe no longer reports closed roots (the browser is asked, in `_ask`): refused."""
+    with pytest.raises(ToolError, match="something unexpected"):
         _element_info('{"closed": true}', "e1", "https://shop.test/")
 
 
@@ -300,3 +302,182 @@ def test_a_reference_of_another_frame_outside_any_checked_frame_fails_closed():
     with pytest.raises(ToolError, match="format Ghost does not understand"):
         drop(snapshot)
     assert "mine" in drop("- generic [ref=e1]:\n  - paragraph [ref=e2]: mine")
+
+
+# --- the guard's decisions, on a fake protocol session (A100, A104) -----------------------------
+
+
+class _FakeGuard:
+    """Stands in for Ghost's protocol session: records what it is asked and can refuse."""
+
+    def __init__(self, main_ids=("main",), refuse=None, dead=False):
+        self.main_ids = list(main_ids)
+        self.refuse = refuse
+        self.dead = dead  # the session itself is gone: even a trivial question fails
+        self.sent: list[tuple[str, dict]] = []
+        self.handlers: dict = {}
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    def send(self, method, params=None):
+        if self.dead:
+            raise PlaywrightError("Target page, context or browser has been closed")
+        if method == "Page.getFrameTree":
+            self.sent.append((method, {}))
+            return {"frameTree": {"frame": {"id": self.main_ids[0]}}}
+        if self.refuse is not None:
+            raise self.refuse
+        self.sent.append((method, params))
+
+
+class _Ctx:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def _guarded(allow, guard, main_id="main"):
+    s = object.__new__(PlaywrightSession)
+    s._allow, s._guard, s._ctx = allow, guard, _Ctx()
+    s._guard_failed = s._dead = False
+    s._main_id, s._other_ids = main_id, set()
+    s._stopped, s._opened = [], []
+    return s
+
+
+def _event(url="https://shop.test/x", frame="main", rid="r1"):
+    return {"requestId": rid, "frameId": frame, "request": {"url": url}}
+
+
+def _answers(guard):
+    return [(m, p) for m, p in guard.sent if m != "Page.getFrameTree"]
+
+
+def test_a_new_main_frame_id_is_looked_up_and_its_request_is_decided():
+    """A104: the page's own frame can be replaced (a new id). A request from it is the window's."""
+    guard = _FakeGuard(main_ids=["main2"])
+    s = _guarded(lambda url: False, guard, main_id="main")
+    s._on_request(_event(url="https://evil.test/x", frame="main2"))
+    assert s._stopped == ["https://evil.test/x"]
+    assert _answers(guard)[0][0] == "Fetch.fulfillRequest"  # stopped, not continued unchecked
+    assert s._main_id == "main2"
+
+
+def test_a_known_subframe_is_not_looked_up_again_and_is_not_judged():
+    guard = _FakeGuard()
+    s = _guarded(lambda url: False, guard)
+    s._on_request(_event(frame="sub", rid="a"))
+    s._on_request(_event(frame="sub", rid="b"))
+    lookups = [m for m, _ in guard.sent if m == "Page.getFrameTree"]
+    assert len(lookups) == 1 and s._stopped == []
+    assert [m for m, _ in _answers(guard)] == ["Fetch.continueRequest"] * 2
+
+
+@pytest.mark.parametrize("frame", [None, 7, {"a": 1}])
+def test_an_unreadable_frame_id_counts_as_the_main_frame(frame):
+    guard = _FakeGuard()
+    s = _guarded(lambda url: False, guard)
+    s._on_request(_event(url="https://evil.test/x", frame=frame))
+    assert s._stopped == ["https://evil.test/x"]
+
+
+def test_a_failed_lookup_of_the_main_frame_closes_the_browser():
+    class Broken(_FakeGuard):
+        def send(self, method, params=None):
+            raise RuntimeError("no tree")
+
+    s = _guarded(lambda url: True, Broken())
+    s._on_request(_event(frame="new"))
+    assert s._guard_failed and s._ctx.closed
+
+
+@pytest.mark.parametrize("answer", ["allowed", "stopped"])
+def test_a_held_request_that_is_gone_when_we_answer_does_not_close_the_browser(answer):
+    """A100: Chromium refuses the answer ("Invalid InterceptionId") when the page cancelled the
+    request while it was held. That is no leak and no broken guard."""
+    guard = _FakeGuard(refuse=PlaywrightError("Invalid InterceptionId"))
+    s = _guarded(lambda url: answer == "allowed", guard)
+    s._on_request(_event())
+    assert not s._guard_failed and not s._dead and not s._ctx.closed
+    assert s._opened == []  # nothing counts as opened that was never answered
+
+
+def test_an_answer_that_fails_in_another_way_still_closes_the_browser():
+    guard = _FakeGuard(refuse=RuntimeError("something else"))
+    s = _guarded(lambda url: True, guard)
+    s._on_request(_event())
+    assert s._guard_failed and s._ctx.closed
+
+
+def test_a_rule_that_raises_still_closes_the_browser_and_answers_nothing_else():
+    def explode(url):
+        raise RuntimeError("the rule broke")
+
+    guard = _FakeGuard()
+    s = _guarded(explode, guard)
+    s._on_request(_event())
+    assert s._guard_failed and s._ctx.closed
+    assert [m for m, _ in _answers(guard)] == ["Fetch.failRequest"]
+
+
+# --- a guard whose own session is gone fails closed (A108) --------------------------------------
+
+
+@pytest.mark.parametrize("answer", ["allowed", "stopped"])
+def test_an_answer_that_fails_because_the_guard_is_gone_closes_the_browser(answer):
+    """The request cannot be told from a gone guard by the error text: a trivial question can."""
+    guard = _FakeGuard(dead=True)
+    s = _guarded(lambda url: answer == "allowed", guard)
+    s._on_request(_event())
+    assert s._guard_failed and s._dead and s._ctx.closed
+
+
+def test_a_gone_request_is_still_not_a_broken_guard():
+    """A100 stays fixed: the answer fails but the guard answers the trivial question."""
+    guard = _FakeGuard(refuse=PlaywrightError("Invalid InterceptionId"))
+    s = _guarded(lambda url: True, guard)
+    s._on_request(_event())
+    assert not s._guard_failed and not s._ctx.closed
+
+
+def test_a_drain_that_the_guard_cannot_answer_closes_the_browser():
+    s = _guarded(lambda url: True, _FakeGuard(dead=True))
+    s._closed = False
+    s._page = SimpleNamespace(is_closed=lambda: False)
+    s.drain()
+    assert s._guard_failed and s._ctx.closed
+
+
+def test_a_drain_that_works_leaves_the_browser_alone():
+    guard = _FakeGuard()
+    s = _guarded(lambda url: True, guard)
+    s._closed = False
+    s._page = SimpleNamespace(is_closed=lambda: False)
+    s.drain()
+    assert not s._guard_failed and [m for m, _ in guard.sent] == ["Page.getFrameTree"]
+
+
+def test_the_end_of_the_guards_session_closes_the_browser():
+    s = _guarded(lambda url: True, _FakeGuard())
+    s._closed = False
+    s._guard_closed()
+    assert s._guard_failed and s._dead and s._ctx.closed
+
+
+def test_the_guards_session_ending_while_ghost_closes_is_no_failure():
+    s = _guarded(lambda url: True, _FakeGuard())
+    s._closed = True  # `close()` is running: the session ends because we asked
+    s._guard_closed()
+    assert not s._guard_failed and not s._ctx.closed
+
+
+def test_the_guard_listens_for_the_end_of_its_session():
+    guard = _FakeGuard()
+    s = _guarded(lambda url: True, guard)
+    s._ctx = SimpleNamespace(new_cdp_session=lambda page: guard)
+    s._page = object()
+    s._start_guard()
+    assert guard.handlers["close"] == s._guard_closed
+    assert "Fetch.requestPaused" in guard.handlers

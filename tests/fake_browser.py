@@ -14,7 +14,7 @@ from typing import Any
 
 from ghost.security.browser import host_key, live_address
 from ghost.tools.base import ToolError
-from ghost.tools.browser import ElementInfo, FormInfo, PageContent, PageState
+from ghost.tools.browser import ElementInfo, FormInfo, Navigation, PageContent, PageState
 
 
 def el(
@@ -65,6 +65,9 @@ class FakeSession:
     texts_returned: list[str] = field(default_factory=list)  # every page text handed out
     closed: bool = False
     fail_next: ToolError | None = None
+    # what the window "tried" (D39): a test fills these, `take_navigation` hands them out once
+    stopped: list[str] = field(default_factory=list)
+    opened: list[str] = field(default_factory=list)
 
     # -- BrowserSession ------------------------------------------------------------------
 
@@ -94,6 +97,14 @@ class FakeSession:
         self.calls.append(("state",))
         self._maybe_fail()
         return PageState(url=self.url)
+
+    def drain(self) -> None:
+        self.calls.append(("drain",))
+
+    def take_navigation(self) -> Navigation:
+        out = Navigation(stopped=self.stopped, opened=self.opened)
+        self.stopped, self.opened = [], []
+        return out
 
     def read_text(self, host_key_: str, timeout_s: float) -> PageContent:
         self.calls.append(("read_text", host_key_))

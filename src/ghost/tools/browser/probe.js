@@ -1,28 +1,26 @@
-// The probe: see session.py. `%NAME%`, `%SECRETS%` and `%CHECK%` are replaced by random values.
+// The probe: see session.py. It is a selector engine that Playwright runs in its own *isolated
+// world* (`selectors.register(..., content_script=True)`), the way a browser extension's script runs:
+// it sees the page's elements, but none of the page's variables, functions or changes to built-in
+// objects, and the page sees nothing of it. A page therefore cannot make it describe another
+// element (A81), replace what it calls, or read what it sends.
 //
-// It runs before any script of the page, in every frame. Two rules keep a page from lying to it:
-//  1. Everything the page could replace is saved first, and everything is called through the saved
-//     `Reflect.apply` (never `fn.call`, which the page can replace).
-//  2. Every result is built from objects without a prototype (no setter or `toJSON` on
-//     `Object.prototype`/`Array.prototype` can run) and leaves as a string made by the saved
+// Three rules still keep its answer simple to check:
+//  1. Every result is built from objects without a prototype and leaves as a string made by
 //     `JSON.stringify`. The Python side checks that string strictly: it is untrusted input.
-//  3. Nothing is cut silently: a name, value or label comes whole up to a limit with its true
+//  2. Nothing is cut silently: a name, value or label comes whole up to a limit with its true
 //     length, and Ghost refuses what is longer than the limit.
-// What it cannot do: look into a closed shadow root. It only knows the closed roots that `attachShadow`
-// made after this script ran. A `<template shadowrootmode="closed">`, `setHTMLUnsafe`, a cloned root
-// or one made before this script are invisible to the page's own API, so for a click the Python side
-// asks the browser (the debugging protocol) about the elements this file lists (`listing`) and
-// refuses when one of them has a closed root. Every probe call ends with one `console.debug(CHECK,
-// listing)` through the saved native function: Python reads it as a protocol event. CHECK is a random
-// value in this script's source that no page script can read, so only this probe can send it: a page
-// that made its own `window[NAME]` (it can, in a frame where this script stopped halfway) cannot
-// answer in the probe's place. The page never gets a value from Python. Not stopped: a page script that
-// makes this probe answer about another element (A81, see the known limitations in PROJECT_BRAIN).
+//  3. The answer leaves as one `console.debug(MARK, answer[, listing])`. Python takes it only from
+//     an isolated world (the protocol says which world a message comes from), and exactly one.
+// What it cannot do: look into a closed shadow root (not even an extension's script can). For a
+// click the Python side therefore asks the browser (the debugging protocol) about the elements this
+// file lists (`listing`) and refuses when one of them has a closed root.
+// The engine answers `ghost=self`, `ghost=link`, `ghost=click` (about the element it is asked on)
+// and `ghost=secrets` (the values of the frame's password, card and one-time-code fields).
 (() => {
-  const NAME = %NAME%, SECRETS = %SECRETS%, CHECK = %CHECK%;
+  const MARK = 'ghost-probe';
   const debug = console.debug, con = console;
   const apply = Reflect.apply, create = Object.create, own = Object.getOwnPropertyDescriptor;
-  const define = Object.defineProperty, J = JSON, stringify = JSON.stringify, URL_ = URL;
+  const J = JSON, stringify = JSON.stringify, URL_ = URL;
   const getter = (proto, prop) => own(proto, prop).get;
   const E = Element.prototype, N = Node.prototype, S = String.prototype;
   const getAttrNS = E.getAttributeNS, hasAttrNS = E.hasAttributeNS;
@@ -32,16 +30,13 @@
   const shadowG = getter(E, 'shadowRoot'), slotG = getter(E, 'assignedSlot');
   const elFirstG = getter(E, 'firstElementChild'), elNextG = getter(E, 'nextElementSibling');
   const fragFirstG = getter(DocumentFragment.prototype, 'firstElementChild');
-  const hostG = getter(ShadowRoot.prototype, 'host'), modeG = getter(ShadowRoot.prototype, 'mode');
+  const hostG = getter(ShadowRoot.prototype, 'host');
   const typeG = getter(N, 'nodeType'), parentG = getter(N, 'parentNode'), baseG = getter(N, 'baseURI');
   const textG = getter(N, 'textContent'), innerG = getter(HTMLElement.prototype, 'innerText');
   const docElG = getter(Document.prototype, 'documentElement');
   const hrefG = getter(URL.prototype, 'href'), docURL = getter(Document.prototype, 'URL');
   const ownerDocG = getter(N, 'ownerDocument');
   const closestFn = E.closest, matchesFn = E.matches, assignedFn = HTMLSlotElement.prototype.assignedElements;
-  // Playwright starts every call through `window.eval`: a page that replaced it could answer
-  // for the probe. Lock it before any page script runs.
-  define(window, 'eval', {value: window.eval, writable: false, configurable: false, enumerable: false});
   const WeakSet_ = WeakSet, WS = WeakSet.prototype, wsAdd = WS.add, wsHas = WS.has;
   const labelControlG = getter(HTMLLabelElement.prototype, 'control');
   const input = HTMLInputElement.prototype, button = HTMLButtonElement.prototype;
@@ -72,17 +67,8 @@
   const useHrefG = getter(SVGUseElement.prototype, 'href');
   const rootG = N.getRootNode, byIdDoc = Document.prototype.getElementById;
   const byIdFrag = DocumentFragment.prototype.getElementById, decode = decodeURIComponent;
-  const closedHosts = new WeakSet();
   // Limits: fields in a form, characters of a value, of a name, nodes looked at, levels of nesting.
   const MAX_FIELDS = 100, MAX_VALUE = 50000, MAX_NAME = 200, MAX_WALK = 200000, MAX_DEPTH = 1000;
-
-  // Remember which elements have a closed shadow root: they cannot be looked into later.
-  const origAttach = E.attachShadow;
-  define(E, 'attachShadow', {configurable: true, writable: true, value: function attachShadow(init) {
-    const root = apply(origAttach, this, arguments);
-    if (apply(modeG, root, []) === 'closed') apply(wsAdd, closedHosts, [this]);
-    return root;
-  }});
 
   const obj = () => create(null);
   // Attributes by local name in no namespace, as the browser reads them. `getAttribute('type')`
@@ -194,11 +180,10 @@
   };
   const REFERENCE = obj();  // what `reactor` answers when it cannot tell where the label sends the click
   // The element that reacts to a click on `el`: the nearest button, field, link, summary or label
-  // (a label stands for its control). null: a closed shadow root is in the way (cannot tell);
-  // REFERENCE: the label's control passes the click on to something inside it (cannot tell).
+  // (a label stands for its control). REFERENCE: the label's control passes the click on to
+  // something inside it (cannot tell). A closed shadow root in the way is the Python side's business.
   const reactor = (el) => {
     const r = up(el, (n) => {
-      if (apply(wsHas, closedHosts, [n])) return null;
       if (isLabel(n)) {
         const c = apply(labelControlG, n, []);
         return c && hasReference(c) ? REFERENCE : c || n;
@@ -301,7 +286,7 @@
     return 0;
   };
   const holdsOther = (root, allowed, sink) => walk(root, (n) => {
-    if (apply(wsHas, closedHosts, [n]) || isFrame(n)) return true;
+    if (isFrame(n)) return true;
     return n !== root && n !== allowed && (isControl(n) || isLabel(n));
   }, true, sink) !== 0;
 
@@ -466,9 +451,9 @@
     let target = el;
     if (mode === 'link') target = outerLink(el) || el;
     if (mode === 'click') target = reactor(el);
-    if (!target || target === REFERENCE) {  // cannot tell where the click goes
+    if (target === REFERENCE) {  // cannot tell where the click goes
       const none = obj();
-      if (target === REFERENCE) none.reference = true; else none.closed = true;
+      none.reference = true;
       return apply(stringify, J, [none]);
     }
     const r = facts(target), o = r.o;
@@ -520,15 +505,18 @@
     out.values = seq(items, k);
     return apply(stringify, J, [out]);
   };
-  // Every answer is confirmed by one message that only this script can send (see the top).
-  const entry = (el, mode) => {
+  // Every answer leaves as one message (see the top). A click adds the list of elements to ask about.
+  const send = (answer, l) => { apply(debug, con, l ? [MARK, answer, l] : [MARK, answer]); };
+  const query = (root, what) => {
+    if (what === 'secrets') { send(secrets(), null); return null; }
+    if (what !== 'self' && what !== 'link' && what !== 'click') throw new Error('unknown question');
     listing = null;
-    const out = probe(el, mode);
+    const out = probe(root, what);
     const l = listing;
     listing = null;
-    apply(debug, con, l ? [CHECK, l] : [CHECK]);
-    return out;
+    send(out, l);
+    return null;
   };
-  define(window, NAME, {value: entry, writable: false, configurable: false, enumerable: false});
-  define(window, SECRETS, {value: secrets, writable: false, configurable: false, enumerable: false});
-})();
+  // Playwright asks a custom engine through `queryAll`; the answer is the message, no element is returned.
+  return {query, queryAll: (root, what) => { query(root, what); return []; }};
+})()

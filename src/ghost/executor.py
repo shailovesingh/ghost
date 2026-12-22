@@ -33,6 +33,7 @@ from pydantic import BaseModel, ValidationError
 from ghost.config import Settings
 from ghost.platform import process_chain
 from ghost.security.approval import ApprovalRequest, ApprovalResult, Approver, make_request
+from ghost.security.browser import navigation_allowed
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
 from ghost.storage import AuditLog
@@ -168,7 +169,11 @@ class Executor:
             from ghost.tools.browser.session import PlaywrightSession
         except ImportError:
             raise ToolError("the browser needs Playwright: run `uv sync`") from None
-        return PlaywrightSession(self._data_dir / "browser")
+        # The window may go only where the owner approved (D39); asked for every document request.
+        return PlaywrightSession(
+            self._data_dir / "browser",
+            allow=lambda url: navigation_allowed(url, self.web.approved, self.web.click_sites),
+        )
 
     def end_task(self) -> None:
         """A task ends (or starts): forget its approved sites and the private-data flag and close
@@ -434,12 +439,24 @@ class Executor:
                     call, "error", f"audit log unavailable, refusing to run: {type(e).__name__}"
                 )
 
-        # The owner said yes to this exact text: the sites it opens count as approved (D27).
+        # The owner said yes to this exact text: the sites it opens count as approved (D27), and
+        # the sites a click prompt named may be gone to while this click runs (D39). First, what
+        # the page started while the owner read the prompt is decided under the old rules (A101).
+        # The click's permission ends with the click, whatever happens (A99).
+        is_browser = tool.name.startswith("browser.")
+        if is_browser:
+            self.web.drain()
         self.web.approved.update(decision.approves)
+        if is_browser:
+            self.web.click_urls = decision.click_named
 
         # 6-7. run and verify
         prepared.ran = True
-        return self._run(call, tool, args, decision)
+        try:
+            return self._run(call, tool, args, decision)
+        finally:
+            if is_browser:
+                self.web.click_urls = ()
 
     def _deny(self, call: _Call, decision: Decision) -> Observation:
         call.decision, call.reason = decision.verdict.value, decision.reason
@@ -471,6 +488,9 @@ class Executor:
         except Exception as e:
             log.exception("tool crashed", extra={"tool": call.tool})
             return self._fail(call, "error", f"{type(e).__name__}: {e}"[:_ERROR_CAP])
+
+        if isinstance(notice := data.get("notice"), str):  # a tool's note goes into the record too
+            call.reason = f"{call.reason}; {notice}"[:_ERROR_CAP]
 
         verified: bool | None = None
         if tool.verify is not None:
