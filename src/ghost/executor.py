@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ValidationError
 
 from ghost.config import Settings
+from ghost.memory import MemoryStore
 from ghost.platform import process_chain
 from ghost.security.approval import ApprovalRequest, ApprovalResult, Approver, make_request
 from ghost.security.browser import navigation_allowed
@@ -168,6 +170,17 @@ class Executor:
         # refuses every tool that uploads a picture and no vision request can be built.
         self._vision = vision if settings.vision else None
         self._vision_model = settings.vision_model
+        # Memory (Phase 7): one store, only with GHOST_MEMORY on. Off, or a file that cannot be
+        # opened: `None`, `memory.db` is not touched and the policy refuses every memory tool.
+        self.memory: MemoryStore | None = None
+        self.memory_error: str | None = None
+        if settings.memory:
+            key = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
+            try:
+                self.memory = MemoryStore(settings.data_dir, [key])
+            except (sqlite3.Error, OSError) as e:
+                log.exception("memory.db could not be opened: memory is off for this run")
+                self.memory_error = f"{type(e).__name__}: {e}"
         # Where an agent's reads are sent, for the approval text (D21).
         url = settings.llm_base_url
         self._llm_host = (url.host or "?") + (f":{url.port}" if url.port not in (80, 443) else "")
@@ -203,6 +216,7 @@ class Executor:
             agent_tools=self.agent_tools,
             web=self.web,
             vision=self._vision,
+            memory=self.memory,
         )
 
     def _request(

@@ -19,9 +19,10 @@ from ghost.config import Settings, get_settings
 from ghost.executor import CancelToken, Executor
 from ghost.log import setup_logging
 from ghost.platform import STOP_KEY, register_stop_hotkey
-from ghost.security.approval import Approver, CliApprover
+from ghost.security.approval import Approver, CliApprover, printable
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
+from ghost.tools.base import Observation
 from ghost.tools.system import system_info
 
 log = logging.getLogger("ghost")
@@ -45,6 +46,7 @@ def _info(settings: Settings, as_json: bool) -> int:
             "desktop_apps": settings.desktop_apps,
             "browser": settings.browser,
             "vision": settings.vision,
+            "memory": settings.memory,
         },
     }
     if as_json:
@@ -75,6 +77,8 @@ def _info(settings: Settings, as_json: bool) -> int:
     print(f"  Browser:   {'on (GHOST_BROWSER)' if c['browser'] else 'off'}")
     vision = f"on (GHOST_VISION, model {c['vision_model']})" if c["vision"] else "off"
     print(f"  Vision:    {vision}")
+    memory = "on (GHOST_MEMORY; a preference is stored only after your y)" if c["memory"] else "off"
+    print(f"  Memory:    {memory}")
     return 0
 
 
@@ -167,6 +171,108 @@ def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
     return 3 if obs.status == "denied" else 1
 
 
+def _call(settings: Settings, secret: str, name: str, args: dict) -> tuple[Executor, Observation]:
+    """One tool through the executor as `cli` (audited; asked where the tool is R2). The memory
+    commands are thin wrappers around this: they decide nothing."""
+    cancel = CancelToken()
+    executor = Executor(
+        default_registry(),
+        settings,
+        AuditLog(settings.data_dir / "ghost.db", [secret]),
+        CliApprover(cancel=cancel),
+        cancel=cancel,
+    )
+    try:
+        with _ctrl_c_cancels(cancel):
+            return executor, executor.execute(name, args, caller="cli")
+    finally:
+        executor.end_task()
+
+
+def _failed(obs: Observation) -> int:
+    error = obs.error or ""
+    # the executor's own errors already start with the status ("denied: ..."): say it once (A134)
+    said = error == obs.status or error.startswith(f"{obs.status}:")
+    line = error if said else f"{obs.status}: {error}"
+    print(printable(line), file=sys.stderr)
+    return 3 if obs.status == "denied" else 1
+
+
+def _memory(settings: Settings, secret: str, args: argparse.Namespace) -> int:
+    action = args.memory_command
+    if action == "add":
+        _, obs = _call(settings, secret, "memory.remember", {"text": args.text})
+        if not obs.ok:
+            return _failed(obs)
+        print(f"Saved as preference {obs.data['id']}. It is given to the model in every task.")
+        return 0
+    if action == "forget":
+        if (args.id is None) == (not args.all):
+            print("Name a preference number, or use --all.", file=sys.stderr)
+            return 2
+        _, obs = _call(settings, secret, "memory.forget", {"id": args.id, "all": args.all})
+        if not obs.ok:
+            return _failed(obs)
+        print(f"Forgot {obs.data['deleted']} preference(s).")
+        _report_not_clean(obs)
+        return 0
+    _, obs = _call(settings, secret, "memory.list", {})
+    if not obs.ok:
+        return _failed(obs)
+    prefs = obs.data["preferences"]
+    if not prefs:
+        print('No preferences. Add one with: ghost memory add "<text>"')
+    for p in prefs:
+        print(f"[{p['id']}] {printable(p['text'])}  ({p['source']}, {printable(p['created'])})")
+        if not p["in_prompt"]:
+            print("    (too many for the prompt: the model does not get this one)")
+    _report_damaged(obs)
+    return 0
+
+
+def _report_not_clean(obs: Observation) -> None:
+    if obs.data.get("file_clean") is False:
+        print(f"Warning: {obs.data['notice']}.", file=sys.stderr)
+
+
+def _report_damaged(obs: Observation) -> None:
+    if n := obs.data.get("skipped_damaged_rows"):
+        print(f"{n} damaged row(s) in memory.db were skipped.", file=sys.stderr)
+
+
+def _history(settings: Settings, secret: str, args: argparse.Namespace) -> int:
+    action = args.history_command
+    if action == "forget":
+        if (args.id is None) == (not args.all):
+            print("Name an entry number, or use --all.", file=sys.stderr)
+            return 2
+        _, obs = _call(settings, secret, "history.forget", {"id": args.id, "all": args.all})
+        if not obs.ok:
+            return _failed(obs)
+        print(f"Forgot {obs.data['deleted']} history entr(y/ies).")
+        _report_not_clean(obs)
+        return 0
+    query = args.words if action == "search" else ""
+    limit = args.search_limit if action == "search" else args.limit
+    _, obs = _call(settings, secret, "memory.search", {"query": query, "limit": limit})
+    if not obs.ok:
+        return _failed(obs)
+    entries = obs.data["entries"]
+    if not entries:
+        print("No matching history." if query else "No history yet.")
+    for e in entries:
+        print(f"#{e['id']}  {printable(e['ended'])}  [{e['status']}]  {printable(e['task'])}")
+        print("    Ghost's record:")
+        for line in e["ghost_record"].splitlines():
+            print(f"    {printable(line)}")
+        if e["model_summary_unchecked"]:
+            print("    The model's summary (its own claim, not checked by Ghost):")
+            for line in e["model_summary_unchecked"].splitlines():
+                print(f"    | {printable(line)}")
+    _report_damaged(obs)
+    return 0
+
+
 def _make_llm(settings: Settings):  # -> LLM, or None after printing why not
     from ghost.llm import LLM, LLMError  # lazy: importing the SDK is slow and `info` needs none
 
@@ -235,10 +341,14 @@ def _agent(
     desktop = ", ".join(sorted(executor.desktop_apps)) or "off"
     browser = "on (visible window, empty profile)" if settings.browser else "off"
     vision = f"on (model {settings.vision_model}, asked every time)" if settings.vision else "off"
+    if executor.memory is not None:
+        memory = "on (your approved preferences; history of finished tasks, on this computer)"
+    else:
+        memory = "off" if not settings.memory else f"off (memory.db: {executor.memory_error})"
     print(
         f"Ghost agent: model {llm.model} at {settings.llm_base_url.host}; "
         f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}; "
-        f"vision: {vision}.\n"
+        f"vision: {vision}; memory: {memory}.\n"
         "File text and window contents are sent to that provider only after you approve each "
         "read. Pages of a site you approved, and file and folder names, are sent without "
         "asking. Ctrl+C stops it; a stopped task can be continued with `ghost resume`.",
@@ -426,6 +536,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     ui.add_argument(
         "--no-browser", action="store_true", help="only print the address, do not open a browser"
     )
+    mem = sub.add_parser("memory", help="your standing preferences: list, add, forget")
+    mem_sub = mem.add_subparsers(dest="memory_command")
+    mem_add = mem_sub.add_parser("add", help="store one preference (you are asked to approve it)")
+    mem_add.add_argument("text", help="the preference, one line, up to 300 characters")
+    mem_forget = mem_sub.add_parser("forget", help="delete a preference for good")
+    mem_forget.add_argument("id", type=int, nargs="?", help="the preference number")
+    mem_forget.add_argument("--all", action="store_true", help="delete every preference")
+    hist = sub.add_parser("history", help="finished tasks: list, search, forget")
+    hist.add_argument("--limit", type=int, default=10, help="how many of the newest to show")
+    hist_sub = hist.add_subparsers(dest="history_command")
+    hist_search = hist_sub.add_parser("search", help="find finished tasks by words")
+    hist_search.add_argument("words")
+    hist_search.add_argument("--limit", dest="search_limit", type=int, default=5)
+    hist_forget = hist_sub.add_parser("forget", help="delete history entries for good")
+    hist_forget.add_argument("id", type=int, nargs="?", help="the entry number")
+    hist_forget.add_argument("--all", action="store_true", help="delete every entry")
     sub.add_parser("llm-check", help="check that the model can call tools (two small requests)")
     audit = sub.add_parser("audit", help="show the latest audit log rows")
     audit.add_argument("--limit", type=int, default=20)
@@ -457,6 +583,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _forget(settings, args.task_ids, args.all)
     if args.command == "ui":
         return _ui(settings, secret, not args.no_browser)
+    if args.command == "memory":
+        return _memory(settings, secret, args)
+    if args.command == "history":
+        return _history(settings, secret, args)
     if args.command == "llm-check":
         return _llm_check(settings)
     if args.command == "audit":

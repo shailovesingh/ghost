@@ -59,6 +59,7 @@ from ghost.agent.store import TaskStore, valid_id
 from ghost.executor import Executor
 from ghost.llm import ChatModel, LLMError
 from ghost.log import scrub
+from ghost.memory import Preference
 from ghost.security.approval import printable
 from ghost.tools.base import Observation, RiskTier, ToolRegistry
 
@@ -95,6 +96,13 @@ _MAX_STEPS = 2000  # LangGraph's own bound on steps; Ghost's limits are tighter
 _SERDE = JsonPlusSerializer(
     pickle_fallback=False, allowed_msgpack_modules=[("langgraph.types", "Interrupt")]
 )
+
+_NOT_KEPT = "(the text is not kept in the history)"
+_SUMMARY_NOT_KEPT = (
+    "(not kept: this task read file, page or window content or proposed a preference)"
+)
+# These never returned data to the model: the call was refused or not run.
+_NO_DATA = frozenset({"denied", "invalid", "skipped"})
 
 _UNKNOWN = (
     "unknown: Ghost was stopped while this call was running, so it may have run partly or "
@@ -268,6 +276,7 @@ class _Run:
     ) -> None:
         self.task_id, self.llm, self.executor, self.registry = task_id, llm, executor, registry
         self.limits, self.out, self.clock = limits, out, clock
+        self.resumed = resumed
         offered = [t for n in sorted(executor.agent_tools) if (t := registry.get(n)) is not None]
         self.tools, self.by_model = build_tools(offered)
         self.system = system_prompt(
@@ -276,11 +285,29 @@ class _Run:
             executor.web.enabled,
             resumed,
             "desktop.describe" in executor.agent_tools,
+            self._preferences(),
+            "memory.remember" in executor.agent_tools,
         )
         self.started, self.waited, self.base = clock(), 0.0, base_seconds
         # The last state a node returned. The result is built from this, not from the file: a save
         # that failed or a file that cannot be read must not lose the record (A83).
         self.last: dict[str, Any] = {}
+
+    def _preferences(self) -> list[Preference]:
+        """The owner's standing preferences as they are now (also on a resume). Memory off, or a
+        file that cannot be read: none, and the owner is told."""
+        memory = self.executor.memory
+        if memory is None:
+            return []
+        try:
+            prefs, damaged = memory.preferences()
+        except sqlite3.Error:
+            log.exception("memory.db could not be read")
+            self.say("Memory could not be read: this task starts without your preferences.")
+            return []
+        if damaged:
+            self.say(f"{damaged} damaged row(s) in memory.db were skipped (ghost memory shows it).")
+        return prefs
 
     def elapsed(self) -> float:
         return self.base + self.clock() - self.started - self.waited
@@ -810,6 +837,59 @@ def _go(
     result = _result(run.last, interrupted, run.task_id if store else None)
     if store is not None:
         _tidy(run, conn, saver, store, result)
+    return _remember(run, result)
+
+
+def _may_hold_content(run: _Run, actions: list[ActionRecord]) -> bool:
+    """Could the model's summary repeat something it was given by a read, or a preference it
+    proposed? Decided from Ghost's own record and the registry's tiers, never from the summary or
+    the D29 mark (`end_task` has cleared that, and it ignores browser reads). Fails closed: a tool
+    name the registry does not know counts as content (A130)."""
+    for a in actions:
+        tool = run.registry.get(a.tool)
+        if tool is None or a.tool == "memory.remember":
+            return True
+        if a.status in _NO_DATA:
+            continue
+        if tool.risk == RiskTier.R1 or tool.sends_page_text or tool.uploads_image:
+            return True
+    return False
+
+
+def _remember(run: _Run, result: TaskResult) -> TaskResult:
+    """Write the task's history entry (D52) when it ended for good: its text, how it ended, Ghost's
+    own action lines and the model's summary (kept apart: it is a claim), which is kept only when no
+    content could have reached the model (`_may_hold_content`). A failure changes nothing about the
+    task: it is logged and noted in the report."""
+    memory = run.executor.memory
+    if memory is None or result.resumable:  # off, or the task can still be continued
+        return result
+    # The text of a `memory.remember` call is left out: it is a preference only if the owner said
+    # yes, and a denied or refused proposal must leave no trace (D50).
+    actions = [
+        a.model_copy(update={"args": _NOT_KEPT}) if a.tool == "memory.remember" else a
+        for a in result.actions
+    ]
+    try:
+        memory.add_history(
+            task_id=run.task_id,
+            task=str(run.last.get("task", "")),
+            status=result.status,
+            record="\n".join(format_actions(actions)),
+            summary=_SUMMARY_NOT_KEPT if _may_hold_content(run, result.actions) else result.summary,
+            resumed=run.resumed,
+        )
+    except (Exception, KeyboardInterrupt) as e:
+        log.exception("the task history entry could not be saved")
+        return result.model_copy(
+            update={
+                "notes": [
+                    *result.notes,
+                    f"the history entry of this task could not be saved ({type(e).__name__}); "
+                    "see the log",
+                ]
+            }
+        )
     return result
 
 

@@ -42,7 +42,8 @@ flowchart TB
 | Approval channel | Showing the exact operation to the human; timeout = deny | — |
 | Tools | Doing one thing, returning a typed `Observation`, verifying post-conditions | Security policy |
 | Platform adapters | Hiding Windows vs GNOME/Wayland differences behind one interface | — |
-| Storage | SQLite: audit (`ghost.db`), saved tasks (`tasks.db`), later memory. Files: screenshots | — |
+| Storage | SQLite: audit (`ghost.db`), saved tasks (`tasks.db`), memory (`memory.db`, Phase 7). Files: screenshots | — |
+| Memory (`memory.py`, `tools/memory.py`) | The owner's approved preferences and the history of finished tasks; secure deletion | Any permission: the policy never reads it (D51) |
 
 ## End-to-end execution flow
 
@@ -204,6 +205,29 @@ flowchart LR
 - **One task (D48).** `UiSession` runs `run_task` on a worker thread with a new executor, approver and cancel token per task (built by `__main__._ui`, which reuses `_agent()`). `ghost ui` also registers the Stop key (Ctrl+Alt+End), and Ctrl+C in the console cancels the task and stops the server.
 - **The page (D49).** Source in `ui/` (React 19, TypeScript, Vite); the build is committed in `api/static/`. `fastapi` and `uvicorn` are imported only by `api/server.py`, which only `ghost ui` loads.
 - **Tests.** The default suite uses Starlette's test client with the fake model (token, Host, Origin, headers, messages, a whole task with approvals, source and build checks); `-m ui` runs the real server and a real headless Chromium (Playwright's own, not the agent's browser), including a page on another port that tries to connect, read and frame the UI.
+
+## Memory (Phase 7, built)
+
+```mermaid
+flowchart LR
+    OWN["Owner<br/>ghost memory / ghost history"] -->|"as cli: asked where R2"| EX[Executor]
+    AG["Agent graph"] -->|"memory.remember (R2, asked)<br/>memory.search (R1, asked)"| EX
+    EX --> MT["tools/memory.py"]
+    MT --> MS[("memory.db<br/>preferences, history, FTS5 index")]
+    MS -->|"preferences, read once per task<br/>and again on a resume"| SP["system prompt<br/>(labelled: grants nothing)"]
+    AG -->|"when a task ends for good"| HW["history entry<br/>(task, outcome, Ghost's record, model summary)"]
+    HW --> MS
+    POL["Policy engine"] -. "only asks: is there a store?<br/>never reads what it holds" .-> MS
+```
+
+- **Two kinds, both on this computer only.** *Preferences* are short standing instructions (at most 30 of 300 characters) that go into the system prompt of every task. The *history* is one entry per task that ended for good, searchable with SQLite's built-in full-text search (FTS5: stemmed words, all required, newest first). No embeddings (D53).
+- **Written only with the owner's `y` (D50).** `memory.remember` is R2 for everyone, including the CLI: the prompt shows the exact text, and it is asked every time. The store refuses secret-like text (`log.redact` would change it, or it holds the configured key), control and invisible characters, duplicates and a 31st preference. The agent can propose; it cannot save. The text of a `memory.remember` call is left out of the history record, and the summary of a task that made such a call is not kept either (see History entry), so a denied proposal leaves no trace in `memory.db`. Two other files keep copies: the audit log `ghost.db` holds the arguments of every call (each proposed text, approved or not, and each search query, up to 4,096 characters, no expiry; forgetting does not touch it), and a stopped task in `tasks.db` keeps the preferences of its saved prompt until it is resumed, ends, is forgotten or expires (7 days).
+- **Grants nothing (D51).** The prompt section says so, and the code makes it true: `security/policy.py` imports nothing from `ghost.memory` and only tests whether a store exists, which is how `GHOST_MEMORY=false` makes it refuse every `memory.*` and `history.*` tool. A table test runs the policy cases with and without permissive-sounding preferences and compares the decisions.
+- **Who gets which tool.** The agent is offered `memory.remember` and `memory.search` (`agent_tool_names`: the `memory.` family opts in, and only these two names). `memory.list`, `memory.forget` and `history.forget` are for the CLI; if the agent names one, the policy says "not available to the agent". `memory.search` is R1: asked for the agent because the text goes to the provider (D21), and its results come back like file text (`untrusted_data`, the model's old summary under a key that says it is unchecked). It also sets the D29 mark, as every non-browser R1 read does.
+- **History entry (D52).** `agent/graph._remember` runs after a task's report is built and its saved state is cleaned up. Resumable stops write nothing until the task finally ends. The entry is made from the final `TaskResult` (the same lines `ghost do` printed), never from tool data. The model's summary is the one free-text field, so it is kept only when Ghost's own record shows that no content reached the model (A130): any R1 call, any call that sends page text or uploads an image (unless it was refused or invalid), any `memory.remember` call or any tool name the registry does not know replaces it with a fixed note. The rule reads the registry's tiers and the record, not the D29 mark (`end_task()` clears it, and it ignores browser reads). The arguments in Ghost's action lines are the model's choice (at most 160 characters, masked) and can repeat what it saw. A failed write is logged and added to the report as a note; the outcome is unchanged. Fields are masked with `log.redact`, cleaned with `scrub` and cut to fixed lengths.
+- **The store (`memory.py`).** One connection per operation (like `AuditLog`), WAL, every row validated by Pydantic when read (a damaged or edited row is skipped and counted, never trusted). Fixed caps are constants, not settings: 30 preferences, 300 characters each, 3,000 characters in the prompt, 500 history entries, 180 days.
+- **Secure delete.** `PRAGMA secure_delete` zeroes freed pages, FTS5's `secure-delete` option is on, and after every delete of history rows the index is rebuilt from the rows that are left (without that, the deleted words stay in the index terms: measured), then `wal_checkpoint(TRUNCATE)` writes the log into the file and cuts it. Its answer is read (A131): if another program holds `memory.db` open in a read transaction the checkpoint cannot finish, the rows are deleted and verified gone, but the old text stays in the file until that program lets go. The forget tools then return a `notice` (also in the audit row) and the CLI prints a warning; they do not claim a clean file. The tests read the raw bytes of `memory.db` and its `-wal`. The disk can still hold traces (wear levelling, backups).
+- **Off switch.** `GHOST_MEMORY` (default on). Off, or a `memory.db` that cannot be opened (damaged file, too old SQLite): `Executor.memory` is `None`, nothing is opened or written, no preferences reach the prompt, no memory tool is offered, and the banner says so.
 
 ## Computer interaction by platform
 

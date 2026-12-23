@@ -22,6 +22,7 @@ from ghost.security.paths import PathDenied, resolve_in_roots
 
 if TYPE_CHECKING:  # only for annotations: tools.desktop and tools.browser import this module
     from ghost.llm import VisionReply
+    from ghost.memory import MemoryStore
     from ghost.tools.browser import WebState
     from ghost.tools.desktop import DesktopAdapter
 
@@ -326,6 +327,10 @@ class ToolContext:
     # `LLM.describe` when GHOST_VISION is on (D42), else None: a tool that uploads a picture is
     # refused by the policy without it, and no vision request can be built.
     vision: Callable[[bytes, str, str], VisionReply] | None = None
+    # Ghost's memory (Phase 7), or None when GHOST_MEMORY is off (or the file could not be opened):
+    # the policy then refuses every memory tool. Only the memory tools read it; the policy tests
+    # `is None` and never reads what is in it (D51).
+    memory: MemoryStore | None = None
 
     @property
     def is_agent(self) -> bool:

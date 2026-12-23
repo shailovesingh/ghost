@@ -319,6 +319,9 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
             {"moves": [{"src": "c", "dst": "d"}, {"src": "a", "dst": "b"}]},
         ],
     ),
+    "memory.remember": ({"text": "a"}, [{"text": "b"}, {"text": "A"}]),
+    "memory.forget": ({"id": 1}, [{"id": 2}, {"id": None, "all": True}]),
+    "history.forget": ({"id": 1}, [{"id": 2}, {"id": None, "all": True}]),
     "browser.open": ({"url": "https://a.test/"}, [{"url": "https://b.test/"}]),
     "browser.follow_link": ({"ref": "e1"}, [{"ref": "e2"}]),
     "browser.fill": (

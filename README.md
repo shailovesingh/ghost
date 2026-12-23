@@ -77,6 +77,21 @@ uv run ghost forget <id>               # delete one saved task (or --all)
 - The first start of `do`, `resume` or `forget` takes a few seconds longer: LangGraph is a large library. `info`, `tools`, `audit` and `tasks` don't load it. Ghost switches LangChain's tracing service off (it removes the `LANGSMITH_*`, `LANGCHAIN_*` and `LANGGRAPH_*` variables from its own process).
 - Owner's check: [docs/plans/phase-4-acceptance.md](docs/plans/phase-4-acceptance.md).
 
+## Memory (Phase 7, on by default)
+
+```bash
+uv run ghost memory                    # your standing preferences, with their numbers
+uv run ghost memory add "When you sort files, put PDFs in a folder named Papers."   # asked: you see the exact text
+uv run ghost memory forget <id>        # or --all; asked, deleted from the file too (it warns if another program has the file open)
+uv run ghost history                   # finished tasks: the task, how it ended, Ghost's record, the model's summary (its claim)
+uv run ghost history search "invoice"  # keywords (stemmed), newest first
+uv run ghost history forget <id>       # or --all
+```
+
+- A preference is stored **only after you answer `y` to its exact text**, also when the agent proposes one. It goes into the model's instructions at the start of every task and **never changes what Ghost may do**: every action is still checked and asked as before.
+- The history holds one entry per task that ended for good: the model's summary is kept only when the task read no file, page or window content. The agent can search it only after you approve each search.
+- Text that looks like a key or token is refused. Forgetting removes the text from `data/memory.db` only: the audit log (`data/ghost.db`) still holds the arguments of every call, including each proposed preference, approved or not. Both stay on this computer. `GHOST_MEMORY=false` switches it all off. Plan: [docs/plans/phase-7.md](docs/plans/phase-7.md).
+
 ## The browser (Phase 2, off by default)
 
 ```bash
@@ -118,6 +133,7 @@ All settings come from environment variables or `.env` (see [.env.example](.env.
 | `GHOST_AGENT_MODEL` / `GHOST_VISION_MODEL` | Model IDs | `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` |
 | `GHOST_BROWSER` | `true` offers the agent the browser tools (visible Chromium, empty profile) | `false` |
 | `GHOST_ALLOWED_ROOTS` | JSON list of folders the agent may touch | `[]` (none) |
+| `GHOST_MEMORY` | `false` turns off preferences and task history (nothing is opened, written or offered) | `true` |
 
 ## Documentation
 

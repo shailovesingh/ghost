@@ -23,6 +23,10 @@ from ghost.tools.base import (
     iter_web_args,
 )
 
+# The memory tools' names. This module never imports `ghost.memory` and never reads what is stored:
+# a preference is text for the model, not a permission (D51). It only asks whether there is a store.
+_MEMORY_TOOLS = ("memory.", "history.")
+
 
 class Verdict(StrEnum):
     ALLOW = "allow"
@@ -67,6 +71,9 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
 
     if tool.uploads_image and ctx.vision is None:  # D42: pictures are off unless GHOST_VISION is on
         return Decision(Verdict.DENY, "pictures are off (GHOST_VISION is not on)")
+
+    if tool.name.startswith(_MEMORY_TOOLS) and ctx.memory is None:  # D50: off means off
+        return Decision(Verdict.DENY, "memory is off (GHOST_MEMORY is not on)")
 
     if reason := tool_denial(tool.name, ctx.web):  # the browser is off, or private data was read
         return Decision(Verdict.DENY, reason)

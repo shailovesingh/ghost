@@ -73,6 +73,9 @@ class TaskResult(BaseModel):
     # (Ctrl+C, the Stop key, an unanswered prompt, a provider problem; never a limit)
     resumable: bool = False
     task_id: str | None = None
+    # Things the owner should know that are not part of how the task went, written by Ghost (for
+    # example: the history entry could not be saved). Printed in the report.
+    notes: list[str] = Field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -194,6 +197,7 @@ def format_report(r: TaskResult) -> str:
             "",
             f"Note: {len(bad)} action(s) above failed or were denied; the summary may not say so.",
         ]
+    lines += [f"Note: {printable(n)}" for n in r.notes]
     if r.resumable and r.task_id:
         lines.append(f"This task can be continued: ghost resume {r.task_id}")
     if r.status == "done" and r.evidence:

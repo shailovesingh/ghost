@@ -8,7 +8,7 @@ Ghost is a personal computer-use agent. It takes natural-language instructions a
 
 - **Primary platform: Windows 11.** Every phase is built and verified on Windows first.
 - **Second platform: Ubuntu GNOME (Wayland).** It's designed for from day one (OS-neutral core, adapter seam) and implemented in Phase 1c.
-- **Current phase: none in flight.** Phases 0, 1a, 1b, 3, 2, 4, 2b, 5 and 6 are done, in that order (D20). The next phase (7 Memory per the roadmap, or 1c) is to be planned with the owner. PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
+- **Current phase: 7 (memory),** approved by the architect and checked with the real model; awaiting the owner's acceptance (`docs/plans/phase-7-acceptance.md`). Phases 0, 1a, 1b, 3, 2, 4, 2b, 5 and 6 are done, in that order (D20). PROJECT_BRAIN has the exact state. The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md). Follow it in order; don't skip phases without explicit approval.
 
 Docs (read [docs/PROJECT_BRAIN.md](docs/PROJECT_BRAIN.md) first):
 
@@ -56,7 +56,7 @@ uv sync                      # create .venv (Python 3.12) and install deps
 uv run pytest                # tests
 uv run pytest tests/test_config.py::test_name   # one test (or -k <expr>)
 uv run pytest -m desktop     # opt-in: real desktop, Ghost-owned windows only; briefly takes focus
-uv run pytest -m llm         # opt-in: calls the real Groq API with the owner's key and quota (D25)
+uv run pytest -m llm         # opt-in: calls the real Groq API with the owner's key and quota (D25); includes the Phase 7 two-session memory check
 uv run playwright install chromium   # once: the browser for Phase 2
 uv run pytest -m vision      # opt-in: calls the real Groq vision model with the owner's key and quota (D25); the orchestrator/owner runs it, not the agents
 uv run pytest -m browser     # opt-in: real headless Chromium on made-up pages, no internet (repeat after a Playwright update)
@@ -68,6 +68,8 @@ uv run ghost info --json     # platform / config diagnostics
 uv run ghost llm-check       # two small real requests: can the model call our tools? (D25)
 uv run ghost do "<task>"     # run the agent (real API; needs GHOST_ALLOWED_ROOTS)
 uv run ghost ui [--no-browser]   # the local page: tasks, steps, approvals and Stop in your browser (real API)
+uv run ghost memory          # your standing preferences; `memory add "<text>"`, `memory forget <id>|--all` (asked, audited)
+uv run ghost history         # finished tasks; `history search "<words>"`, `history forget <id>|--all` (asked, audited)
 uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues one (real API), `ghost forget <id>` deletes it
 ```
 
@@ -80,6 +82,7 @@ uv run ghost tasks           # interrupted tasks; `ghost resume <id>` continues 
 - **Adding a tool**: register it in `tools/__init__.py: default_registry()`. Its args must subclass `ToolArgs`, and every path, window, element, address or page-element argument must use `FsPath`, `WindowRef`, `ElementRef`, `WebUrl` or `WebRef`, because the policy finds targets only through those markers. R2+ tools need `verify` and `describe`, and `describe` must show every argument (the approval hash covers only those lines).
 - **Agent**: only `llm.py` imports `openai`, and only `agent/graph.py` imports `langgraph`, after it has removed the tracing variables (D32). Its `run_task` and `resume_task` pass every tool call to the executor with `caller="agent"`; the policy is stricter for that caller. Tests use `tests/fake_llm.py`, and the default run blocks sockets.
 - **Pause and resume** (D33-D36): the executor works in two halves, `prepare()` (decides, changes nothing) and `commit()` (decides again, then acts). The pending call and the owner's answer live only in executor memory, once. The task state in `data/tasks.db` is **untrusted**: it is validated when loaded and can never grant anything. On a resume the audit log wins over it, so an action that had started is never repeated. That relies on every step being saved before the next one starts (`durability="sync"`). The kill tests (`tests/kill_case.py`) end real processes.
+- **Memory** (Phase 7, `GHOST_MEMORY`, on by default; D50-D53): `memory.py` is `MemoryStore` over `data/memory.db` (stdlib `sqlite3`, WAL, FTS5 index; every row read back is validated by Pydantic, bad rows are skipped and counted). A preference is written only after the owner's `y` to its exact text (`memory.remember`, R2, also from the CLI); `memory.search` (R1) is asked for the agent; only those two are offered to the agent (`agent_tool_names`), `memory.list`, `memory.forget` and `history.forget` are CLI only. **Memory grants nothing:** `security/policy.py` imports nothing from `ghost.memory` and only tests `ctx.memory is None` (which is how `GHOST_MEMORY=false` refuses every memory tool, opens no file and adds nothing to the prompt); a table test checks that permissive preferences change no decision. `graph._remember` writes one history entry when a task ends for good (the text of a `memory.remember` call is blanked; the model's summary is replaced by a fixed note whenever Ghost's own record shows an R1, page-sending or image-uploading call that may have returned data, a `memory.remember` call or an unknown tool name: A130). Forgetting is secure (`secure_delete`, FTS5 `secure-delete`, an index rebuild, a WAL checkpoint whose answer is read: if another program holds the file open the tool says the old text stays; tests read the raw file bytes). The audit log `ghost.db` keeps the arguments of every call, including proposed preference texts. Fixed caps are constants in `memory.py`.
 - **Stop key** (`platform.py`): Ctrl+Alt+End sets the cancel token while a task runs (D37).
 - **UI** (`ghost ui`, D46-D49): only `src/ghost/api/` imports `fastapi` and `uvicorn`, and only `ghost ui` loads `api/server.py` (a test checks that `do` and `info` do not). The server listens on 127.0.0.1 only (`LOCAL_HOST`, not a setting; `GHOST_UI_PORT` picks the port), makes a new token per launch (URL fragment, `hmac.compare_digest`, in log redaction via `log.add_secret`), checks `Host` and the WebSocket `Origin` exactly, sends no CORS headers and a strict CSP. `WebApprover` (`api/approver.py`) answers `Approver.ask()` from the page with the console's rules; `UiSession` (`api/session.py`) runs one `run_task` at a time on a worker thread with a new executor, approver and cancel token (`__main__._agent(cancel=, approver=)`). The page is in `ui/` (React, TypeScript, Vite); `src/ghost/api/static/` is its committed build (`.gitattributes` keeps its line endings), and a test checks it against a fresh build. Never use `dangerouslySetInnerHTML`, `innerHTML`, `eval` or Markdown in `ui/src` (a test scans for them). Default tests use Starlette's `TestClient` (needs the `loopback` fixture on Windows) and `tests/ui_support.py`.
 

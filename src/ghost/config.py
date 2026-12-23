@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     # The port of `ghost ui` (Phase 6, D46). 0 = any free port. Only the port can be chosen: the
     # address is fixed to 127.0.0.1 in code, because a setting is one edit from 0.0.0.0.
     ui_port: int = Field(0, ge=0, le=65535)
+    # Memory (Phase 7, D50-D53). On by default: a preference is stored only after the owner's `y` to
+    # its exact text, and the task history holds less than the audit log. Off: `memory.db` is not
+    # opened, nothing is written, no preferences reach the prompt and the policy refuses every
+    # memory tool.
+    memory: bool = True
 
     @field_validator("log_level", mode="before")
     @classmethod
