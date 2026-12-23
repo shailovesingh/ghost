@@ -8,9 +8,10 @@ import logging
 import signal
 import sys
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from typing import TextIO
+from pathlib import Path
+from typing import TYPE_CHECKING, TextIO
 
 from pydantic import ValidationError
 
@@ -24,6 +25,9 @@ from ghost.storage import AuditLog
 from ghost.tools import default_registry
 from ghost.tools.base import Observation
 from ghost.tools.system import system_info
+
+if TYPE_CHECKING:
+    from ghost.platform import BoxProcess
 
 log = logging.getLogger("ghost")
 
@@ -47,6 +51,7 @@ def _info(settings: Settings, as_json: bool) -> int:
             "browser": settings.browser,
             "vision": settings.vision,
             "memory": settings.memory,
+            "sandbox": _sandbox_text(settings),
         },
     }
     if as_json:
@@ -79,7 +84,59 @@ def _info(settings: Settings, as_json: bool) -> int:
     print(f"  Vision:    {vision}")
     memory = "on (GHOST_MEMORY; a preference is stored only after your y)" if c["memory"] else "off"
     print(f"  Memory:    {memory}")
+    print(f"  Sandbox:   {c['sandbox']}")
     return 0
+
+
+def _sandbox_text(settings: Settings) -> str:
+    from ghost import sandbox
+
+    if not sandbox.available():
+        where = "Linux" if sys.platform.startswith("linux") else "this system"
+        return f"not available on {where} (the agent loop runs in this process)"
+    if not settings.sandbox:
+        return "off (GHOST_SANDBOX=false: the agent loop runs in this process)"
+    return "on (AppContainer, no capabilities)"
+
+
+Spawn = Callable[[str], "BoxProcess"]  # task id -> its box; None below: "in this process"
+
+
+def _prepare_box(settings: Settings) -> tuple[bool, Spawn | None]:
+    """(ok, spawn). `spawn` starts the agent loop's box; None means run the loop in this process.
+    ok is False when the box is wanted and cannot be made ready: the task must not run (D60)."""
+    from ghost import sandbox
+
+    if not sandbox.available():
+        if settings.sandbox:
+            print(
+                "Note: GHOST_SANDBOX is ignored here: the box exists on Windows only, so the "
+                "agent loop runs in this process.",
+                file=sys.stderr,
+            )
+        return True, None
+    if not settings.sandbox:
+        return True, None
+    try:
+        layout, sid, info = sandbox.prepare(settings.data_dir)
+    except sandbox.SandboxError as e:
+        print(
+            f"{e}\nThe task did not run. GHOST_SANDBOX=false runs the agent loop in this process "
+            "instead, without the box.",
+            file=sys.stderr,
+        )
+        return False, None
+    if info.rebuilt:
+        print(
+            f"The box's copy of Python and Ghost was built: {info.megabytes:.0f} MB, "
+            f"{info.files} files, {info.seconds:.0f}s (once, and again after an update).",
+            file=sys.stderr,
+        )
+
+    def spawn(task_id: str) -> BoxProcess:
+        return sandbox.start_box(layout, sid, task_id)
+
+    return True, spawn
 
 
 def _tools() -> int:
@@ -366,11 +423,42 @@ def _task_store(settings: Settings):  # -> TaskStore, or None after printing why
         return TaskStore(settings.data_dir)
     except sqlite3.DatabaseError:
         print(
-            f"The file {settings.data_dir / 'tasks.db'} is damaged. Delete it (saved tasks are "
-            "lost) and try again.",
+            f"The file {settings.data_dir / 'tasks' / 'index.db'} is damaged. Delete it (the list "
+            "of saved tasks is lost) and try again.",
             file=sys.stderr,
         )
         return None
+
+
+def _forget_expired(store) -> None:  # type: ignore[no-untyped-def]
+    """Delete the saved tasks past their retention (D35): their whole folders. No LangGraph and no
+    file written by a box is opened for it."""
+    expired = store.expired()
+    if expired:
+        from ghost.agent.store import forget_tasks
+
+        forget_tasks(store, expired)
+
+
+def _run_task(spawn, task, llm, executor, registry, settings, store, **kw):  # type: ignore[no-untyped-def]
+    """`run_task` in this process, or with the loop in the box when there is a way to start one."""
+    common = {"store": store, "llm_url": str(settings.llm_base_url), "llm_model": llm.model, **kw}
+    if spawn is None:
+        from ghost.agent.graph import run_task
+
+        return run_task(task, llm, executor, registry, **common)
+    from ghost.agent.host import run_task_boxed
+
+    return run_task_boxed(spawn, task, llm, executor, registry, **common)
+
+
+def _box_failed(e: Exception) -> int:
+    print(
+        f"{e}\nThe task did not run. GHOST_SANDBOX=false runs the agent loop in this process "
+        "instead, without the box.",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def _do(settings: Settings, secret: str, task: str) -> int:
@@ -379,23 +467,21 @@ def _do(settings: Settings, secret: str, task: str) -> int:
     if setup is None:
         return 2
     llm, registry, executor, cancel = setup
-    from ghost.agent.graph import forget_tasks, run_task
     from ghost.agent.record import format_report
+    from ghost.sandbox import SandboxError
 
+    ok, spawn = _prepare_box(settings)
+    if not ok:
+        return 2
     store = _task_store(settings)
     if store is None:
         return 2
-    forget_tasks(store, store.expired())
-    with _ctrl_c_cancels(cancel), _stop_key(cancel):
-        result = run_task(
-            task,
-            llm,
-            executor,
-            registry,
-            store=store,
-            llm_url=str(settings.llm_base_url),
-            llm_model=llm.model,
-        )
+    _forget_expired(store)
+    try:
+        with _ctrl_c_cancels(cancel), _stop_key(cancel):
+            result = _run_task(spawn, task, llm, executor, registry, settings, store)
+    except SandboxError as e:
+        return _box_failed(e)
     print(format_report(result))
     return result.exit_code
 
@@ -405,27 +491,33 @@ def _resume(settings: Settings, secret: str, task_id: str) -> int:
     if setup is None:
         return 2
     llm, registry, executor, cancel = setup
-    from ghost.agent.graph import CannotResume, forget_tasks, resume_task
+    from ghost.agent.errors import CannotResume
     from ghost.agent.record import format_report
+    from ghost.sandbox import SandboxError
 
+    ok, spawn = _prepare_box(settings)
+    if not ok:
+        return 2
     store = _task_store(settings)
     if store is None:
         return 2
-    forget_tasks(store, store.expired())
+    _forget_expired(store)
+    common = {"llm_url": str(settings.llm_base_url), "llm_model": llm.model}
     try:
         with _ctrl_c_cancels(cancel), _stop_key(cancel):
-            result = resume_task(
-                task_id,
-                llm,
-                executor,
-                registry,
-                store,
-                llm_url=str(settings.llm_base_url),
-                llm_model=llm.model,
-            )
+            if spawn is None:
+                from ghost.agent.graph import resume_task
+
+                result = resume_task(task_id, llm, executor, registry, store, **common)
+            else:
+                from ghost.agent.host import resume_task_boxed
+
+                result = resume_task_boxed(spawn, task_id, llm, executor, registry, store, **common)
     except CannotResume as e:
         print(f"Cannot resume: {e}", file=sys.stderr)
         return 2
+    except SandboxError as e:
+        return _box_failed(e)
     print(format_report(result))
     return result.exit_code
 
@@ -434,13 +526,17 @@ def _ui(settings: Settings, secret: str, open_browser: bool) -> int:
     """`ghost ui`: the same agent, asked and watched in a page on this computer (D46-D48)."""
     if _agent(settings, secret) is None:  # the same checks and messages as `ghost do`, at once
         return 2
+    from ghost.sandbox import SandboxError
+
+    ok, spawn = _prepare_box(settings)
+    if not ok:
+        return 2
     store = _task_store(settings)
     if store is None:
         return 2
-    from ghost.agent.graph import forget_tasks, run_task
     from ghost.api.server import serve  # the only place fastapi and uvicorn are loaded
 
-    forget_tasks(store, store.expired())
+    _forget_expired(store)
 
     def launch(task: str, cancel: CancelToken, approver: Approver, out: TextIO):
         setup = _agent(settings, secret, cancel=cancel, approver=approver)
@@ -448,18 +544,83 @@ def _ui(settings: Settings, secret: str, open_browser: bool) -> int:
             return None
         llm, registry, executor, _ = setup
         with _stop_key(cancel):  # Ctrl+Alt+End stops it from any program
-            return run_task(
-                task,
-                llm,
-                executor,
-                registry,
-                out=out,
-                store=store,
-                llm_url=str(settings.llm_base_url),
-                llm_model=llm.model,
-            )
+            try:
+                return _run_task(spawn, task, llm, executor, registry, settings, store, out=out)
+            except SandboxError as e:
+                print(f"{e}\nThe task did not run.", file=sys.stderr)
+                return None
 
     return serve(settings, launch, open_browser=open_browser)
+
+
+def _sandbox_check(settings: Settings) -> int:
+    """Start the box and have it try four things; do the same here as the control (D57)."""
+    import shutil
+    import socket
+    import threading
+    import uuid
+
+    from ghost import sandbox
+    from ghost.boxcheck import CHECKS, run_checks
+
+    try:
+        layout, sid, info = sandbox.prepare(settings.data_dir)
+    except sandbox.SandboxError as e:
+        print(f"sandbox-check: {e}", file=sys.stderr)
+        return 2
+    if info.rebuilt:
+        print(f"(built the box's copy: {info.megabytes:.0f} MB in {info.seconds:.0f}s)")
+    profile = Path.home()
+    check_id = uuid.uuid4().hex[:8]  # a task of its own, deleted at the end
+    own_dir = str(layout.tmp(check_id))
+    secret_file = settings.data_dir / f"sandbox-check-{uuid.uuid4().hex[:8]}.txt"
+    secret_file.write_text("made-up text that only this check reads", encoding="utf-8")
+    listener = socket.socket()
+    try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        port = listener.getsockname()[1]
+        layout.tmp(check_id).mkdir(parents=True, exist_ok=True)
+        control = run_checks(str(secret_file), str(profile), port, own_dir)
+        process = sandbox.start_box(
+            layout,
+            sid,
+            check_id,
+            "ghost.boxcheck",
+            str(secret_file),
+            str(profile),
+            str(port),
+            own_dir,
+        )
+        chunks: list[bytes] = []
+        reader = threading.Thread(target=lambda: chunks.append(process.stdout.read()), daemon=True)
+        reader.start()
+        reader.join(60)
+        with suppress(Exception):
+            getattr(process, "close", process.kill)()  # kill it and let go of its handles
+        try:
+            inside = json.loads(
+                b"".join(chunks).decode("utf-8", "replace").strip().splitlines()[-1]
+            )
+            assert isinstance(inside, list) and len(inside) == len(CHECKS)
+        except (ValueError, IndexError, AssertionError):
+            print("sandbox-check: the box did not answer.", file=sys.stderr)
+            return 1
+    except sandbox.SandboxError as e:
+        print(f"sandbox-check: {e}", file=sys.stderr)
+        return 1
+    finally:
+        listener.close()
+        secret_file.unlink(missing_ok=True)
+        shutil.rmtree(layout.task_dir(check_id), ignore_errors=True)
+    print(f"{'check':<38} {'in the box':<28} {'outside (control)':<20} verdict")
+    good = True
+    for (name, wanted), got, ctl in zip(CHECKS, inside, control, strict=True):
+        passed = got.split(" ")[0] == wanted and ctl == "allowed"
+        good = good and passed
+        print(f"{name:<38} {got:<28} {ctl:<20} {'ok' if passed else 'FAILED'}")
+    print("sandbox-check: " + ("passed" if good else "FAILED"))
+    return 0 if good else 1
 
 
 def _tasks(settings: Settings) -> int:
@@ -489,7 +650,7 @@ def _tasks(settings: Settings) -> int:
 
 
 def _forget(settings: Settings, ids: list[str], everything: bool) -> int:
-    from ghost.agent.graph import forget_tasks
+    from ghost.agent.store import forget_tasks
     from ghost.security.approval import printable
 
     store = _task_store(settings)
@@ -552,6 +713,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     hist_forget = hist_sub.add_parser("forget", help="delete history entries for good")
     hist_forget.add_argument("id", type=int, nargs="?", help="the entry number")
     hist_forget.add_argument("--all", action="store_true", help="delete every entry")
+    sub.add_parser(
+        "sandbox-check", help="start the box and show what it can and cannot do (Windows)"
+    )
     sub.add_parser("llm-check", help="check that the model can call tools (two small requests)")
     audit = sub.add_parser("audit", help="show the latest audit log rows")
     audit.add_argument("--limit", type=int, default=20)
@@ -587,6 +751,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _memory(settings, secret, args)
     if args.command == "history":
         return _history(settings, secret, args)
+    if args.command == "sandbox-check":
+        return _sandbox_check(settings)
     if args.command == "llm-check":
         return _llm_check(settings)
     if args.command == "audit":

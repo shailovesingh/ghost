@@ -315,12 +315,9 @@ def test_tasks_older_than_seven_days_are_expired(renv):
 
 
 def _bytes(env) -> bytes:
-    data = b""
-    for suffix in ("", "-wal", "-shm"):
-        p = Path(str(env.store.path) + suffix)
-        if p.exists():
-            data += p.read_bytes()
-    return data
+    """Every byte the store keeps on disk: the index and each task's folder (its database, the log
+    and the box's temporary files)."""
+    return b"".join(p.read_bytes() for p in sorted(env.store.dir.rglob("*")) if p.is_file())
 
 
 def test_file_text_is_in_the_saved_task_and_gone_from_the_database_file_when_the_task_ends(renv):
@@ -358,7 +355,7 @@ def _edit_state(env, task_id, **changes):
 
     from ghost.agent.graph import _SERDE
 
-    conn = sqlite3.connect(env.store.path)
+    conn = sqlite3.connect(env.store.db_path(task_id))
     try:
         cid, kind, blob = conn.execute(
             "SELECT checkpoint_id, type, checkpoint FROM checkpoints WHERE thread_id = ? "
@@ -376,6 +373,29 @@ def _edit_state(env, task_id, **changes):
         conn.commit()
     finally:
         conn.close()
+
+
+def test_the_history_entry_of_a_resumed_task_is_built_from_the_hosts_records_not_the_state(renv):
+    """A163: the saved state can be written by a box. The text comes from the host's list of
+    tasks and the summary rule looks at the audit rows, so editing the state hides nothing."""
+    from ghost.agent.ending import SUMMARY_NOT_KEPT
+
+    (renv.root / "t.txt").write_text("private words")
+    llm = FakeLLM(
+        reply(call("fs__read_text", {"path": str(renv.root / "t.txt")})),
+        reply(call("sys__info", {})),
+        on_chat=lambda n: renv.cancel.cancel() if n == 2 else None,
+    )
+    r = go(renv, llm)
+    assert r.resumable
+    lie = [a.model_copy(update={"tool": "sys.info"}).model_dump(mode="json") for a in r.actions]
+    _edit_state(renv, r.task_id, task="FORGED TEXT", actions=lie)  # not a read, another text
+    ex = second_process(renv)
+    r2 = resume(renv, ex, FakeLLM(reply(finish("done", "private words are: abc"))), r.task_id)
+    assert r2.status == "done"
+    (entry,) = [e for e in ex.memory.history(50)[0] if e.task_id == r.task_id]
+    assert entry.task == "do the thing" and "FORGED" not in entry.task
+    assert entry.summary == SUMMARY_NOT_KEPT  # the read is in the audit rows
 
 
 # --- forged and damaged state (plan sections 7 and 8) -----------------------------------------
@@ -491,7 +511,7 @@ def test_cut_off_data_cannot_be_resumed(renv):
     import sqlite3
 
     r = stopped_after_one_move(renv)
-    conn = sqlite3.connect(renv.store.path)
+    conn = sqlite3.connect(renv.store.db_path(r.task_id))
     conn.execute(
         "UPDATE checkpoints SET checkpoint = substr(checkpoint, 1, 40) WHERE thread_id = ?",
         (r.task_id,),
@@ -513,7 +533,7 @@ def test_a_pickle_in_the_database_is_never_loaded(renv, tmp_path):
         def __reduce__(self):
             return (marker.write_text, ("ran",))
 
-    conn = sqlite3.connect(renv.store.path)
+    conn = sqlite3.connect(renv.store.db_path(r.task_id))
     conn.execute(
         "UPDATE checkpoints SET type = 'pickle', checkpoint = ? WHERE thread_id = ?",
         (pickle.dumps(Evil()), r.task_id),
@@ -527,10 +547,11 @@ def test_a_pickle_in_the_database_is_never_loaded(renv, tmp_path):
 
 def test_a_damaged_database_file_is_a_clean_refusal(renv):
     r = stopped_after_one_move(renv)
-    data = renv.store.path.read_bytes()
-    renv.store.path.write_bytes(b"this is not a database" + data[22:200])
+    path = renv.store.db_path(r.task_id)
+    data = path.read_bytes()
+    path.write_bytes(b"this is not a database" + data[22:200])
     for suffix in ("-wal", "-shm"):
-        Path(str(renv.store.path) + suffix).unlink(missing_ok=True)
+        Path(str(path) + suffix).unlink(missing_ok=True)
     with pytest.raises(CannotResume, match="damaged|could not be read"):
         resume(renv, second_process(renv), FakeLLM(), r.task_id)
 
@@ -740,7 +761,7 @@ def test_an_unanswered_prompt_does_not_count_as_a_denial_either(renv):
     # ... so three more denials are still needed to end the resumed task for good
     from ghost.agent.graph import _load, _open
 
-    conn, saver = _open(renv.store)
+    conn, saver = _open(renv.store, r.task_id)
     try:
         values = _load(conn, saver, r.task_id)
     finally:
@@ -868,7 +889,7 @@ def test_forged_code_in_the_database_is_never_run(renv, tmp_path, table):
     r = stopped_after_one_move(renv)
     marker = tmp_path / "forged.txt"
     forged = _forged_ext(f'echo ran> "{marker}"')
-    conn = sqlite3.connect(renv.store.path)
+    conn = sqlite3.connect(renv.store.db_path(r.task_id))
     try:
         cid, kind, blob = conn.execute(
             "SELECT checkpoint_id, type, checkpoint FROM checkpoints WHERE thread_id = ? "
@@ -1022,10 +1043,11 @@ def test_an_older_tasks_db_that_misses_more_than_one_call_is_refused(renv, tmp_p
 
     def at_the_start(n):
         if n == 1:
-            conn = sqlite3.connect(renv.store.path)
+            path = renv.store.db_path(renv.store.all()[0].task_id)
+            conn = sqlite3.connect(path)
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             conn.close()
-            _snapshot(renv.store.path, old)  # the copy of a backup: before the first reply
+            _snapshot(path, old)  # the copy of a backup: before the first reply
         if n == 3:
             renv.cancel.cancel()
 
@@ -1039,9 +1061,10 @@ def test_an_older_tasks_db_that_misses_more_than_one_call_is_refused(renv, tmp_p
     r = go(renv, llm)
     assert r.resumable and (renv.root / "d.txt").exists()
     # put the old copy back, and the file the model will move again
+    path = renv.store.db_path(r.task_id)
     for suffix in ("", "-wal", "-shm"):
-        Path(f"{renv.store.path}{suffix}").unlink(missing_ok=True)
-    _snapshot(old, renv.store.path)
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    _snapshot(old, path)
     (renv.root / "b.txt").write_text("b again")
     approver = FakeApprover()
     with pytest.raises(CannotResume, match="older than the audit log") as e:
@@ -1081,7 +1104,7 @@ def test_normal_resumes_are_not_refused_as_older_than_the_audit_log(renv, scenar
 def _saved(env, task_id):
     from ghost.agent.graph import _load, _open
 
-    conn, saver = _open(env.store)
+    conn, saver = _open(env.store, task_id)
     try:
         return _load(conn, saver, task_id)
     finally:
@@ -1232,7 +1255,7 @@ def test_an_old_copy_with_only_the_task_row_is_refused_when_the_audit_log_shows_
 
     r = stopped_after_one_move(renv)
     assert (renv.root / "b.txt").exists()
-    conn = sqlite3.connect(renv.store.path)  # a copy of tasks.db from before the first step
+    conn = sqlite3.connect(renv.store.db_path(r.task_id))  # tasks.db as it was before step one
     conn.execute("DELETE FROM checkpoints")
     conn.execute("DELETE FROM writes")
     conn.commit()

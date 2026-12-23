@@ -28,6 +28,10 @@ def isolated_env(request, monkeypatch, tmp_path):
     for key in list(os.environ):
         if key.startswith(("GHOST_", "GROQ_")):
             monkeypatch.delenv(key)
+    if not request.node.path.is_relative_to(Path(__file__).parent / "sandbox"):
+        # the box is for tests/sandbox/ only: everywhere else `ghost do` runs the loop in-process
+        # (the box's protocol is tested with a plain subprocess, `tests/box_support.py`)
+        monkeypatch.setenv("GHOST_SANDBOX", "false")
     monkeypatch.chdir(tmp_path)
     # `ghost do` registers the Stop key with Windows: no test of the CLI does (the hotkey tests
     # do it themselves, briefly, with `-m desktop`)

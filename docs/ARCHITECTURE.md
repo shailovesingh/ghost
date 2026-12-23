@@ -7,7 +7,7 @@ flowchart TB
     U[User] --> IF["Interface<br/>CLI (Phase 0-5) + local page (Phase 6, built)"]
     IF --> AG["Agent graph (LangGraph, P4)<br/>model → prepare → approve → act"]
     AG <--> LLM["LLM gateway<br/>OpenAI-compatible client → Groq"]
-    AG <--> ST[("Saved task state<br/>tasks.db, untrusted")]
+    AG <--> ST[("Saved task state<br/>data/tasks/&lt;id&gt;/tasks.db, untrusted")]
     AG -->|"tool_name + raw JSON args"| EX
 
     subgraph TRUST["Trusted, deterministic code (the security boundary)"]
@@ -42,7 +42,7 @@ flowchart TB
 | Approval channel | Showing the exact operation to the human; timeout = deny | — |
 | Tools | Doing one thing, returning a typed `Observation`, verifying post-conditions | Security policy |
 | Platform adapters | Hiding Windows vs GNOME/Wayland differences behind one interface | — |
-| Storage | SQLite: audit (`ghost.db`), saved tasks (`tasks.db`), memory (`memory.db`, Phase 7). Files: screenshots | — |
+| Storage | SQLite: audit (`ghost.db`), saved tasks (one folder per task, `data/tasks/<id>/tasks.db`, and the host's list `data/tasks/index.db`), memory (`memory.db`, Phase 7). Files: screenshots | — |
 | Memory (`memory.py`, `tools/memory.py`) | The owner's approved preferences and the history of finished tasks; secure deletion | Any permission: the policy never reads it (D51) |
 
 ## End-to-end execution flow
@@ -118,7 +118,7 @@ START -> model -> prepare -> approve -> act -> (next call of the same reply, or 
 | `approve` | `interrupt()`: pauses. The driver asks the owner in this process and keeps the answer in the executor | the owner is asked again |
 | `act` | `Executor.commit`: policy again, the answer's hash, audit `started`, run, verify, audit | decided from the audit log (below) |
 
-- **The saved state is plain data and not trusted** (`tasks.db`, `ghost_tasks` table for the list; LangGraph's own tables for the state, written with a serializer that allows no pickle and no stored type but its own pause marker; every field is checked again when loaded). Whatever it says, an action runs only if the executor of the *running* process held it, with an answer given in that process, once. A token or a "yes" read from the file finds nothing: the call is prepared and asked again (D33).
+- **The saved state is plain data and not trusted** (`data/tasks/<id>/tasks.db`: LangGraph's own tables for the state; the list for `ghost tasks` is the host's own `data/tasks/index.db`, `ghost_tasks` table, written with a serializer that allows no pickle and no stored type but its own pause marker; every field is checked again when loaded). Whatever it says, an action runs only if the executor of the *running* process held it, with an answer given in that process, once. A token or a "yes" read from the file finds nothing: the call is prepared and asked again (D33).
 - **The report never depends on clean-up.** `_Run` keeps the last state a node returned; the result is built from it before the task is saved or deleted, and each clean-up step (save, delete, close, release the lock, a second Ctrl+C) is allowed to fail without losing it. If deleting fails, the owner is told to run `ghost forget <id>`. A resume is refused if the audit log knows of a call more than one ahead of the saved record (an old copy of `tasks.db`).
 - **A crash during `act`** is read from the audit row (`task_id`, `call_id`): none, it did not start, ask again; `started`, or approved and then `cancelled`, it may have run, so it is *not repeated* and the model is told "unknown, look first" (D34); finished, the recorded status is used; a read that needs no prompt is simply repeated; a prompt that was cut off or not answered is asked again; a denial the owner gave is counted. **The audit log wins over the saved state:** the same lookup is made before every call is prepared (not only in `act`), because the saved state can be older than the log (an old copy of `tasks.db`, or a step that was not saved); the model's current call is then not run but answered with what the log says about the earlier call that has its number. Steps are saved with `durability="sync"`, so the step before `act` is on disk before `act` runs.
 - **Resume** (`resume_task`): read and validate the state, refuse another provider or model, rebuild the private-read mark (D29) from the state *and* the audit log, rebuild the system prompt from today's settings, continue. Counters, denials and the repeat memory come back, so a resume is no way round a limit. Approved sites and the browser do not come back.
@@ -236,6 +236,36 @@ The security boundary is the executor and the policy, so the test of it does not
 Two small additions come with it. **R5:** after `fs.read_text` opens a file, and around the `fs.move` source, the **handle** is asked where it really is (`platform.final_path`, `watch_path`: `GetFinalPathNameByHandleW` through ctypes; `security.paths.confirm_final` compares it with the checked path); a mismatch fails with nothing read or moved. Windows only until 1c. **Cost:** when a task ends or stops, the graph writes one audit row (`tool="task.end"`, no risk or decision) with the model's calls, tokens in and out, the estimate for refused requests and the vision requests' calls and tokens (counted by the executor around the vision call); the report's last line says the same.
 
 **CI** (`.github/workflows/ci.yml`, D56) runs ruff and the default suite on Windows and Ubuntu and a dependency audit, with a read-only token, no secrets and actions pinned to commit SHAs. The opt-in suites (`llm`, `vision`, `desktop`, `browser`, `ui`) stay local.
+
+## Two processes (Phase 8b, built; Windows)
+
+Since Phase 8b the agent loop does not run next to the executor. On Windows (`GHOST_SANDBOX`, on by default, D60) the process the owner started (**the host**) keeps everything that acts or knows a secret, and a second process (**the box**) holds only the loop:
+
+```mermaid
+flowchart LR
+    subgraph HOST["Host: the process the owner started (the owner's rights)"]
+        BH["BoxHost<br/>checks every line, counts the limits,<br/>builds the report and the history entry"]
+        EX2["Executor + policy + approver"]
+        AUD2[("ghost.db, memory.db")]
+        GW["LLM gateway + the API key"]
+        BH --> EX2 --> AUD2
+        BH --> GW
+    end
+    subgraph BOX["Box: AppContainer, no capabilities"]
+        PH["PipeHost"] --> GR["Agent graph (LangGraph), prompts"]
+        GR --> TDB[("data/tasks/&lt;id&gt;/<br/>its own task's folder: the only one it may write")]
+    end
+    PH <-->|"JSON lines on three inherited pipes"| BH
+```
+
+- **What the box is.** A Windows AppContainer profile (`Ghost.AgentBox`) with no network or other built-in capability (its one named capability is the key to its own task's folder, below): no network (not even 127.0.0.1), none of the owner's folders, no key, no environment (a fresh block of four variables), no child process (a Job object with an active-process limit of one and kill-on-close, so ending or killing the host ends the box). It runs `python -I -S -B -X utf8 boot.py ghost.box` from a **read-only runtime copy** in `data/box/runtime/` (Python, the packages the loop needs, and Ghost's source; built once, about 126 MB and 10,000 files, and built again when `uv.lock`, the Python version or Ghost's source changes). The only folder it can write is `data/tasks/<task id>/` (D59, amended after A150): `sandbox.start_box` makes the folder, derives a **capability SID from the task id** (`DeriveCapabilitySidsFromName("ghost-task-<id>")`), grants Modify to that SID on that folder only, and starts the box with that one capability in its `SECURITY_CAPABILITIES`. Windows checks a file access twice for an AppContainer: once for the user and once for the AppContainer SID plus its capabilities, so a box started for task A cannot list, read, write or delete in task B's folder, nor in `data/tasks/` (the host's list `index.db` is there), nor use the AppContainer SID alone (round 1's grant, removed). The runtime copy keeps its read grant for the AppContainer SID. `sandbox.py` decides what to copy, grant and start; only `platform.py` calls the Win32 API.
+- **The seam.** `graph.py` no longer imports the executor. It talks to a `Host` (`agent/wire.py`): `LocalHost` answers in the same process (Linux, `GHOST_SANDBOX=false`, and almost every test); `PipeHost` (`box.py`) sends the same questions over the pipe to `BoxHost` (`agent/host.py`). The questions are: the facts for the prompt, the model request, prepare a call, ask the owner, commit a held call, the audit row of a call, a line for the owner, the end.
+- **The host never trusts the box (D58).** Every line is a strict Pydantic model inside a 4 MiB cap; anything else ends the box and the task. A prepared call is held under a random name only the host knows, asked at most once and committed at most once, and the executor decides again at commit (D33). The model-call, token, time, call-count and denial limits are counted by the host from its own records. The report, the `task.end` audit row and the history entry (including the A130 rule about what may be kept) are built from the audit log and the host's counts; the box adds only the words of its claim, which are labelled and escaped, and a claim of success is re-checked against its evidence. Stop is a `{"cancel": true}` line, and the box is ended if it does not end in 10 seconds.
+- **What the box can still do:** propose any call a hijacked model could (the policy and the owner decide), read what the model read, and write anything in its own task's folder (`tasks.db` is already untrusted, D34; it can also fill the disk: no quota). **The host opens that file only defensively and rarely:** on a resume (`trusted_schema` off, defensive mode, and a refusal of any file with a trigger, a view or a table other than LangGraph's two), and to see whether a stopped box left a saved step. `ghost tasks` reads only the host's `index.db`; `ghost forget` and the 7-day expiry delete the **whole folder** (each file overwritten with zeros, then unlinked), so whatever the box kept there goes too, and they open no file the box wrote.
+- **The host owns what the box could otherwise choose (A146-A149, A151-A155).** Call numbers are the host's: they only rise, and a number whose call began or was answered in the audit log is refused (so a box cannot hide a read behind a later call with the same number). A call still held when the box prepares another, when Ctrl+C cuts the question off or when the box ends gets its audit row (the owner's "no", or `cancelled`) and the report follows the row. A failed model request is a request: after the first one the host answers no more. `cannot` is accepted only as the first word of a resume. The history text of a task is the one the host recorded when the task started (`index.db`), never the box's claim. A message to the model has the loop's own shape (role, text, function calls; no image parts), and an entry of "not run" has one of the loop's three phrases.
+- **The model request** is made by the host, with the key. The box has no way to send anything to any address.
+- **Linux:** "not available" (D60). The loop runs in the process until a later phase designs a Linux box.
+- **`ghost sandbox-check`** starts the box (as a throwaway task of its own, whose folder is deleted afterwards) and has it try four things (read a made-up file in `data/`, list the user's profile folder, connect to 127.0.0.1, write in its own folder), and runs the same four outside it as the control. The isolation between tasks is tested in `tests/sandbox/test_task_folders.py` (`-m sandbox`).
 
 ## Computer interaction by platform
 

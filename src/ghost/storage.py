@@ -115,6 +115,15 @@ class AuditLog:
             ).fetchone()
         return dict(row) if row else None
 
+    def task_rows(self, task_id: str) -> list[dict[str, Any]]:
+        """Every row of one task, oldest first (its calls and the rows that close it)."""
+        with closing(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM audit WHERE task_id = ? ORDER BY id", (task_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def last_call_number(self, task_id: str) -> int:
         """The highest call number of one task that has an audit row (0 if none)."""
         with closing(self._connect()) as conn:

@@ -14,12 +14,13 @@ This is intentional and must happen before any coordinate work anyway.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import platform as _platform
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Literal
 
@@ -598,3 +599,576 @@ def _enable_dpi_awareness(user32, shcore) -> None:  # type: ignore[no-untyped-de
     except AttributeError:
         pass
     shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+
+
+# --- the box: a process in a Windows AppContainer (Phase 8b, D57) ---------------------------------
+#
+# An AppContainer is a token that can touch only what is granted to its own SID, plus what "ALL
+# APPLICATION PACKAGES" can read (system files). With no capability it has no network at all, not
+# even 127.0.0.1. Only this section calls the Win32 API for it; `ghost/sandbox.py` decides what to
+# grant and start, and `ghost/box.py` is what runs inside.
+
+_NO_BOX = "the box (a Windows AppContainer) exists on Windows only"
+_ALREADY_EXISTS = 0x800700B7
+_FILE_READ_EXECUTE = 0x1200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+_FILE_MODIFY = 0x1301BF  # what `icacls` calls (M): read, write, execute and delete
+_INHERIT_ALL = 0x3  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+_ATTR_HANDLE_LIST = 0x00020002
+_ATTR_SECURITY_CAPABILITIES = 0x00020009
+_ATTR_JOB_LIST = 0x0002000D
+_EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+_CREATE_UNICODE_ENVIRONMENT = 0x00000400
+_CREATE_NO_WINDOW = 0x08000000
+_STARTF_USESTDHANDLES = 0x100
+_JOB_KILL_ON_CLOSE = 0x2000
+_JOB_ACTIVE_PROCESS_LIMIT = 0x8
+_JOB_EXTENDED_LIMITS = 9  # JobObjectExtendedLimitInformation
+_STILL_ACTIVE = 259
+
+
+def _hresult(hr: int) -> str:
+    return f"0x{hr & 0xFFFFFFFF:08X}"
+
+
+def _box_libs():  # type: ignore[no-untyped-def]
+    """kernel32, advapi32 and userenv with the argument types this section needs."""
+    import ctypes
+    from ctypes import POINTER, c_void_p, wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    userenv = ctypes.WinDLL("userenv")
+    size_t_p = POINTER(ctypes.c_size_t)
+    k32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        c_void_p,
+        c_void_p,
+        wintypes.BOOL,
+        wintypes.DWORD,
+        c_void_p,
+        wintypes.LPCWSTR,
+        c_void_p,
+        c_void_p,
+    ]
+    k32.CreateProcessW.restype = wintypes.BOOL
+    k32.CreatePipe.argtypes = [
+        POINTER(wintypes.HANDLE),
+        POINTER(wintypes.HANDLE),
+        c_void_p,
+        wintypes.DWORD,
+    ]
+    k32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.LocalFree.argtypes = [c_void_p]
+    k32.InitializeProcThreadAttributeList.argtypes = [
+        c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        size_t_p,
+    ]
+    k32.UpdateProcThreadAttribute.argtypes = [
+        c_void_p,
+        wintypes.DWORD,
+        c_void_p,
+        c_void_p,
+        c_void_p,
+        c_void_p,
+        c_void_p,
+    ]
+    k32.DeleteProcThreadAttributeList.argtypes = [c_void_p]
+    k32.CreateJobObjectW.argtypes = [c_void_p, wintypes.LPCWSTR]
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        c_void_p,
+        wintypes.DWORD,
+    ]
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, POINTER(c_void_p)]
+    adv.ConvertSidToStringSidW.argtypes = [c_void_p, POINTER(wintypes.LPWSTR)]
+    adv.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        c_void_p,
+        c_void_p,
+        POINTER(c_void_p),
+        c_void_p,
+        POINTER(c_void_p),
+    ]
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.SetEntriesInAclW.argtypes = [wintypes.ULONG, c_void_p, c_void_p, POINTER(c_void_p)]
+    adv.SetEntriesInAclW.restype = wintypes.DWORD
+    adv.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        c_void_p,
+        c_void_p,
+        c_void_p,
+        c_void_p,
+    ]
+    adv.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    userenv.CreateAppContainerProfile.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        c_void_p,
+        wintypes.DWORD,
+        POINTER(c_void_p),
+    ]
+    userenv.CreateAppContainerProfile.restype = ctypes.c_long
+    userenv.DeriveAppContainerSidFromAppContainerName.argtypes = [
+        wintypes.LPCWSTR,
+        POINTER(c_void_p),
+    ]
+    userenv.DeriveAppContainerSidFromAppContainerName.restype = ctypes.c_long
+    userenv.DeleteAppContainerProfile.argtypes = [wintypes.LPCWSTR]
+    userenv.DeleteAppContainerProfile.restype = ctypes.c_long
+    adv.FreeSid.argtypes = [c_void_p]
+    return k32, adv, userenv
+
+
+def _sid_string(adv, k32, sid) -> str:  # type: ignore[no-untyped-def]
+    import ctypes
+    from ctypes import c_void_p, wintypes
+
+    text = wintypes.LPWSTR()
+    if not adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        raise OSError(ctypes.get_last_error(), "could not print a SID")
+    value = text.value or ""
+    k32.LocalFree(ctypes.cast(text, c_void_p))
+    return value
+
+
+def appcontainer_create(name: str) -> str:
+    """Create the AppContainer profile `name` with **no capabilities** (no network, nothing), or
+    find it if it exists, and return its SID as text. The profile stays until
+    `appcontainer_delete`. Raises `OSError`; `NotImplementedError` off Windows."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    import ctypes
+    from ctypes import c_void_p
+
+    k32, adv, userenv = _box_libs()
+    sid = c_void_p()
+    hr = userenv.CreateAppContainerProfile(
+        name, name, "Ghost's agent box: no capabilities", None, 0, ctypes.byref(sid)
+    )
+    if hr == ctypes.c_long(_ALREADY_EXISTS).value:
+        hr = userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid))
+    if hr != 0:
+        raise OSError(f"the AppContainer profile {name!r} could not be made: {_hresult(hr)}")
+    try:
+        return _sid_string(adv, k32, sid)
+    finally:
+        adv.FreeSid(sid)
+
+
+def appcontainer_delete(name: str) -> None:
+    """Delete the profile (it is not an error if it is already gone)."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    _, _, userenv = _box_libs()
+    hr = userenv.DeleteAppContainerProfile(name)
+    if hr not in (0, -2147024894):  # S_OK, or "not found" (0x80070002)
+        raise OSError(f"the AppContainer profile {name!r} could not be deleted: {_hresult(hr)}")
+
+
+def derive_capability_sid(name: str) -> str:
+    """The SID of the named capability `name` (a fixed function of the name, the same on every
+    run), as text. A capability that no program ever declared grants nothing by itself: it is a
+    name for a folder grant. `NotImplementedError` off Windows; `OSError` if Windows refuses."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    import ctypes
+    from ctypes import POINTER, c_void_p, wintypes
+
+    k32, adv, _ = _box_libs()
+    base = ctypes.WinDLL("KernelBase", use_last_error=True)  # not exported by kernel32 itself
+    base.DeriveCapabilitySidsFromName.argtypes = [
+        wintypes.LPCWSTR,
+        POINTER(c_void_p),
+        POINTER(wintypes.DWORD),
+        POINTER(c_void_p),
+        POINTER(wintypes.DWORD),
+    ]
+    base.DeriveCapabilitySidsFromName.restype = wintypes.BOOL
+    groups, caps = c_void_p(), c_void_p()
+    n_groups, n_caps = wintypes.DWORD(), wintypes.DWORD()
+    if not base.DeriveCapabilitySidsFromName(
+        name, ctypes.byref(groups), ctypes.byref(n_groups), ctypes.byref(caps), ctypes.byref(n_caps)
+    ):
+        raise OSError(ctypes.get_last_error(), f"could not derive a capability SID for {name!r}")
+    try:
+        if n_caps.value < 1:
+            raise OSError(0, f"no capability SID was derived for {name!r}")
+        return _sid_string(adv, k32, ctypes.cast(caps, POINTER(c_void_p))[0])
+    finally:
+        for array, count in ((groups, n_groups), (caps, n_caps)):
+            if array.value:
+                items = ctypes.cast(array, POINTER(c_void_p))
+                for i in range(count.value):
+                    k32.LocalFree(items[i])
+                k32.LocalFree(array)
+
+
+def grant_appcontainer(path: Path, sid: str, *, write: bool) -> None:
+    """Add one inheritable allow entry for `sid` (an AppContainer's, or a capability's) to the
+    folder `path`: read and execute, or (`write`) also write and delete. Files and folders made
+    inside later inherit it; nothing else on the folder changes. Only ever for folders Ghost made
+    itself."""
+    _change_entry(path, sid, 1, _FILE_MODIFY if write else _FILE_READ_EXECUTE)  # GRANT_ACCESS
+
+
+def revoke_appcontainer(path: Path, sid: str) -> None:
+    """Remove every explicit entry for `sid` from the folder `path` (what `grant_appcontainer`
+    added), and with it the copies inherited by what is inside. Nothing else changes."""
+    _change_entry(path, sid, 4, 0)  # REVOKE_ACCESS
+
+
+def _change_entry(path: Path, sid: str, mode: int, access: int) -> None:
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    import ctypes
+    from ctypes import Structure, c_void_p, wintypes
+
+    class TRUSTEE(Structure):
+        _fields_ = [
+            ("pMultipleTrustee", c_void_p),
+            ("MultipleTrusteeOperation", ctypes.c_int),
+            ("TrusteeForm", ctypes.c_int),
+            ("TrusteeType", ctypes.c_int),
+            ("ptstrName", c_void_p),
+        ]
+
+    class EXPLICIT_ACCESS(Structure):
+        _fields_ = [
+            ("grfAccessPermissions", wintypes.DWORD),
+            ("grfAccessMode", ctypes.c_int),
+            ("grfInheritance", wintypes.DWORD),
+            ("Trustee", TRUSTEE),
+        ]
+
+    k32, adv, _ = _box_libs()
+    raw_sid = c_void_p()
+    if not adv.ConvertStringSidToSidW(sid, ctypes.byref(raw_sid)):
+        raise OSError(ctypes.get_last_error(), f"{sid!r} is not a SID")
+    old_acl, descriptor, new_acl = c_void_p(), c_void_p(), c_void_p()
+    folder = str(path)
+    try:
+        # SE_FILE_OBJECT = 1, DACL_SECURITY_INFORMATION = 4
+        code = adv.GetNamedSecurityInfoW(
+            folder, 1, 4, None, None, ctypes.byref(old_acl), None, ctypes.byref(descriptor)
+        )
+        if code:
+            raise OSError(code, f"could not read the permissions of {folder}")
+        # TRUSTEE_IS_SID = 0, TRUSTEE_IS_UNKNOWN = 0; mode: GRANT_ACCESS 1, REVOKE_ACCESS 4
+        entry = EXPLICIT_ACCESS(
+            access,
+            mode,
+            _INHERIT_ALL,
+            TRUSTEE(None, 0, 0, 0, raw_sid.value),
+        )
+        code = adv.SetEntriesInAclW(1, ctypes.byref(entry), old_acl, ctypes.byref(new_acl))
+        if code:
+            raise OSError(code, "could not build the new permission list")
+        code = adv.SetNamedSecurityInfoW(folder, 1, 4, None, None, new_acl, None)
+        if code:
+            raise OSError(code, f"could not change the permissions of {folder}")
+    finally:
+        for pointer in (new_acl, descriptor, raw_sid):
+            if pointer.value:
+                k32.LocalFree(pointer)
+
+
+class BoxProcess:
+    """A process started in the box: three pipes (`stdin`, `stdout`, `stderr`, binary; the writer
+    is flushed by its user) and a Job object that kills it when the job handle closes, when the job
+    is terminated, or when this process ends. It offers what `subprocess.Popen` offers that
+    `BoxHost` uses, so a plain subprocess can stand in for it in tests on any OS."""
+
+    def __init__(self, k32, process, thread, job, pid, stdin, stdout, stderr) -> None:  # type: ignore[no-untyped-def]
+        self._k32, self._process, self._job = k32, process, job
+        self.pid = pid
+        self.stdin, self.stdout, self.stderr = stdin, stdout, stderr
+        k32.CloseHandle(thread)
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        if (
+            self.returncode is None
+            and self._process is not None
+            and self._k32.WaitForSingleObject(self._process, 0) == 0
+        ):
+            import ctypes
+            from ctypes import wintypes
+
+            code = wintypes.DWORD()
+            self._k32.GetExitCodeProcess(self._process, ctypes.byref(code))
+            self.returncode = code.value
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        import subprocess
+
+        ms = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        if self.returncode is None and self._k32.WaitForSingleObject(self._process, ms) != 0:
+            raise subprocess.TimeoutExpired("the box", timeout or 0)
+        code = self.poll()
+        assert code is not None
+        return code
+
+    def kill(self) -> None:
+        """End the box and anything in its job, at once. Safe to call twice."""
+        if self._job is not None:
+            self._k32.TerminateJobObject(self._job, 1)
+
+    terminate = kill
+
+    def close(self) -> None:
+        """Kill it if it still runs, and release every handle (the pipes included)."""
+        self.kill()
+        for stream in (self.stdin, self.stdout, self.stderr):
+            with contextlib.suppress(OSError):
+                stream.close()
+        for name in ("_process", "_job"):
+            handle = getattr(self, name)
+            if handle is not None:
+                self._k32.CloseHandle(handle)
+                setattr(self, name, None)
+
+
+def start_in_appcontainer(
+    exe: Path,
+    args: list[str],
+    cwd: Path,
+    env: Mapping[str, str],
+    sid: str,
+    capabilities: Sequence[str] = (),
+) -> BoxProcess:
+    """Start `exe` in the AppContainer `sid` with only the named `capabilities` (SIDs as text:
+    here a per-task folder capability, never a network one), in a Job object (kill on
+    close; no child process). Its stdin, stdout and stderr are three new anonymous pipes and the
+    only handles it inherits (a handle list says so: nothing else of this process leaks in). The
+    environment is exactly `env`. Raises `OSError`."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    import ctypes
+    import msvcrt
+    import subprocess
+    from ctypes import Structure, byref, c_void_p, wintypes
+
+    class SECURITY_CAPABILITIES(Structure):
+        _fields_ = [
+            ("AppContainerSid", c_void_p),
+            ("Capabilities", c_void_p),
+            ("CapabilityCount", wintypes.DWORD),
+            ("Reserved", wintypes.DWORD),
+        ]
+
+    class SID_AND_ATTRIBUTES(Structure):
+        _fields_ = [("Sid", c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class SECURITY_ATTRIBUTES(Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    class STARTUPINFOW(Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD),
+            ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD),
+            ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD),
+            ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", c_void_p),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class STARTUPINFOEXW(Structure):
+        _fields_ = [("StartupInfo", STARTUPINFOW), ("lpAttributeList", c_void_p)]
+
+    class PROCESS_INFORMATION(Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    class BASIC_LIMITS(Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class EXTENDED_LIMITS(Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BASIC_LIMITS),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    k32, adv, _ = _box_libs()
+    raw_sid = c_void_p()
+    if not adv.ConvertStringSidToSidW(sid, byref(raw_sid)):
+        raise OSError(ctypes.get_last_error(), f"{sid!r} is not a SID")
+    opened: list[int] = []  # every handle made here: closed on a failure
+    attrs = None
+    cap_sids: list[c_void_p] = []
+    job = None
+    created = False
+    try:
+        for text in capabilities:
+            cap = c_void_p()
+            if not adv.ConvertStringSidToSidW(text, byref(cap)):
+                raise OSError(ctypes.get_last_error(), f"{text!r} is not a SID")
+            cap_sids.append(cap)
+        cap_array = (SID_AND_ATTRIBUTES * max(1, len(cap_sids)))()
+        for i, cap in enumerate(cap_sids):
+            cap_array[i].Sid, cap_array[i].Attributes = cap.value, 4  # SE_GROUP_ENABLED
+        # the Job object: the box dies with it, and it may not start a process of its own
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError(ctypes.get_last_error(), "CreateJobObject failed")
+        opened.append(job)
+        limits = EXTENDED_LIMITS()
+        limits.BasicLimitInformation.LimitFlags = _JOB_KILL_ON_CLOSE | _JOB_ACTIVE_PROCESS_LIMIT
+        limits.BasicLimitInformation.ActiveProcessLimit = 1
+        if not k32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMITS, byref(limits), ctypes.sizeof(limits)
+        ):
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+
+        # three pipes; the child's end of each is inheritable, ours is not
+        sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
+
+        def pipe(child_reads: bool) -> tuple[wintypes.HANDLE, wintypes.HANDLE]:
+            read_end, write_end = wintypes.HANDLE(), wintypes.HANDLE()
+            if not k32.CreatePipe(byref(read_end), byref(write_end), byref(sa), 1 << 16):
+                raise OSError(ctypes.get_last_error(), "CreatePipe failed")
+            opened.extend([read_end.value, write_end.value])
+            ours, child = (write_end, read_end) if child_reads else (read_end, write_end)
+            k32.SetHandleInformation(ours, 1, 0)  # HANDLE_FLAG_INHERIT off
+            return ours, child
+
+        ours_in, child_in = pipe(child_reads=True)
+        ours_out, child_out = pipe(child_reads=False)
+        ours_err, child_err = pipe(child_reads=False)
+
+        # the attribute list: the container, the three handles, the job
+        count = 3
+        size = ctypes.c_size_t(0)
+        k32.InitializeProcThreadAttributeList(None, count, 0, byref(size))
+        attrs = ctypes.create_string_buffer(size.value)
+        if not k32.InitializeProcThreadAttributeList(attrs, count, 0, byref(size)):
+            raise OSError(ctypes.get_last_error(), "InitializeProcThreadAttributeList failed")
+        security = SECURITY_CAPABILITIES(
+            raw_sid.value,
+            ctypes.cast(cap_array, c_void_p) if cap_sids else None,
+            len(cap_sids),
+            0,
+        )
+        handles = (c_void_p * 3)(child_in.value, child_out.value, child_err.value)
+        jobs = (c_void_p * 1)(job)
+        for attribute, value in (
+            (_ATTR_SECURITY_CAPABILITIES, security),
+            (_ATTR_HANDLE_LIST, handles),
+            (_ATTR_JOB_LIST, jobs),
+        ):
+            if not k32.UpdateProcThreadAttribute(
+                attrs, 0, attribute, byref(value), ctypes.sizeof(value), None, None
+            ):
+                raise OSError(ctypes.get_last_error(), "UpdateProcThreadAttribute failed")
+
+        si = STARTUPINFOEXW()
+        si.StartupInfo.cb = ctypes.sizeof(si)
+        si.StartupInfo.dwFlags = _STARTF_USESTDHANDLES
+        si.StartupInfo.hStdInput = child_in
+        si.StartupInfo.hStdOutput = child_out
+        si.StartupInfo.hStdError = child_err
+        si.lpAttributeList = ctypes.cast(attrs, c_void_p)
+        block = "".join(
+            f"{k}={v}\0" for k, v in sorted((env or {}).items(), key=lambda kv: kv[0].upper())
+        )
+        env_block = ctypes.create_unicode_buffer(block + "\0") if env else None
+        pi = PROCESS_INFORMATION()
+        ok = k32.CreateProcessW(
+            str(exe),
+            subprocess.list2cmdline([str(exe), *args]),
+            None,
+            None,
+            True,
+            _EXTENDED_STARTUPINFO_PRESENT | _CREATE_UNICODE_ENVIRONMENT | _CREATE_NO_WINDOW,
+            env_block,
+            str(cwd),
+            byref(si),
+            byref(pi),
+        )
+        if not ok:
+            raise OSError(ctypes.get_last_error(), "CreateProcessW in the AppContainer failed")
+        created = True
+        # kept in `opened` until the BoxProcess owns them: a failure below ends the box (its job)
+        # and closes everything, so no box runs that nobody owns (A160)
+        opened.extend([pi.hProcess, pi.hThread])
+        # the child has its ends: ours must not keep them open (or EOF never comes)
+        for end in (child_in, child_out, child_err):
+            k32.CloseHandle(end)
+            opened.remove(end.value)
+
+        def wrap(handle: wintypes.HANDLE, flags: int, mode: str):  # type: ignore[no-untyped-def]
+            opened.remove(handle.value)
+            return os.fdopen(msvcrt.open_osfhandle(handle.value, flags), mode)
+
+        box = BoxProcess(
+            k32,
+            pi.hProcess,
+            pi.hThread,
+            job,
+            pi.dwProcessId,
+            wrap(ours_in, os.O_WRONLY, "wb"),
+            wrap(ours_out, os.O_RDONLY, "rb"),
+            wrap(ours_err, os.O_RDONLY, "rb"),
+        )
+        opened.clear()  # the BoxProcess owns the process, the thread's handle was closed by it
+        return box
+    except BaseException:
+        if created and job:
+            k32.TerminateJobObject(job, 1)
+        for handle in opened:
+            k32.CloseHandle(handle)
+        raise
+    finally:
+        if attrs is not None:
+            k32.DeleteProcThreadAttributeList(attrs)
+        for cap in cap_sids:
+            k32.LocalFree(cap)
+        k32.LocalFree(raw_sid)

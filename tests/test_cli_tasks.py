@@ -101,7 +101,7 @@ def test_old_tasks_are_forgotten_when_ghost_starts_a_task(monkeypatch, tmp_path,
     import sqlite3
 
     _, task_id = _stopped_task(monkeypatch, tmp_path, capsys)
-    conn = sqlite3.connect(tmp_path / "data" / "tasks.db")
+    conn = sqlite3.connect(tmp_path / "data" / "tasks" / "index.db")
     conn.execute("UPDATE ghost_tasks SET updated = '2020-01-01T00:00:00+00:00'")
     conn.commit()
     conn.close()
@@ -112,18 +112,16 @@ def test_old_tasks_are_forgotten_when_ghost_starts_a_task(monkeypatch, tmp_path,
     assert "older than 7 days" in out and "'do the thing'" not in out
     _use(monkeypatch, reply(finish("done", "x")))
     assert main(["do", "another task"]) == 0
-    conn = sqlite3.connect(tmp_path / "data" / "tasks.db")
+    conn = sqlite3.connect(tmp_path / "data" / "tasks" / "index.db")
     assert conn.execute("SELECT count(*) FROM ghost_tasks").fetchone() == (0,)
-    assert conn.execute(
-        "SELECT count(*) FROM checkpoints WHERE thread_id = ?", (task_id,)
-    ).fetchone() == (0,)
     conn.close()
+    assert not (tmp_path / "data" / "tasks" / task_id).exists()  # the whole folder is gone
 
 
 def test_a_damaged_tasks_file_is_a_message_not_a_traceback(monkeypatch, tmp_path, capsys):
     _configure(monkeypatch, tmp_path)
-    (tmp_path / "data").mkdir(exist_ok=True)
-    (tmp_path / "data" / "tasks.db").write_bytes(b"this is not a database at all" * 20)
+    (tmp_path / "data" / "tasks").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "data" / "tasks" / "index.db").write_bytes(b"this is not a database at all" * 20)
     _use(monkeypatch, reply(finish("done", "x")))
     for argv in (["tasks"], ["forget", "--all"], ["do", "x"], ["resume", "deadbeef"]):
         assert main(argv) == 2
@@ -136,7 +134,7 @@ def _forge_rows(tmp_path, *rows):
     from ghost.agent.store import TaskStore
 
     TaskStore(tmp_path / "data")  # creates the table
-    conn = sqlite3.connect(tmp_path / "data" / "tasks.db")
+    conn = sqlite3.connect(tmp_path / "data" / "tasks" / "index.db")
     conn.executemany(
         "INSERT INTO ghost_tasks (task_id, created, updated, title, state) VALUES (?, ?, ?, ?, ?)",
         rows,

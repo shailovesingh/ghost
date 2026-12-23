@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     # opened, nothing is written, no preferences reach the prompt and the policy refuses every
     # memory tool.
     memory: bool = True
+    # The box (Phase 8b, D57, D60): the agent loop runs in a Windows AppContainer with no
+    # capabilities, and only the executor, the key and the owner's files stay in this process. On
+    # by default, and a box that cannot start means the task does not run (fail closed). False
+    # runs the loop in this process, as before. Ignored on Linux (no box there yet).
+    sandbox: bool = True
 
     @field_validator("log_level", mode="before")
     @classmethod

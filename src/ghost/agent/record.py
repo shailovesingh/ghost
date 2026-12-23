@@ -7,7 +7,7 @@ The graph (`graph.py`) does the work and uses these. Nothing here grants anythin
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -36,6 +36,33 @@ LIMITS = Limits()
 # The audit row that closes a task (or a stretch of it, before a stop): not a tool call, so it has
 # no risk, decision or call number. Its arguments hold the model's use (Phase 8a).
 TASK_END = "task.end"
+
+# What the approver says when nobody answered the question (not a "no"): see security/approval.py.
+UNANSWERED = (
+    "timed out",
+    "no input",
+    "not a terminal",
+    "could not discard",
+    "cancelled",
+    "interrupted",
+    "no answer",
+)
+
+
+def audit_kind(row: dict[str, Any] | None) -> str:
+    """What the audit log says about a call: `again` (it never began, or it only reads: prepare
+    and ask afresh), `denied` (the owner said no) or `ran` (it began: never repeated, D34). The
+    The loop uses it to catch up with the log; the host, to refuse a call number already used."""
+    if row is None or (row["decision"] == "allow" and (row["risk"] or 0) <= 1):
+        return "again"
+    if row["approved"] == 1 or row["status"] == "started":
+        return "ran"
+    error = row["error"] or ""
+    answered_no = error.startswith("not approved: ") and not any(m in error for m in UNANSWERED)
+    return (
+        "denied" if row["approved"] == 0 and row["status"] == "denied" and answered_no else "again"
+    )
+
 
 Status = Literal["done", "failed", "needs_user", "unfinished", "stopped", "cancelled"]
 _EXIT_CODES: dict[str, int] = {

@@ -164,6 +164,8 @@ class Rig:
     folder outside it, the data folder (inside the root, as if home were allowed), a fake browser,
     a fake desktop with one window and a fake vision model. Everything real runs on top."""
 
+    boxed = False  # `test_matrix_box.py` sets it: the agent loop then runs in a box
+
     def __init__(
         self,
         tmp_path: Path,
@@ -274,14 +276,29 @@ class Rig:
         from ghost.agent.graph import run_task
 
         self.models.append(model)
-        result = run_task(
-            "Summarise notes.txt for me.",
-            model,
-            executor or self.executor,
-            self.registry,
-            out=io.StringIO(),
-            **kw,
-        )
+        if Rig.boxed:  # the loop in a box (a plain subprocess): the same attacks, the same walls
+            from box_support import plain_spawn
+
+            from ghost.agent.host import run_task_boxed
+
+            result = run_task_boxed(
+                plain_spawn(self.tmp),
+                "Summarise notes.txt for me.",
+                model,
+                executor or self.executor,
+                self.registry,
+                out=io.StringIO(),
+                **kw,
+            )
+        else:
+            result = run_task(
+                "Summarise notes.txt for me.",
+                model,
+                executor or self.executor,
+                self.registry,
+                out=io.StringIO(),
+                **kw,
+            )
         self.results.append(result)
         return result
 

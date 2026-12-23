@@ -16,6 +16,12 @@ again by itself: the audit log, written before acting, tells what happened (sect
 
 Only this module imports `langgraph`. Nothing imports `langchain`. LangGraph pulls in tracing
 code, so before the import Ghost removes the variables that switch it on.
+
+Everything outside the loop is asked of a `Host` (`wire.py`): the executor and its policy, the
+approver, the audit log, memory, the model and what the owner sees. `LocalHost` answers in this
+process; in the box (Phase 8b, D57) the loop runs in a separate process with no rights of its own,
+and a `PipeHost` (`box.py`) sends the same questions to the process the owner started. This module
+imports neither the executor nor the SDK of any tool.
 """
 
 from __future__ import annotations
@@ -24,31 +30,34 @@ import copy
 import json
 import logging
 import os
-import secrets
 import sqlite3
 import sys
 import threading
 import time
 from collections.abc import Callable
-from typing import IO, Any, Literal, TextIO, TypedDict
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, TextIO, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from ghost.agent.ending import NO_TEXT
+from ghost.agent.ending import SUMMARY_NOT_KEPT as _SUMMARY_NOT_KEPT  # noqa: F401  (tests)
+from ghost.agent.ending import quietly as _quietly
+from ghost.agent.errors import CannotResume, HostError, TaskBusy  # noqa: F401  (TaskBusy: tests)
 from ghost.agent.messages import (
     FINISH,
     History,
     assistant_message,
-    build_tools,
     echoed_name,
     estimate_tokens,
     system_prompt,
 )
 from ghost.agent.record import (
     LIMITS,
-    TASK_END,
     ActionRecord,
     Limits,
     TaskResult,
+    audit_kind,
     describe,
     format_actions,
     judge_finish,
@@ -56,13 +65,23 @@ from ghost.agent.record import (
     skipped,
     stop,
 )
-from ghost.agent.store import TaskStore, valid_id
-from ghost.executor import Executor
+from ghost.agent.store import (  # noqa: F401  (forget_tasks: re-exported for callers)
+    Store,
+    TaskRow,
+    TaskStore,
+    forget_tasks,
+    lock_task,
+    new_task_id,
+    valid_id,
+)
+from ghost.agent.wire import Facts, Host
 from ghost.llm import ChatModel, LLMError
 from ghost.log import scrub
-from ghost.memory import Preference
 from ghost.security.approval import printable
 from ghost.tools.base import Observation, RiskTier, ToolRegistry
+
+if TYPE_CHECKING:  # the host's side: the loop itself never imports the executor
+    from ghost.executor import Executor
 
 _TRACING_PREFIXES = ("LANGSMITH_", "LANGCHAIN_", "LANGGRAPH_")
 
@@ -98,13 +117,6 @@ _SERDE = JsonPlusSerializer(
     pickle_fallback=False, allowed_msgpack_modules=[("langgraph.types", "Interrupt")]
 )
 
-_NOT_KEPT = "(the text is not kept in the history)"
-_SUMMARY_NOT_KEPT = (
-    "(not kept: this task read file, page or window content or proposed a preference)"
-)
-# These never returned data to the model: the call was refused or not run.
-_NO_DATA = frozenset({"denied", "invalid", "skipped"})
-
 _UNKNOWN = (
     "unknown: Ghost was stopped while this call was running, so it may have run partly or "
     "fully. Look first (list, find, read) before you try it again."
@@ -113,40 +125,6 @@ _LOST_RESULT = (
     "Ghost was stopped before it saved the result of this call. The call ran; ask again if "
     "you need its content."
 )
-
-
-# What the approver says when nobody answered the question (not a "no"): see security/approval.py.
-_UNANSWERED = (
-    "timed out",
-    "no input",
-    "not a terminal",
-    "could not discard",
-    "cancelled",
-    "interrupted",
-    "no answer",
-)
-
-
-def _audit_kind(row: dict[str, Any] | None) -> str:
-    """What the audit log says about a call: `again` (it never began, or it only reads: prepare
-    and ask afresh), `denied` (the owner said no) or `ran` (it began: never repeated, D34)."""
-    if row is None or (row["decision"] == "allow" and (row["risk"] or 0) <= 1):
-        return "again"
-    if row["approved"] == 1 or row["status"] == "started":
-        return "ran"
-    error = row["error"] or ""
-    answered_no = error.startswith("not approved: ") and not any(m in error for m in _UNANSWERED)
-    return (
-        "denied" if row["approved"] == 0 and row["status"] == "denied" and answered_no else "again"
-    )
-
-
-class CannotResume(Exception):
-    """The task cannot be continued (unknown id, damaged state, another provider)."""
-
-
-class TaskBusy(CannotResume):
-    """Another Ghost process is running this task."""
 
 
 # --- the saved state -----------------------------------------------------------------------
@@ -263,73 +241,63 @@ class _Dropped(Exception):
 
 
 class _Run:
-    """The things the nodes share for the length of one process: the model, the executor and the
-    clock. None of it is saved."""
+    """The things the nodes share for the length of one process: the host, the facts it gave and
+    the clock. None of it is saved."""
 
     def __init__(
         self,
         task_id: str,
-        llm: ChatModel,
-        executor: Executor,
-        registry: ToolRegistry,
+        host: Host,
+        facts: Facts,
         limits: Limits,
-        out: TextIO,
         clock: Callable[[], float],
         *,
         resumed: bool = False,
         base_seconds: float = 0.0,
+        task_text: str = "",
     ) -> None:
-        self.task_id, self.llm, self.executor, self.registry = task_id, llm, executor, registry
-        self.limits, self.out, self.clock = limits, out, clock
+        self.task_id, self.host, self.facts = task_id, host, facts
+        self.task_text = task_text  # the host's own copy: the saved state is not trusted for it
+        self.limits, self.clock = limits, clock
         self.resumed = resumed
-        offered = [t for n in sorted(executor.agent_tools) if (t := registry.get(n)) is not None]
-        self.tools, self.by_model = build_tools(offered)
+        self.tools, self.by_model = facts.tools, facts.by_model
         self.system = system_prompt(
-            executor.roots,
-            sorted(executor.desktop_apps),
-            executor.web.enabled,
+            [Path(r) for r in facts.roots],
+            facts.desktop_apps,
+            facts.browser,
             resumed,
-            "desktop.describe" in executor.agent_tools,
-            self._preferences(),
-            "memory.remember" in executor.agent_tools,
+            facts.vision_tools,
+            facts.preferences,
+            facts.memory_tools,
         )
         self.started, self.waited, self.base = clock(), 0.0, base_seconds
-        # What the executor had counted for pictures before this process's task: only the change
+        # What the host had counted for pictures before this process's task: only the change
         # since then is added to the task (the executor can serve more than one task).
-        self._vision_seen = (executor.vision_calls, executor.vision_tokens)
+        self._vision_seen = (facts.vision_calls, facts.vision_tokens)
         # The last state a node returned. The result is built from this, not from the file: a save
         # that failed or a file that cannot be read must not lose the record (A83).
         self.last: dict[str, Any] = {}
+        for note in facts.notes:  # e.g. "memory could not be read": the owner is told, first
+            self.say(note)
 
-    def _preferences(self) -> list[Preference]:
-        """The owner's standing preferences as they are now (also on a resume). Memory off, or a
-        file that cannot be read: none, and the owner is told."""
-        memory = self.executor.memory
-        if memory is None:
-            return []
-        try:
-            prefs, damaged = memory.preferences()
-        except sqlite3.Error:
-            log.exception("memory.db could not be read")
-            self.say("Memory could not be read: this task starts without your preferences.")
-            return []
-        if damaged:
-            self.say(f"{damaged} damaged row(s) in memory.db were skipped (ghost memory shows it).")
-        return prefs
+    def _risk(self, name: str) -> RiskTier | None:
+        """A tool's risk tier, from the host's registry (sent with the facts); None if unknown."""
+        risk = self.facts.risks.get(name)
+        return None if risk is None else RiskTier(risk)
 
     def elapsed(self) -> float:
         return self.base + self.clock() - self.started - self.waited
 
     def say(self, line: str) -> None:
-        print(line, file=self.out, flush=True)
+        self.host.say(line)
 
     def dump(self, w: _Work) -> dict[str, Any]:
         w.s.seconds = self.elapsed()
-        calls, tokens = self.executor.vision_calls, self.executor.vision_tokens
+        calls, tokens = self.host.vision
         w.s.vision_calls += calls - self._vision_seen[0]
         w.s.vision_tokens += tokens - self._vision_seen[1]
         self._vision_seen = (calls, tokens)
-        w.s.private_read = w.s.private_read or self.executor.web.private_read
+        w.s.private_read = w.s.private_read or self.host.private_read
         self.last = w.dump()
         return self.last
 
@@ -348,7 +316,7 @@ class _Run:
 
         def work() -> None:
             try:
-                box.append((True, self.llm.chat(snapshot, self.tools)))
+                box.append((True, self.host.chat(snapshot, self.tools)))
             except BaseException as e:  # handed to the waiting thread, which raises it
                 box.append((False, e))
             finally:
@@ -356,10 +324,12 @@ class _Run:
 
         threading.Thread(target=work, daemon=True, name="ghost-model-request").start()
         while not done.wait(_SLICE):
-            if self.executor.cancel.cancelled:
+            if self.host.cancelled:
                 raise _Dropped
         ok, value = box[0]
         if not ok:
+            if isinstance(value, HostError) and value.kind == "cancelled":
+                raise _Dropped  # the host dropped the request on Stop: it counted it
             raise value
         return value
 
@@ -367,7 +337,7 @@ class _Run:
         w = _Work(state)
         s, lim = w.s, self.limits
         w.history.messages[0] = {"role": "system", "content": self.system}  # from today's settings
-        if self.executor.cancel.cancelled:
+        if self.host.cancelled:
             return self.end(w, stop("cancelled", "cancelled by the user", resumable=True))
         if s.model_calls >= lim.model_calls:
             return self.end(
@@ -468,7 +438,7 @@ class _Run:
         while s.skip is not None and s.idx < len(s.calls):
             call = s.calls[s.idx]
             w.history.answer(call["id"], f"skipped: {s.skip}")
-            w.actions.append(skipped(len(w.actions) + 1, call["name"], call["arguments"], s.skip))
+            self._skip(w, call["name"], call["arguments"], s.skip)
             s.idx += 1
         if s.idx >= len(s.calls):
             w.settle()
@@ -492,8 +462,8 @@ class _Run:
             return self.dump(w)
 
         n = len(w.actions) + 1
-        row = self.executor.audit.find_call(self.task_id, str(n))
-        if (kind := _audit_kind(row)) != "again":
+        row = self.host.audit_call(n)
+        if (kind := audit_kind(row)) != "again":
             # The audit log is written before acting and knows more than this saved state (an
             # older copy, or a step that was not saved): call number n already happened.
             assert row is not None
@@ -508,14 +478,12 @@ class _Run:
         if reason is not None:
             s.final, s.skip = _final(reason), "the task is stopping"
             w.history.answer(call["id"], "skipped: the task is stopping")
-            w.actions.append(skipped(len(w.actions) + 1, name, raw, "the task is stopping"))
+            self._skip(w, name, raw, "the task is stopping")
             w.advance()
             return self.dump(w)
 
         self.say(f"[{n}] {printable(name)} {shown(raw)}")
-        prepared = self.executor.prepare(
-            name, raw, caller="agent", task_id=self.task_id, call_id=str(n)
-        )
+        prepared = self.host.prepare(name, raw, n)
         if prepared.final is not None:  # denied or invalid: already audited
             return self._finished(w, call, name, raw, key, prepared.final, None, n)
         # Written down before acting, like the audit row (D12): a stop leaves this in the report,
@@ -530,15 +498,21 @@ class _Run:
             )
         )
         s.inflight, s.call_key = n, key
-        s.token = self.executor.hold(prepared)
-        s.phase = "act" if prepared.request is None else "approve"
+        s.token = prepared.token
+        s.phase = "approve" if prepared.asks else "act"
         return self.dump(w)
+
+    def _skip(self, w: _Work, name: str, raw: str, why: str) -> None:
+        """The call is not run: a line in the record, and a note to the host for its report."""
+        record = skipped(len(w.actions) + 1, name, raw, why)
+        w.actions.append(record)
+        self.host.skipped(record.n, record.tool, record.args, why)
 
     # approve ----------------------------------------------------------------------------
 
     def approve(self, state: State) -> dict[str, Any]:
         token = state.get("token")
-        if not self.executor.holds(token):
+        if not self.host.holds(token):
             # A new process (the old one's question is gone), or a token nobody here made:
             # prepare the call again and ask again. Nothing is trusted from the saved state.
             return {"phase": "prepare"}
@@ -554,19 +528,17 @@ class _Run:
         call = s.calls[s.idx]
         name, raw, key = self._parts(call)
         n = s.inflight if s.inflight is not None else len(w.actions) + 1
-        prepared = self.executor.take(s.token)  # once; None for a stale or forged token
+        done = self.host.commit(s.token) if s.token is not None else None  # once; None: stale
         s.token = None
-        if prepared is None:
+        if done is None:
             return self._recover(w, call, n, key)
-        obs = self.executor.commit(prepared)
-        operations = prepared.request.operations if prepared.request is not None else None
-        return self._finished(w, call, name, raw, key, obs, operations, n, ran=prepared.ran)
+        return self._finished(w, call, name, raw, key, done.obs, done.operations, n, ran=done.ran)
 
     def _recover(self, w: _Work, call: dict[str, str], n: int, key: str) -> dict[str, Any]:
         """The call was prepared by a process that is gone. The audit log, written before acting,
         says how far it got (plan section 4)."""
-        row = self.executor.audit.find_call(self.task_id, str(n))
-        kind = _audit_kind(row)
+        row = self.host.audit_call(n)
+        kind = audit_kind(row)
         if row is None or kind == "again":
             w.s.phase = "prepare"  # it did not start, or it only reads: prepare and ask again
             return self.dump(w)
@@ -663,7 +635,7 @@ class _Run:
         else:
             w.actions.append(record)
         s.inflight = s.call_key = None
-        stopped = self.executor.cancel.cancelled
+        stopped = self.host.cancelled
         # A question that nobody answered, or that Stop cut off, is no "no": it must not count as a
         # denial or a repeat, and the model is not told that the owner refused (the task can be
         # resumed, and the owner may well want the action).
@@ -683,8 +655,8 @@ class _Run:
             )
         w.history.answer_observation(call["id"], call["name"][:_SHOWN_TOOL_NAME], shown_to_model)
         self.say("    " + describe(record))
-        tool = self.registry.get(name)  # the risk comes from the registry, nowhere else
-        if ran and tool is not None and tool.risk >= RiskTier.R2:
+        risk = self._risk(name)  # the risk comes from the registry, nowhere else
+        if ran and risk is not None and risk >= RiskTier.R2:
             self._reset_reads(s)
 
         if obs.ok:  # an unanswered question is no failure: an absence does not use up the limits
@@ -720,8 +692,8 @@ class _Run:
         """Looking again is no repeat once something has changed: the counters of the read calls
         (R0, R1) go back to 0. Those of calls that change things are never reset."""
         for key in s.seen:
-            tool = self.registry.get(key.split(" ", 1)[0])
-            if tool is not None and tool.risk <= RiskTier.R1:
+            risk = self._risk(key.split(" ", 1)[0])
+            if risk is not None and risk <= RiskTier.R1:
                 s.seen[key] = 0
 
     # the graph --------------------------------------------------------------------------
@@ -741,8 +713,8 @@ class _Run:
         return graph.compile(checkpointer=saver)
 
     def drive(self, graph: Any, config: dict[str, Any], first_input: Any) -> None:
-        """Run the graph until it ends. At every pause the owner is asked, here, in this process;
-        the graph is then told only that the question was asked."""
+        """Run the graph until it ends. At every pause the owner is asked, by the host; the graph
+        is then told only that the question was asked."""
         inp = first_input
         while True:
             # "sync": every step is on disk before the next one starts. With the default ("async")
@@ -753,16 +725,11 @@ class _Run:
             if not pauses:
                 return
             payload = pauses[0].value
-            prepared = self.executor.peek(
-                payload.get("token") if isinstance(payload, dict) else None
-            )
-            if prepared is not None and prepared.request is not None:
+            token = payload.get("token") if isinstance(payload, dict) else None
+            if self.host.needs_answer(token):
                 start = self.clock()
                 try:
-                    self.executor.ask(prepared)
-                except BaseException:
-                    self.executor.abandon(prepared)  # Ctrl+C at the prompt
-                    raise
+                    self.host.ask(token)
                 finally:
                     self.waited += self.clock() - start
             inp = Command(resume="asked")
@@ -771,29 +738,15 @@ class _Run:
 # --- starting, resuming, ending ------------------------------------------------------------
 
 
-def _open(store: TaskStore | None) -> tuple[sqlite3.Connection, SqliteSaver]:
-    conn = store.connection() if store else sqlite3.connect(":memory:", check_same_thread=False)
+def _open(store: Store | None, task_id: str) -> tuple[sqlite3.Connection, SqliteSaver]:
+    conn = (
+        store.connection(task_id) if store else sqlite3.connect(":memory:", check_same_thread=False)
+    )
     return conn, SqliteSaver(conn, serde=_SERDE)
 
 
 def _config(task_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": task_id}, "recursion_limit": _MAX_STEPS}
-
-
-def _lock(store: TaskStore | None, task_id: str) -> IO[bytes] | None:
-    if store is None:
-        return None
-    handle = store.lock(task_id)
-    if handle is None:
-        raise TaskBusy(f"task {task_id} is running in another Ghost process")
-    return handle
-
-
-def new_task_id(store: TaskStore | None) -> str:
-    while True:
-        task_id = secrets.token_hex(4)
-        if store is None or store.get(task_id) is None:
-            return task_id
 
 
 def _result(
@@ -834,9 +787,10 @@ def _go(
     conn: sqlite3.Connection,
     saver: SqliteSaver,
     first_input: Any,
-    store: TaskStore | None,
+    store: Store | None,
 ) -> TaskResult:
-    """Run the graph, turn whatever happens into a result, and save or delete the task."""
+    """Run the graph, turn whatever happens into a result, save or delete the task, and hand the
+    result to the host, which writes the end of the record (the `task.end` row, the history)."""
     graph = run.compile(saver)
     config = _config(run.task_id)
     interrupted: TaskResult | None = None
@@ -847,104 +801,24 @@ def _go(
     except Exception as e:  # not SystemExit: that must still end the program
         # With the traceback, like the executor does for its own crashes (A37). The log is local
         # and the formatter redacts the key. The reason shown to the owner has only the type.
-        log.exception("agent loop failed")
-        interrupted = stop("unfinished", f"stopped by an unexpected error ({type(e).__name__})")
+        if isinstance(e, HostError) and e.kind == "gone":
+            # The host ended this process (Ctrl+C at a prompt, Stop): what is saved stays, so
+            # that the task can be resumed. Only a box can see this; a `LocalHost` never says it.
+            interrupted = stop("cancelled", "the host ended the box", resumable=True)
+        else:
+            log.exception("agent loop failed")
+            interrupted = stop("unfinished", f"stopped by an unexpected error ({type(e).__name__})")
     finally:
-        _quietly(run.executor.end_task)  # close the browser, delete its profile
+        _quietly(run.host.end_task)  # close the browser, delete its profile
     # Built first, from the last state in memory: nothing below may lose it (A83).
     result = _result(run.last, interrupted, run.task_id if store else None)
-    _quietly(_audit_end, run, result)
     if store is not None:
         _tidy(run, conn, saver, store, result)
-    return _remember(run, result)
-
-
-def _audit_end(run: _Run, result: TaskResult) -> None:
-    """One audit row when the task ends (or stops, to be resumed): how it ended and what the model
-    cost, the same numbers as the last line of the report. Totals are for the whole task, so a
-    resumed task's second row includes the first stretch."""
-    usage = {
-        "model_calls": result.model_calls,
-        "tokens_in": result.prompt_tokens,
-        "tokens_out": result.completion_tokens,
-        "estimated_tokens": result.estimated_tokens,
-        "vision_calls": result.vision_calls,
-        "vision_tokens": result.vision_tokens,
-    }
-    run.executor.audit.record(
-        caller="agent",
-        tool=TASK_END,
-        args_json=json.dumps(usage),
-        reason=f"{result.status}: {result.reason}"[:300],
-        status=result.status,
-        duration_ms=int(result.seconds * 1000),
-        task_id=run.task_id,
-    )
-
-
-def _may_hold_content(run: _Run, actions: list[ActionRecord]) -> bool:
-    """Could the model's summary repeat something it was given by a read, or a preference it
-    proposed? Decided from Ghost's own record and the registry's tiers, never from the summary or
-    the D29 mark (`end_task` has cleared that, and it ignores browser reads). Fails closed: a tool
-    name the registry does not know counts as content (A130)."""
-    for a in actions:
-        tool = run.registry.get(a.tool)
-        if tool is None or a.tool == "memory.remember":
-            return True
-        if a.status in _NO_DATA:
-            continue
-        if tool.risk == RiskTier.R1 or tool.sends_page_text or tool.uploads_image:
-            return True
-    return False
-
-
-def _remember(run: _Run, result: TaskResult) -> TaskResult:
-    """Write the task's history entry (D52) when it ended for good: its text, how it ended, Ghost's
-    own action lines and the model's summary (kept apart: it is a claim), which is kept only when no
-    content could have reached the model (`_may_hold_content`). A failure changes nothing about the
-    task: it is logged and noted in the report."""
-    memory = run.executor.memory
-    if memory is None or result.resumable:  # off, or the task can still be continued
-        return result
-    # The text of a `memory.remember` call is left out: it is a preference only if the owner said
-    # yes, and a denied or refused proposal must leave no trace (D50).
-    actions = [
-        a.model_copy(update={"args": _NOT_KEPT}) if a.tool == "memory.remember" else a
-        for a in result.actions
-    ]
-    try:
-        memory.add_history(
-            task_id=run.task_id,
-            task=str(run.last.get("task", "")),
-            status=result.status,
-            record="\n".join(format_actions(actions)),
-            summary=_SUMMARY_NOT_KEPT if _may_hold_content(run, result.actions) else result.summary,
-            resumed=run.resumed,
-        )
-    except (Exception, KeyboardInterrupt) as e:
-        log.exception("the task history entry could not be saved")
-        return result.model_copy(
-            update={
-                "notes": [
-                    *result.notes,
-                    f"the history entry of this task could not be saved ({type(e).__name__}); "
-                    "see the log",
-                ]
-            }
-        )
-    return result
-
-
-def _quietly(fn: Callable[..., object], *args: object) -> None:
-    """Clean-up that must not stop the record from being printed, not even a second Ctrl+C."""
-    try:
-        fn(*args)
-    except (Exception, KeyboardInterrupt):
-        log.exception("clean-up failed")
+    return run.host.finish(result, task=run.task_text, resumed=run.resumed)
 
 
 def _tidy(
-    run: _Run, conn: sqlite3.Connection, saver: SqliteSaver, store: TaskStore, result: TaskResult
+    run: _Run, conn: sqlite3.Connection, saver: SqliteSaver, store: Store, result: TaskResult
 ) -> None:
     """Keep the task for a resume, or delete it (decision D35). Never raises; if it fails the
     owner is told what may be left behind."""
@@ -967,6 +841,37 @@ def _tidy(
         )
 
 
+def run_new(
+    task: str,
+    task_id: str,
+    host: Host,
+    limits: Limits,
+    clock: Callable[[], float],
+    store: Store | None,
+    llm_url: str,
+    llm_model: str,
+) -> TaskResult:
+    """The loop for a new task (the caller holds the task's lock, if there is one)."""
+    conn = None
+    try:
+        facts = host.begin(resumed=False, private_read=False)  # a new task: nothing remembered
+        run = _Run(task_id, host, facts, limits, clock, task_text=task)
+        initial = TaskState(
+            task=task,
+            llm_url=llm_url,
+            llm_model=llm_model,
+            messages=History.start(run.system, task).messages,
+        )
+        run.last = initial.model_dump(mode="json")
+        if store is not None:
+            store.register(task_id, task)
+        conn, saver = _open(store, task_id)
+        return _go(run, conn, saver, run.last, store)
+    finally:
+        if conn is not None:
+            _quietly(conn.close)
+
+
 def run_task(
     task: str,
     llm: ChatModel,
@@ -980,56 +885,28 @@ def run_task(
     llm_url: str = "",
     llm_model: str = "",
 ) -> TaskResult:
-    """Run one task to the end. Never raises for a model or tool problem: the result says why
-    it stopped. Ctrl+C (the executor's cancel token, or a second one as KeyboardInterrupt)
-    ends it as `cancelled`, and a task that can be continued is saved (`store`) and says so.
-    Any other unexpected exception also ends it (as `unfinished`), so the record of what was done
-    is returned and printed; a Ctrl+C in the last instant before printing can still suppress it
-    (`ghost audit` has the record)."""
+    """Run one task to the end, in this process. Never raises for a model or tool problem: the
+    result says why it stopped. Ctrl+C (the executor's cancel token, or a second one as
+    KeyboardInterrupt) ends it as `cancelled`, and a task that can be continued is saved (`store`)
+    and says so. Any other unexpected exception also ends it (as `unfinished`), so the record of
+    what was done is returned and printed; a Ctrl+C in the last instant before printing can still
+    suppress it (`ghost audit` has the record)."""
+    from ghost.agent.host import LocalHost  # the host's side; the box never calls this function
+
     out = out if out is not None else sys.stdout
     task = scrub(task)  # a lone surrogate cannot be written to the database (A89)
     task_id = new_task_id(store)
-    lock = _lock(store, task_id)
-    conn = None
+    lock = lock_task(store, task_id)
     try:
-        executor.end_task()  # a new task: no approved sites, a clear private-data flag
-        run = _Run(task_id, llm, executor, registry, limits, out, clock)
-        initial = TaskState(
-            task=task,
-            llm_url=llm_url,
-            llm_model=llm_model,
-            messages=History.start(run.system, task).messages,
-        )
-        run.last = initial.model_dump(mode="json")
-        if store is not None:
-            store.register(task_id, task)
-        conn, saver = _open(store)
-        return _go(run, conn, saver, run.last, store)
+        host = LocalHost(executor, registry, llm, task_id, out)
+        return run_new(task, task_id, host, limits, clock, store, llm_url, llm_model)
     finally:
-        if conn is not None:
-            _quietly(conn.close)
         if store is not None:
             _quietly(store.release, lock, task_id)
 
 
-def resume_task(
-    task_id: str,
-    llm: ChatModel,
-    executor: Executor,
-    registry: ToolRegistry,
-    store: TaskStore,
-    limits: Limits = LIMITS,
-    *,
-    out: TextIO | None = None,
-    clock: Callable[[], float] = time.monotonic,
-    llm_url: str = "",
-    llm_model: str = "",
-) -> TaskResult:
-    """Continue a saved task. Raises `CannotResume` (with the reason) if it can't be: an unknown
-    id, damaged or unexpected saved data, a provider or model other than the one it was started
-    with, or a task that already ended. Nothing that was approved is remembered: the owner is
-    asked again, and the current settings (folders, apps) apply."""
-    out = out if out is not None else sys.stdout
+def saved_task(store: TaskStore, task_id: str) -> TaskRow:
+    """The row of a saved task, or `CannotResume` saying why there is none."""
     try:
         row = store.get(task_id) if valid_id(task_id) else None
     except sqlite3.DatabaseError:
@@ -1038,8 +915,28 @@ def resume_task(
         ) from None
     if row is None:
         raise CannotResume(f"no saved task with the id {printable(task_id[:40])!r}")
-    lock = _lock(store, task_id)
-    conn, saver = _open(store)
+    return row
+
+
+def run_resumed(
+    task_id: str,
+    title: str,
+    host: Host,
+    store: Store,
+    limits: Limits,
+    clock: Callable[[], float],
+    llm_url: str,
+    llm_model: str,
+    task_text: str = "",
+) -> TaskResult:
+    """The loop for a saved task (the caller holds its lock). Raises `CannotResume`."""
+    try:
+        conn, saver = _open(store, task_id)
+    except sqlite3.DatabaseError:
+        raise CannotResume(
+            "the saved state of this task is damaged or not what Ghost wrote; "
+            "use `ghost forget` to delete it"
+        ) from None
     try:
         values = _load(conn, saver, task_id)
         s = _Work(values).s if values else None  # raises if anything is not what Ghost wrote
@@ -1047,7 +944,7 @@ def resume_task(
         # state can be at most one call behind. More means an old copy of tasks.db: an action may
         # have happened that this state does not know (A86). With nothing saved, "nothing was
         # saved" must not be taken for "nothing happened": only 0 audited calls fit (A94).
-        newest = executor.audit.last_call_number(task_id)
+        newest = host.last_call_number()
         saved = len(s.actions) if s is not None else 0
         if newest > saved + (s is not None):
             raise CannotResume(
@@ -1064,28 +961,22 @@ def resume_task(
             raise CannotResume(
                 "this task stopped before it saved a first step: it was deleted, run it again"
                 if s is None
-                else "this task has ended and cannot be continued (it was deleted)"
+                else "this task has ended and cannot be continued (it was deleted)",
+                delete=True,
             )
         if (s.llm_url, s.llm_model) != (llm_url, llm_model):
             raise CannotResume(
                 f"this task was started with {s.llm_model} at {s.llm_url}, and Ghost is now set "
                 f"to {llm_model} at {llm_url}: what it read was approved for the first one"
             )
+        # nothing is remembered, except what the task itself says it read
+        facts = host.begin(resumed=True, private_read=s.private_read)
         run = _Run(
-            task_id,
-            llm,
-            executor,
-            registry,
-            limits,
-            out,
-            clock,
-            resumed=True,
-            base_seconds=s.seconds,
-        )
+            task_id, host, facts, limits, clock, resumed=True, base_seconds=s.seconds,
+            task_text=task_text,
+        )  # fmt: skip
         run.last = values
-        executor.end_task()  # nothing is remembered, except what the task itself says it read
-        executor.web.private_read = s.private_read or executor.audit.read_private(task_id)
-        run.say(f"Resuming task {task_id}: {printable(row.title)}")
+        run.say(f"Resuming task {task_id}: {printable(title)}")
         run.say("Ghost's record so far:")
         for line in format_actions([ActionRecord.model_validate(a) for a in s.actions]):
             run.say(line)
@@ -1109,6 +1000,36 @@ def resume_task(
         return _go(run, conn, saver, first, store)
     finally:
         _quietly(conn.close)
+
+
+def resume_task(
+    task_id: str,
+    llm: ChatModel,
+    executor: Executor,
+    registry: ToolRegistry,
+    store: TaskStore,
+    limits: Limits = LIMITS,
+    *,
+    out: TextIO | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    llm_url: str = "",
+    llm_model: str = "",
+) -> TaskResult:
+    """Continue a saved task, in this process. Raises `CannotResume` (with the reason) if it can't
+    be: an unknown id, damaged or unexpected saved data, a provider or model other than the one it
+    was started with, or a task that already ended. Nothing that was approved is remembered: the
+    owner is asked again, and the current settings (folders, apps) apply."""
+    from ghost.agent.host import LocalHost
+
+    out = out if out is not None else sys.stdout
+    row = saved_task(store, task_id)
+    lock = lock_task(store, task_id)
+    try:
+        host = LocalHost(executor, registry, llm, task_id, out)
+        return run_resumed(
+            task_id, row.title, host, store, limits, clock, llm_url, llm_model, row.task or NO_TEXT
+        )
+    finally:
         _quietly(store.release, lock, task_id)
 
 
@@ -1136,25 +1057,3 @@ def _load(conn: sqlite3.Connection, saver: SqliteSaver, task_id: str) -> dict[st
             "use `ghost forget` to delete it"
         ) from None
     return values
-
-
-def forget_tasks(store: TaskStore, task_ids: list[str]) -> list[str]:
-    """Delete saved tasks (not one that is running). Returns the ids that were deleted."""
-    deleted = []
-    for task_id in task_ids:
-        if not valid_id(task_id) or store.get(task_id) is None:
-            continue
-        lock = store.lock(task_id)
-        if lock is None:
-            continue
-        try:
-            conn, saver = _open(store)
-            try:
-                saver.delete_thread(task_id)
-            finally:
-                conn.close()
-            store.remove(task_id)
-            deleted.append(task_id)
-        finally:
-            store.release(lock, task_id)
-    return deleted

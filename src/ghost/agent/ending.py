@@ -1,0 +1,125 @@
+"""How a task ends, on the side that is trusted: the `task.end` audit row and the history entry.
+
+Both are written from a `TaskResult` and from Ghost's own tables (the registry's risk tiers, the
+audit log). Neither is ever written by the agent loop: with the loop in the box (D57) the host
+builds the result from its own records (D58) and then calls these. No LangGraph here, and nothing
+that needs a model: this module is imported by the host process.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+
+from ghost.agent.record import TASK_END, ActionRecord, TaskResult, format_actions
+from ghost.memory import MemoryStore
+from ghost.storage import AuditLog
+from ghost.tools.base import RiskTier, ToolRegistry
+
+log = logging.getLogger("ghost.agent")
+
+_NOT_KEPT = "(the text is not kept in the history)"
+SUMMARY_NOT_KEPT = (
+    "(not kept: this task read file, page or window content or proposed a preference)"
+)
+# These never returned data to the model: the call was refused or not run.
+_NO_DATA = frozenset({"denied", "invalid", "skipped"})
+
+
+def quietly(fn: Callable[..., object], *args: object) -> None:
+    """Clean-up that must not stop the record from being printed, not even a second Ctrl+C."""
+    try:
+        fn(*args)
+    except (Exception, KeyboardInterrupt):
+        log.exception("clean-up failed")
+
+
+NO_TEXT = "(the task's text was not recorded)"
+
+
+def audit_end(audit: AuditLog, task_id: str, result: TaskResult) -> None:
+    """One audit row when the task ends (or stops, to be resumed): how it ended and what the model
+    cost, the same numbers as the last line of the report. Totals are for the whole task, so a
+    resumed task's second row includes the first stretch."""
+    usage = {
+        "model_calls": result.model_calls,
+        "tokens_in": result.prompt_tokens,
+        "tokens_out": result.completion_tokens,
+        "estimated_tokens": result.estimated_tokens,
+        "vision_calls": result.vision_calls,
+        "vision_tokens": result.vision_tokens,
+    }
+    audit.record(
+        caller="agent",
+        tool=TASK_END,
+        args_json=json.dumps(usage),
+        reason=f"{result.status}: {result.reason}"[:300],
+        status=result.status,
+        duration_ms=int(result.seconds * 1000),
+        task_id=task_id,
+    )
+
+
+def may_hold_content(registry: ToolRegistry, actions: list[ActionRecord]) -> bool:
+    """Could the model's summary repeat something it was given by a read, or a preference it
+    proposed? Decided from Ghost's own record and the registry's tiers, never from the summary or
+    the D29 mark (`end_task` has cleared that, and it ignores browser reads). Fails closed: a tool
+    name the registry does not know counts as content (A130)."""
+    for a in actions:
+        tool = registry.get(a.tool)
+        if tool is None or a.tool == "memory.remember":
+            return True
+        if a.status in _NO_DATA:
+            continue
+        if tool.risk == RiskTier.R1 or tool.sends_page_text or tool.uploads_image:
+            return True
+    return False
+
+
+def remember(
+    memory: MemoryStore | None,
+    registry: ToolRegistry,
+    task_id: str,
+    task: str,
+    resumed: bool,
+    result: TaskResult,
+    *,
+    seen: list[ActionRecord] | None = None,
+) -> TaskResult:
+    """Write the task's history entry (D52) when it ended for good: its text, how it ended, Ghost's
+    own action lines and the model's summary (kept apart: it is a claim), which is kept only when no
+    content could have reached the model (`may_hold_content`, over `seen`, one record per audit row,
+    when the host has them: a call number used twice must hide nothing). A failure changes nothing
+    about the task: it is logged and noted in the report."""
+    if memory is None or result.resumable:  # off, or the task can still be continued
+        return result
+    # The text of a `memory.remember` call is left out: it is a preference only if the owner said
+    # yes, and a denied or refused proposal must leave no trace (D50).
+    actions = [
+        a.model_copy(update={"args": _NOT_KEPT}) if a.tool == "memory.remember" else a
+        for a in result.actions
+    ]
+    try:
+        memory.add_history(
+            task_id=task_id,
+            task=task,
+            status=result.status,
+            record="\n".join(format_actions(actions)),
+            summary=SUMMARY_NOT_KEPT
+            if may_hold_content(registry, seen if seen is not None else result.actions)
+            else result.summary,
+            resumed=resumed,
+        )
+    except (Exception, KeyboardInterrupt) as e:
+        log.exception("the task history entry could not be saved")
+        return result.model_copy(
+            update={
+                "notes": [
+                    *result.notes,
+                    f"the history entry of this task could not be saved ({type(e).__name__}); "
+                    "see the log",
+                ]
+            }
+        )
+    return result

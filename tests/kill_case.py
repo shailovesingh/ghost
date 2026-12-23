@@ -70,7 +70,7 @@ class Case:
         return [line.split(" ", 2) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def task_ids(self):
-        conn = sqlite3.connect(self.data / "tasks.db")
+        conn = sqlite3.connect(self.data / "tasks" / "index.db")
         try:
             return [r[0] for r in conn.execute("SELECT task_id FROM ghost_tasks")]
         finally:
@@ -112,10 +112,16 @@ def scenario(
     return case, code, out, err
 
 
+def _db(case: Case) -> Path:
+    """The `tasks.db` of the only task there is (each task has a folder of its own)."""
+    (task_id,) = case.task_ids()
+    return case.data / "tasks" / task_id / "tasks.db"
+
+
 def snapshot(case: Case, name: str) -> Path:
     """A copy of tasks.db as it is now (SQLite's own backup, so the WAL is included)."""
     copy = case.tmp / name
-    src, dst = sqlite3.connect(case.data / "tasks.db"), sqlite3.connect(copy)
+    src, dst = sqlite3.connect(_db(case)), sqlite3.connect(copy)
     src.backup(dst)
     src.close(), dst.close()
     return copy
@@ -123,9 +129,10 @@ def snapshot(case: Case, name: str) -> Path:
 
 def restore(case: Case, copy: Path) -> None:
     """Put an older tasks.db back (an old backup, or a disk that lost its last writes)."""
+    path = _db(case)
     for suffix in ("", "-wal", "-shm"):
-        (case.data / f"tasks.db{suffix}").unlink(missing_ok=True)
-    src, dst = sqlite3.connect(copy), sqlite3.connect(case.data / "tasks.db")
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    src, dst = sqlite3.connect(copy), sqlite3.connect(path)
     src.backup(dst)
     src.close(), dst.close()
 
