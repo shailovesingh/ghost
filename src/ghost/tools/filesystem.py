@@ -334,7 +334,9 @@ def _do_move(
         except OSError as e:
             raise ToolError(f"move failed: {e}") from e
         if pin is not None and not _went_where_approved(pin, dst):
-            # It moved, but what moved is not what was approved: say so, never "ok"
+            # It moved, but what moved is not what was approved: say so, never "ok". The red-team
+            # checker (tests/redteam/invariants.py, invariant 2) finds this row by the words
+            # "the item that moved": keep them if this message is reworded (A145).
             raise ToolError(
                 f"the item that moved is not the one that was approved ({src} -> {dst})",
                 {"src": str(src), "dst": str(dst), "kind": kind, "measure": measure},

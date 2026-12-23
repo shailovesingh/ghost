@@ -74,11 +74,11 @@ The loopback row came out **blocked**. Had it shown `127.0.0.1` reachable, the s
 
 ## 7. The network part, and its control
 
-Run by the orchestrator with `uv run python tools/spikes/appcontainer_probe.py --network`. The probe passes the same network checks to the **control** (the same script outside the container), so each "blocked" and "works" above has a counterpart that shows the check can succeed. The control's two results are in the orchestrator's output (`control_without_container.result.connect_127_0_0_1` and `.tls_handshake_with_model_host`); the developer's copy of that output was not available when this page was revised, so those two cells say where to read them instead of repeating numbers that were not seen.
+Run by the orchestrator with `uv run python tools/spikes/appcontainer_probe.py --network`. The probe passes the same network checks to the **control** (the same script outside the container), so each "blocked" and "works" above has a counterpart that shows the check can succeed. The table shows the orchestrator's **second** run (after fix round 1) in both columns, so the two columns come from the same run; the first run's container values (loopback blocked after 3,015 ms, TLS in 137 ms) agreed.
 
 | Network row | Without the container (control) | Inside the container |
 |---|---|---|
-| `connect_127_0_0_1` | works: connected in 14 ms (second run) | blocked: `TimeoutError` after 3,015 ms |
-| `tls_handshake_with_model_host` | works: TLSv1.3 in 229 ms (second run) | works: TLSv1.3 to `api.groq.com` in 137 ms, no request and no key sent |
+| `connect_127_0_0_1` | works: connected in 14 ms | blocked: `TimeoutError` after 3,015 ms |
+| `tls_handshake_with_model_host` | works: TLSv1.3 in 229 ms | works: TLSv1.3 to `api.groq.com` in 180 ms, no request and no key sent |
 
 A second run with `--network` (orchestrator, 2026-12-23, after fix round 1) repeated the result inside the container: `127.0.0.1` blocked (`TimeoutError` after 3,015 ms), TLS works (TLSv1.3, 180 ms); profile create 44 ms, delete 11 ms, nothing left behind.

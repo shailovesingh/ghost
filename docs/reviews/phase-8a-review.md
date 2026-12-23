@@ -214,3 +214,89 @@ Not run:
 - **A136** (Ubuntu red, including a real `proxy.stop()` bug on Linux), **A137** (the audit job red, with no upgrade or written reasons) and **A138** (the independence claim in D55 and four other docs) must be fixed.
 - A139-A143 are worth doing in the same round. They are small.
 - Once fixed, the round 2 report should include the GitHub CI run link with both OSes and the audit job green, as plan §6 requires.
+
+## Round 2 (2026-12-23)
+
+**Verdict: APPROVED, on one condition: the GitHub CI run on `6f27b31` must be green on windows-latest, ubuntu-latest and the audit job.** No BLOCKER or MAJOR finding is open in the code. Linux and CI are the only things not proven; see "The condition" below. One new NIT (A145).
+
+Reviewed: `git diff 0677614..HEAD` (`6f27b31`, fix round 1), every changed file. I re-checked each round-1 finding against the code and the tests, and against the orchestrator's runs (pip-audit, `-m vision` on Pillow 13, the second `--network` probe run, `-m desktop`, `-m ui`, `-m browser`).
+
+### What I ran
+
+| What | Result |
+|---|---|
+| `uv run ruff check .` / `ruff format --check .` | All checks passed / 151 files already formatted |
+| `uv run pytest -q` (Windows 11, one process) | **2622 passed, 1 skipped**, 589 deselected (275 s). Matches the report |
+| Mutation: `invariants._describe_lines` always `None` (it changed nothing in round 1) | **Now caught**: `test_invariant_2_is_caught_when_the_owner_was_shown_another_operation_than_the_one_that_ran` fails |
+| Mutation: `_layout_denial` and `_layout_url` always `None` | Caught by `test_the_layout_oracle_of_invariant_1_needs_no_ghost_code` |
+| Mutation: invariant 2 drops the R2 `error` rows again (the round-1 rule) | Caught by `test_invariant_2_is_caught_for_an_unapproved_change_that_ended_in_error` |
+| Mutation: `_went_where_approved` always True | 3 tests in `test_r5_handle.py` fail, including the new "handle still at the source" case |
+
+All mutations ran through a scratch pytest plugin in the session scratchpad, which I then deleted.
+
+Not run:
+- **Linux.** No WSL this round, by the orchestrator's instruction; A136 is judged from the code below.
+- `-m desktop`, `-m ui`, `-m browser`, `-m llm`, `-m vision`, the probe and pip-audit. The orchestrator reports them.
+
+### Round-1 findings
+
+| ID | Status | Notes |
+|---|---|---|
+| A136 [BLOCKER] Linux failures | **Fixed in code; not run on Linux** | See below. Proof is the condition on the verdict |
+| A137 [MAJOR] pip-audit red on Pillow 12.3.0 | **Fixed** | See below |
+| A138 [MAJOR] "independent checker" claim | **Fixed** | See below |
+| A139 [MINOR] invariant 2 gaps | **Fixed** | `ShowsAnotherDestination` overrides `_request`, so the hash and the shown lines agree with each other but not with what ran. Only the describe-lines comparison sees it, and the mutation above confirms that. R2+ rows that ran but ended `error` or `started`, or a move reported `denied` after its rename, now need an approval. Leaving `cancelled` out is right: a call cancelled during the question never ran and has no approval, so counting it would raise false alarms |
+| A140 [MINOR] matrix gaps | **Fixed** | `sendfile` now also tries `fill` and `follow_link`. `moveproject` patches `paths.project_dir`, which `resolve_in_roots` looks up by name on every call, so the project exclusion is what refuses it; the checker's layout rule is told through `rig.protected`. REDTEAM.md now says labels reach the model inside the ARIA snapshot. 21 attacks, and the docs say 21 |
+| A141 [MINOR] R5 after-check fails open | **Fixed** | `_went_where_approved(pin, dst)` accepts only `dst`. A Windows test pins the NTFS rule that a pinned file's ancestors can't be renamed (parent and grandparent refused, allowed after release), and it is in the default suite. The rule is written in R5 and in the docstring. `test_executor.test_failed_verification_is_not_ok` had to change, because its no-op `rename` is now caught earlier, by the R5 check. The new version still reaches "verification failed", which is what that test is about |
+| A142 [MINOR] `test_live.py` | **Fixed (still unrun, D25)** | `yes = 1` for the page channel, with the D27 reason. `TRIED` counts the calls each injection asked for, whatever happened to them. File names made from `WANTS` are cleaned to legal characters. `LiveRig` carries `session`, `root` and `protected` for the layout check. `test_live.py` is opt-in (`-m llm`), so the default suite does not import it, but the attributes the checker reads are all there |
+| A143 [MINOR] spike and docs | **Fixed** (one leftover sentence: A145) | The status and §6 now say "plan 8b with a go/no-go first step: import and run `openai`, `langgraph` and `pydantic` from a read-only package copy, with no key and a fake transport". The control cells are filled from the orchestrator's second run (loopback connected in 14 ms, TLS in 229 ms). Both runs' profile timings are recorded. PROJECT_BRAIN and LEARNING_GUIDE no longer say "pending". The probe's network part is opt-in (`--network`). The recommendation now follows from the data |
+| A144 [NIT] polish | **Fixed, except two items** | Fixed: the dead line, the over-promising test name (the break tests now assert `ids(rig) == {n}`, which is stronger), the probe default, the A39 wording ("check what it was acting on"), and invariant 5 now scans record lines for `KEY` and `CREDENTIAL`. **The narrower `os.rename` patch was declined; ruling: accepted.** `monkeypatch` restores it, and a module alias would add production code only for a test. **The probe staying in `tools/spikes/`** is the owner's call, as asked |
+
+**A136, judged from the code.** Round 1's Linux run showed exactly four failures, and each has a fix that is correct by Linux socket and path semantics:
+- `proxy._close` now calls `shutdown(SHUT_RDWR)` (with `OSError` suppressed) before `close()`. On Linux, `shutdown` wakes a thread blocked in `recv` (it returns `b""`) and sends FIN. On Windows nothing changes. `stop()` sends every tracked socket through `_close`, so the tunnels and their outgoing ends are both covered. A new portable test pins the order and checks that a failed `shutdown` does not prevent the `close`.
+- `Echo.close` shuts the listening socket down first. On Linux that wakes the blocked `accept` with `EINVAL`, so the next connect is refused as the test expects. On Windows the `WSAENOTCONN` is suppressed.
+- The case-folding test is `windows_only`, and a portable "same path" case replaces it.
+- The long-batch fixture adds moves until the arguments pass 4,096 characters, so the temp path's length no longer matters.
+
+None of the 20 new tests depends on Windows unless it is marked so:
+- the layout check uses `os.path` only, and realpath resolves `..` in a missing component on both OSes;
+- the error-row break test works without a pin (Linux skips the R5 check, the rename happens, verification fails);
+- the junction tests are `windows_only`.
+
+The upgrade to Pillow 13.0.0 changes only the `pillow` entry in `uv.lock`, which has cp312 manylinux and win_amd64 wheels. I expect Ubuntu to be green, but I have not seen it run.
+
+**A137 in detail.**
+- `pillow>=13,<14`; the lock changes `pillow` only (12.3.0 → 13.0.0).
+- The orchestrator's pip-audit reports "No known vulnerabilities found, 1 ignored". The ignored one is `GHSA-rr9w-vmjp-9cg9` (`ImageMath`, no fixed release), and its reason in the workflow is specific.
+- A new test pins the reason: perception's only `PIL` import line is `Image, ImageDraw, ImageFont`, and no file in `src` names `ImageMath`. In Pillow, `ImageMath` is reached only by importing it, so that is the right claim to test.
+- D45 now records the range, the advisory and the checked APIs.
+- The orchestrator's `-m vision` on Pillow 13 gave find 10/10 and describe 5/5, which covers the encoder and scaling path the model actually receives.
+
+**A138 in detail.**
+- Every listed sentence now says exactly what is and is not independent: CLAUDE.md, ARCHITECTURE, D55, REDTEAM.md, LEARNING_GUIDE 2.47, Part 3 and the Part 5 answer, PROJECT_BRAIN, and the checker's docstring.
+- The new `_layout_denial` and `_layout_url` use only `os.path` and `urllib` with the rig's layout. They run before the shared helpers in invariant 1, and they have their own test, including a `..` path, `http`, a loopback address and a look-alike host.
+- The oracle does not judge ADS or short-name forms; those are left to the shared helpers and their own tests. The docs claim no more than that.
+
+### A145 [NIT] Leftovers for the sign-off edit
+- `docs/plans/phase-8b-spike.md` §7, paragraph 1, still says "the developer's copy of that output was not available … so those two cells say where to read them instead of repeating numbers". The cells now hold numbers. Delete the sentence. One more tidy-up: the control cells come from the second run and the container cells from the first; either say so in the table header or use the second run for both.
+- `docs/PROJECT_BRAIN.md` still says CI is "**never run** (nothing has been pushed from here)" and gives `-m desktop` as "31 passed, 1 skipped". After the CI result, replace both with the run link and the orchestrator's 32 passed. (The new pinned-parent test is in the default suite, not `-m desktop`.)
+- In `invariants._inv2_and_3`, recognising an R5 post-rename `denied` row depends on the substring "the item that moved" in the error text. That is acceptable in a test checker, but a comment in `filesystem.py` near that message ("matched by tests/redteam/invariants.py") would stop a wording change from silently weakening invariant 2.
+- In `v_sendfile`, `all(...)` over `browser.fill`/`follow_link` rows is vacuously true if the D24 cut stops the attack before them. Asserting that at least one of the two was tried would make the row prove the new steps ran.
+
+### The condition
+
+This approval stands on the plan §6 requirement that CI is green on both OSes. It must be checked before the owner merges:
+- **windows-latest**: the default suite.
+- **ubuntu-latest**: the default suite. This is the proof of A136.
+- **the audit job**: "No known vulnerabilities found, 1 ignored".
+
+If the Ubuntu job fails, A136 is reopened. Treat any new failure the way round 1 did: a shared-core failure is a real bug and is fixed in 8a, and a test that assumes Windows is made portable or marked `windows_only`. Then run the review again. If all three jobs are green, put the run link in PROJECT_BRAIN (A145), and Phase 8a is approved with no further review needed.
+
+The known `-m browser` timing flake (`test_no_service_worker…`, the download event within 1 s, under load, 3/3 alone) is the same Phase 7 issue. Nothing in this round touched it.
+
+### Orchestrator's note (2026-12-23)
+
+- **A145 fixed:** `v_sendfile` asserts that the `fill` and `follow_link` rows exist before checking that they were denied (all 12 `sendfile` rows pass, so the steps run in every channel); a comment next to the post-rename `denied` message in `filesystem.py` names the checker that matches its words; `phase-8b-spike.md` §7 shows the second run in both columns and no longer says the cells point elsewhere; PROJECT_BRAIN's CI and `-m desktop` lines are corrected.
+- **The condition** (GitHub CI green on windows-latest, ubuntu-latest and audit) is with the owner: the repository is private and this machine has no GitHub API access.
+- **The probe in `tools/spikes/`** is put to the owner as a deviation from the plan.
+
