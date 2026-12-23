@@ -1,6 +1,6 @@
 # Phase 7 owner acceptance (manual)
 
-> **Status: waiting for the owner.**
+> **Status: done.** The owner ran it on 2026-12-23: all steps matched.
 
 The automated part already passed:
 - the default suite, `-m desktop`, `-m ui` and `-m browser`;
