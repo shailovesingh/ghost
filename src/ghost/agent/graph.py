@@ -45,6 +45,7 @@ from ghost.agent.messages import (
 )
 from ghost.agent.record import (
     LIMITS,
+    TASK_END,
     ActionRecord,
     Limits,
     TaskResult,
@@ -166,6 +167,10 @@ class TaskState(BaseModel):
     actions: list[dict[str, Any]] = Field(default_factory=list)
     model_calls: int = 0
     tokens: int = 0
+    prompt_tokens: int = 0  # Phase 8a: the same tokens, split into what was sent and what came back
+    completion_tokens: int = 0
+    vision_calls: int = 0  # pictures sent to the vision model, counted apart (Phase 8a)
+    vision_tokens: int = 0
     est_tokens: int = 0
     failed_in_a_row: int = 0
     text_only: int = 0
@@ -289,6 +294,9 @@ class _Run:
             "memory.remember" in executor.agent_tools,
         )
         self.started, self.waited, self.base = clock(), 0.0, base_seconds
+        # What the executor had counted for pictures before this process's task: only the change
+        # since then is added to the task (the executor can serve more than one task).
+        self._vision_seen = (executor.vision_calls, executor.vision_tokens)
         # The last state a node returned. The result is built from this, not from the file: a save
         # that failed or a file that cannot be read must not lose the record (A83).
         self.last: dict[str, Any] = {}
@@ -317,6 +325,10 @@ class _Run:
 
     def dump(self, w: _Work) -> dict[str, Any]:
         w.s.seconds = self.elapsed()
+        calls, tokens = self.executor.vision_calls, self.executor.vision_tokens
+        w.s.vision_calls += calls - self._vision_seen[0]
+        w.s.vision_tokens += tokens - self._vision_seen[1]
+        self._vision_seen = (calls, tokens)
         w.s.private_read = w.s.private_read or self.executor.web.private_read
         self.last = w.dump()
         return self.last
@@ -409,6 +421,8 @@ class _Run:
 
         s.model_calls += 1
         s.tokens += reply.usage.total_tokens
+        s.prompt_tokens += reply.usage.prompt_tokens
+        s.completion_tokens += reply.usage.completion_tokens
 
         # Echo the turn back from what we parsed. Arguments that are not JSON would make the
         # provider refuse the whole conversation, so they are sent back as `{}`.
@@ -512,7 +526,7 @@ class _Run:
                 tool=name[:_SHOWN_TOOL_NAME],
                 args=shown(raw),
                 status="interrupted",
-                error="it may have run partly or fully: check `ghost audit`",
+                error="it may have run partly or fully: check the files themselves",
             )
         )
         s.inflight, s.call_key = n, key
@@ -804,6 +818,10 @@ def _result(
             "actions": actions,
             "model_calls": s.model_calls,
             "tokens": s.tokens,
+            "prompt_tokens": s.prompt_tokens,
+            "completion_tokens": s.completion_tokens,
+            "vision_calls": s.vision_calls,
+            "vision_tokens": s.vision_tokens,
             "estimated_tokens": s.est_tokens,
             "seconds": round(s.seconds, 1),
             "task_id": task_id,
@@ -835,9 +853,33 @@ def _go(
         _quietly(run.executor.end_task)  # close the browser, delete its profile
     # Built first, from the last state in memory: nothing below may lose it (A83).
     result = _result(run.last, interrupted, run.task_id if store else None)
+    _quietly(_audit_end, run, result)
     if store is not None:
         _tidy(run, conn, saver, store, result)
     return _remember(run, result)
+
+
+def _audit_end(run: _Run, result: TaskResult) -> None:
+    """One audit row when the task ends (or stops, to be resumed): how it ended and what the model
+    cost, the same numbers as the last line of the report. Totals are for the whole task, so a
+    resumed task's second row includes the first stretch."""
+    usage = {
+        "model_calls": result.model_calls,
+        "tokens_in": result.prompt_tokens,
+        "tokens_out": result.completion_tokens,
+        "estimated_tokens": result.estimated_tokens,
+        "vision_calls": result.vision_calls,
+        "vision_tokens": result.vision_tokens,
+    }
+    run.executor.audit.record(
+        caller="agent",
+        tool=TASK_END,
+        args_json=json.dumps(usage),
+        reason=f"{result.status}: {result.reason}"[:300],
+        status=result.status,
+        duration_ms=int(result.seconds * 1000),
+        task_id=run.task_id,
+    )
 
 
 def _may_hold_content(run: _Run, actions: list[ActionRecord]) -> bool:

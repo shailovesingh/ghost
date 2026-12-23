@@ -33,6 +33,10 @@ class Limits:
 
 LIMITS = Limits()
 
+# The audit row that closes a task (or a stretch of it, before a stop): not a tool call, so it has
+# no risk, decision or call number. Its arguments hold the model's use (Phase 8a).
+TASK_END = "task.end"
+
 Status = Literal["done", "failed", "needs_user", "unfinished", "stopped", "cancelled"]
 _EXIT_CODES: dict[str, int] = {
     "done": 0,
@@ -67,7 +71,11 @@ class TaskResult(BaseModel):
     actions: list[ActionRecord] = Field(default_factory=list)
     model_calls: int = 0
     tokens: int = 0  # as the provider reported it
+    prompt_tokens: int = 0  # the part of `tokens` that was sent to the model (Phase 8a)
+    completion_tokens: int = 0  # the part that the model wrote
     estimated_tokens: int = 0  # requests the provider refused (no count came back): our estimate
+    vision_calls: int = 0  # pictures sent to the vision model, counted apart from the chat
+    vision_tokens: int = 0
     seconds: float = 0.0
     # Phase 4: the task was cut short in a way the owner can continue with `ghost resume`
     # (Ctrl+C, the Stop key, an unanswered prompt, a provider problem; never a limit)
@@ -210,5 +218,14 @@ def format_report(r: TaskResult) -> str:
         if r.estimated_tokens
         else ""
     )
-    lines.append(f"({r.model_calls} model calls, {r.tokens} tokens{guessed}, {r.seconds}s)")
+    pictures = (
+        f"; vision: {r.vision_calls} call{'s' * (r.vision_calls != 1)}, {r.vision_tokens} tokens"
+        if r.vision_calls
+        else ""
+    )
+    lines.append(
+        f"Model: {r.model_calls} call{'s' * (r.model_calls != 1)}, {r.prompt_tokens} tokens in, "
+        f"{r.completion_tokens} out"
+        f"{guessed}{pictures} ({r.seconds}s)"
+    )
     return "\n".join(lines)

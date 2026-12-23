@@ -715,7 +715,9 @@ def test_an_unexpected_error_from_the_executor_still_returns_the_record(aenv):
         (1, "sys.info", "ok"),
         (2, "fs.list_dir", "interrupted"),
     ]
-    assert "ghost audit" in r.actions[1].error and "no tool was run" not in format_report(r)
+    assert "check the files themselves" in r.actions[
+        1
+    ].error and "no tool was run" not in format_report(r)
 
 
 @pytest.mark.parametrize("exc", [SystemExit(5), GeneratorExit()])
@@ -932,7 +934,9 @@ def test_a_second_ctrl_c_in_the_middle_of_a_batch_is_in_the_record(aenv, monkeyp
     assert [(a.n, a.tool, a.status) for a in r.actions] == [(1, "fs.move_batch", "interrupted")]
     text = format_report(r)
     assert "no tool was run" not in text and "nothing was changed" not in text
-    assert "fs.move_batch" in text and "interrupted" in text and "ghost audit" in text
+    assert (
+        "fs.move_batch" in text and "interrupted" in text and "check the files themselves" in text
+    )
     assert [row["status"] for row in aenv.rows()] == ["cancelled"]  # the audit row agrees
 
 
@@ -977,7 +981,7 @@ def test_refused_requests_count_toward_the_token_limit_and_are_reported_as_an_es
     r = run(aenv, FakeLLM(rejected(), rejected()), Limits(tokens=1, failed_in_a_row=10))
     assert r.status == "unfinished" and "limit of 1 tokens" in r.reason and r.model_calls == 1
     assert r.tokens == 0 and r.estimated_tokens > 500  # the system prompt and the tool schemas
-    assert "0 tokens + about" in format_report(r) and "estimated" in format_report(r)
+    assert "0 tokens in, 0 out + about" in format_report(r) and "estimated" in format_report(r)
 
 
 def test_the_report_has_no_estimate_note_when_every_count_is_exact(aenv):

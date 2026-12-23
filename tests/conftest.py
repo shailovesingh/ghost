@@ -55,6 +55,7 @@ import time  # noqa: E402
 from dataclasses import dataclass, field  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+from ghost.agent.record import TASK_END  # noqa: E402
 from ghost.config import Settings  # noqa: E402
 from ghost.executor import CancelToken, Executor  # noqa: E402
 from ghost.security.approval import ApprovalRequest, ApprovalResult  # noqa: E402
@@ -103,6 +104,10 @@ class Env:
         return self.executor.execute(tool, args, caller="test", **kw)
 
     def rows(self) -> list[dict]:
+        """The audit rows of tool calls, oldest first (not the row that closes an agent task)."""
+        return [r for r in self.all_rows() if r["tool"] != TASK_END]
+
+    def all_rows(self) -> list[dict]:
         return list(reversed(self.audit.latest(1000)))
 
 

@@ -26,6 +26,7 @@ import ghost
 __all__ = [
     "PathDenied",
     "PathNotFound",
+    "confirm_final",
     "credential_dirs",
     "is_link_like",
     "project_dir",
@@ -141,6 +142,14 @@ def _check_raw(raw: str) -> str:
 def _key(p: str | Path) -> Path:
     """Comparison form: normcase (case-insensitive on Windows) as a Path, for is_relative_to."""
     return Path(os.path.normcase(str(p)))
+
+
+def confirm_final(actual: str, expected: Path) -> None:
+    """R5: the path the OS reports for the handle that was actually opened (`actual`) must be the
+    resolved path that was checked and approved (`expected`). Raises `PathDenied` otherwise, so the
+    caller reads or moves nothing. Compared the way the scope check compares (case-folded)."""
+    if _key(actual) != _key(expected):
+        raise PathDenied("the item opened is not the one that was checked: the path was changed")
 
 
 def resolve_in_roots(

@@ -312,6 +312,111 @@ def try_lock_file(path: Path) -> IO[bytes] | None:
     return handle
 
 
+# --- where an open file really is (R5: a path swapped between the check and the use) -------------
+
+_NOT_YET = "asking where an open file is comes to Linux with Phase 1c (/proc/self/fd)"
+
+
+def _plain_path(path: str) -> str:
+    """The extended-length form (`\\\\?\\C:\\x`, `\\\\?\\UNC\\host\\share`) as an ordinary path."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    return path[4:] if path.startswith("\\\\?\\") else path
+
+
+def _kernel32():  # type: ignore[no-untyped-def]
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetFinalPathNameByHandleW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    k32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return k32
+
+
+def _final_path_of(k32, handle: int) -> str:  # type: ignore[no-untyped-def]
+    import ctypes
+
+    size = 1024
+    while True:
+        buffer = ctypes.create_unicode_buffer(size)
+        # flags 0: the DOS drive-letter form, normalised (symlinks and junctions already followed)
+        length = k32.GetFinalPathNameByHandleW(handle, buffer, size, 0)
+        if length == 0:
+            raise OSError(ctypes.get_last_error(), "GetFinalPathNameByHandleW failed")
+        if length < size:
+            return _plain_path(buffer.value)
+        size = length + 1
+
+
+def final_path(fd: int) -> str:
+    """Where the file behind an open C file descriptor really is, as the OS reports it for the
+    handle (links and junctions followed). Windows: `GetFinalPathNameByHandleW`. Raises
+    `NotImplementedError` on Linux until Phase 1c, and `OSError` if the OS cannot say."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NOT_YET)
+    import msvcrt
+
+    return _final_path_of(_kernel32(), msvcrt.get_osfhandle(fd))
+
+
+class WatchedPath:
+    """A handle on a file or folder opened with no access rights and every sharing right, so it
+    blocks nobody (a rename of the item itself works while it is open). `where()` says where the
+    item is *now*: after a rename it is the new name. Close it (or use it as a context manager)."""
+
+    def __init__(self, path: str) -> None:
+        import ctypes
+
+        self._k32 = _kernel32()
+        # access 0; share read, write and delete; open existing; backup semantics (a folder too).
+        # No "open the link itself" flag: a link is followed, as `os.path.realpath` does.
+        handle = self._k32.CreateFileW(path, 0, 0x7, None, 3, 0x02000000, None)
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            raise OSError(ctypes.get_last_error(), f"could not open {path!r}")
+        self._handle: int | None = handle
+
+    def where(self) -> str:
+        if self._handle is None:
+            raise ValueError("the handle is closed")
+        return _final_path_of(self._k32, self._handle)
+
+    def close(self) -> None:
+        if self._handle is not None:
+            self._k32.CloseHandle(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> WatchedPath:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def watch_path(path: str) -> WatchedPath:
+    """Open `path` (file or folder) for `WatchedPath.where()`. Raises `NotImplementedError` on
+    Linux until Phase 1c, and `OSError` if the item cannot be opened."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NOT_YET)
+    return WatchedPath(path)
+
+
 STOP_KEY = "Ctrl+Alt+End"
 _HOTKEY_ID = 0x6768  # "gh": only this process's thread queue sees it
 _WM_HOTKEY, _WM_QUIT, _WM_USER, _PM_NOREMOVE = 0x0312, 0x0012, 0x0400, 0

@@ -206,7 +206,7 @@ def test_an_unanswered_prompt_can_be_resumed_and_asks_again(renv):
     approver = FakeApprover()
     llm = FakeLLM(
         reply(call("fs__make_dir", {"path": str(renv.root / "d")})),
-        reply(finish("done", "made", [2])),
+        reply(finish("done", "made", [3])),  # row 2 closed the stopped stretch
     )
     r2 = resume(renv, second_process(renv, approver), llm, r.task_id)
     assert r2.status == "done" and (renv.root / "d").is_dir()
@@ -716,7 +716,9 @@ def test_a_question_cut_off_by_stop_is_no_denial_and_is_asked_again_after_a_resu
     r = go(renv, FakeLLM(reply(move())))
     assert r.status == "cancelled" and r.resumable
     approver = FakeApprover()
-    llm = FakeLLM(reply(move()), reply(finish("done", "moved", [2])))
+    llm = FakeLLM(
+        reply(move()), reply(finish("done", "moved", [3]))
+    )  # row 2 closed the stopped stretch
     r2 = resume(renv, second_process(renv, approver), llm, r.task_id)
     assert r2.status == "done" and (renv.root / "b.txt").exists() and len(approver.requests) == 1
     told = json.loads(llm.seen[0][-1]["content"])

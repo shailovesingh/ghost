@@ -1,0 +1,76 @@
+# Continuous integration (decision D56): lint, the default test suite on both platforms, and a
+# dependency audit. It runs only what is safe in a public runner: no secrets, no real model, no
+# real desktop, no real browser (the opt-in suites -m llm / vision / desktop / browser / ui stay
+# local). Nothing here deploys, publishes or writes to the repository.
+name: ci
+
+on:
+  push:
+    branches: [main, "phase-*"]
+  pull_request:  # never `pull_request_target`: it would run a fork's code with this repo's token
+
+# The token can read the repository and do nothing else, for every job (least privilege).
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_FROZEN: "1"  # `uv sync` / `uv run` must use uv.lock exactly; a stale lock fails the job
+  UV_NO_PROGRESS: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Every action is pinned to a full commit SHA (a tag can be moved; a SHA cannot). The comment
+      # names the release the SHA was read from (`git ls-remote --tags <repo>`).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  test:
+    needs: lint
+    strategy:
+      fail-fast: false  # one platform failing must not hide the result on the other
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+      - run: uv sync --frozen
+      # The default suite: `addopts` in pyproject.toml deselects every opt-in mark, and the
+      # tests block sockets. No GROQ_API_KEY or GHOST_* variable is set here.
+      - run: uv run pytest -q
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      # The exact versions in uv.lock (runtime and dev), no hashes needed for an audit, and not
+      # the project itself. pip-audit is run through uvx so it is never a dependency of Ghost.
+      # No --ignore-vuln entries: add one only with a reason and the advisory's id, here.
+      - run: uv export --frozen --no-hashes --no-emit-project --format requirements-txt -o requirements-audit.txt
+      - run: uvx pip-audit==2.10.1 --requirement requirements-audit.txt --no-deps --disable-pip --progress-spinner off

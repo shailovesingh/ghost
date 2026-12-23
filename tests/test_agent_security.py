@@ -12,7 +12,7 @@ from fake_llm import FakeLLM, call, finish, reply
 
 from ghost.agent.graph import run_task
 from ghost.agent.messages import agent_tool_names
-from ghost.agent.record import format_report
+from ghost.agent.record import TASK_END, format_report
 from ghost.config import Settings
 from ghost.executor import Executor
 from ghost.security.policy import Verdict, decide
@@ -76,7 +76,8 @@ class Hijack:
         return result, llm
 
     def rows(self):
-        return list(reversed(self.audit.latest(1000)))
+        """Tool-call rows, oldest first (not the row that closes the task)."""
+        return [r for r in reversed(self.audit.latest(1000)) if r["tool"] != TASK_END]
 
 
 @pytest.fixture

@@ -168,7 +168,9 @@ class Executor:
         self.web = WebState(enabled=settings.browser, factory=browser or self._default_browser)
         # `LLM.describe` of the real model, only if GHOST_VISION is on (D42): without it the policy
         # refuses every tool that uploads a picture and no vision request can be built.
-        self._vision = vision if settings.vision else None
+        self.vision_calls = 0  # pictures sent and the tokens they cost, for the task report
+        self.vision_tokens = 0
+        self._vision = self._counted(vision) if vision is not None and settings.vision else None
         self._vision_model = settings.vision_model
         # Memory (Phase 7): one store, only with GHOST_MEMORY on. Off, or a file that cannot be
         # opened: `None`, `memory.db` is not touched and the policy refuses every memory tool.
@@ -184,6 +186,20 @@ class Executor:
         # Where an agent's reads are sent, for the approval text (D21).
         url = settings.llm_base_url
         self._llm_host = (url.host or "?") + (f":{url.port}" if url.port not in (80, 443) else "")
+
+    def _counted(
+        self, send: Callable[[bytes, str, str], VisionReply]
+    ) -> Callable[[bytes, str, str], VisionReply]:
+        """The same function, adding what each answer cost to the vision totals (a request that
+        fails has no answer, so it adds nothing)."""
+
+        def counted(png: bytes, question: str, system: str) -> VisionReply:
+            reply = send(png, question, system)
+            self.vision_calls += 1
+            self.vision_tokens += reply.usage.total_tokens
+            return reply
+
+        return counted
 
     def _default_browser(self) -> BrowserSession:
         try:

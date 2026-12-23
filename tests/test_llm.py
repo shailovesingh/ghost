@@ -523,6 +523,27 @@ def test_describe_sends_the_vision_model_no_tools_and_the_picture_as_a_data_url(
     assert reply.text == "A notes window." and reply.usage.total_tokens == 907
 
 
+@pytest.mark.parametrize(
+    ("url", "sent"),
+    [
+        ("https://api.groq.com/openai/v1", True),
+        ("https://groq.com/v1", True),
+        ("https://api.example.com/v1", False),
+        ("https://evilgroq.com/v1", False),  # ends with "groq.com" but is not Groq's
+        ("https://api.groq.com.evil.test/v1", False),
+        ("http://localhost:11434/v1", False),
+    ],
+)
+def test_reasoning_format_is_sent_only_to_groqs_own_host(url, sent):
+    """It is Groq's extension: another provider may refuse it, and switching provider must stay an
+    environment change (D3)."""
+    server = Server()
+    make(server, llm_base_url=url).describe(PNG, "q", "s")
+    assert ("reasoning_format" in server.body) is sent
+    if sent:
+        assert server.body["reasoning_format"] == "hidden"
+
+
 def test_describe_uses_the_configured_vision_model():
     server = Server()
     make(server, vision_model="other/vision-1").describe(PNG, "q", "s")

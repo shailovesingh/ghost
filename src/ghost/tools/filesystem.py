@@ -10,13 +10,15 @@ import fnmatch
 import os
 import stat
 from collections.abc import Mapping
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field
 
-from ghost.security.paths import PathDenied, PathNotFound, is_link_like
+from ghost.platform import WatchedPath, final_path, watch_path
+from ghost.security.paths import PathDenied, PathNotFound, confirm_final, is_link_like
 from ghost.tools.base import (
     FsPath,
     Interrupted,
@@ -182,6 +184,42 @@ def _file_info(args: FileInfoArgs, ctx: ToolContext) -> dict[str, Any]:
     }
 
 
+def _confirm_opened(fd: int, expected: Path) -> None:
+    """R5: ask the OS where the file we actually opened is, and refuse (`PathDenied`, nothing read)
+    if that is not the path the policy checked. This closes the gap between the check and the open
+    (a folder swapped for a junction in between). Linux: not made until Phase 1c (documented)."""
+    try:
+        actual = final_path(fd)
+    except NotImplementedError:
+        return
+    confirm_final(actual, expected)
+
+
+def _pinned(path: Path) -> AbstractContextManager[WatchedPath | None]:
+    """R5 for a move: a handle on the source, held across the rename, so Ghost can ask where the
+    item that was opened is before the rename and where it ended up after. `None` where the OS
+    cannot say (Linux until Phase 1c)."""
+    try:
+        return watch_path(str(path))
+    except NotImplementedError:
+        return nullcontext(None)
+    except OSError as e:
+        raise ToolError(f"move failed: {e}") from e
+
+
+def _went_where_approved(pin: WatchedPath, src: Path, dst: Path) -> bool:
+    """After the rename the handle names the item's new place: it must be `dst`. Still `src` means
+    nothing moved, which the tool's own verification reports."""
+    after = pin.where()
+    for expected in (dst, src):
+        try:
+            confirm_final(after, expected)
+        except PathDenied:
+            continue
+        return True
+    return False
+
+
 # --- fs.read_text (R1) --------------------------------------------------------------------
 
 
@@ -196,6 +234,7 @@ def _read_text(args: ReadTextArgs, ctx: ToolContext) -> dict[str, Any]:
         raise ToolError(f"not a regular file: {path}")
     size = path.stat().st_size
     with open(path, "rb") as f:
+        _confirm_opened(f.fileno(), path)  # R5: before a byte is read
         raw = f.read(args.max_bytes)
     if b"\0" in raw[:8192]:
         raise ToolError("binary file (contains NUL bytes); refusing to decode it as text")
@@ -284,12 +323,22 @@ def _do_move(
     if os.stat(src).st_dev != os.stat(dst.parent).st_dev:
         raise ToolError("cross-volume moves are not supported yet")
     kind, measure = _measure(src, ctx)
-    try:
-        # Windows: rename fails if dst exists (atomic no-overwrite). Linux: the lexists check
-        # above leaves a small race, recorded as a known limitation.
-        os.rename(src, dst)
-    except OSError as e:
-        raise ToolError(f"move failed: {e}") from e
+    with _pinned(src) as pin:
+        if pin is not None:  # R5: the item behind the handle is the one that was approved
+            confirm_final(pin.where(), src)
+        try:
+            # Windows: rename fails if dst exists (atomic no-overwrite). Linux: the lexists check
+            # above leaves a small race, recorded as a known limitation.
+            os.rename(src, dst)
+        except OSError as e:
+            raise ToolError(f"move failed: {e}") from e
+        if pin is not None and not _went_where_approved(pin, src, dst):
+            # It moved, but what moved is not what was approved: say so, never "ok"
+            raise ToolError(
+                f"the item that moved is not the one that was approved ({src} -> {dst})",
+                {"src": str(src), "dst": str(dst), "kind": kind, "measure": measure},
+                denied=True,
+            )
     return {"src": str(src), "dst": str(dst), "kind": kind, "measure": measure}
 
 

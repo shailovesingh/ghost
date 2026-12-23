@@ -140,6 +140,9 @@ class LLM:
         self._key = key
         self.model = settings.agent_model
         self.vision_model = settings.vision_model
+        host = (settings.llm_base_url.host or "").lower()
+        # `reasoning_format` is a Groq extension: another provider may refuse the request (D3)
+        self._groq = host == "groq.com" or host.endswith(".groq.com")
         for name in _CHATTY_LOGGERS:
             logging.getLogger(name).setLevel(logging.WARNING)
         http_kwargs: dict[str, Any] = {"follow_redirects": False}
@@ -197,7 +200,8 @@ class LLM:
         it is not passed through `redact` (base64 has no `_`, `-` or white space, so no key shape
         can be in it, and the picture is pixels Ghost itself drew). The words around it (the
         system text and the question) are redacted like every message.
-        Groq's `reasoning_format="hidden"` keeps reasoning text out of the answer.
+        Groq's `reasoning_format="hidden"` keeps reasoning text out of the answer; it is sent only
+        to Groq's own host, so switching provider stays an environment change.
         """
         text_parts = redact_messages(
             [{"role": "system", "content": system}, {"role": "user", "content": question}],
@@ -219,7 +223,7 @@ class LLM:
                 self.vision_model,
                 messages,
                 VISION_MAX_COMPLETION_TOKENS,
-                extra_body={"reasoning_format": "hidden"},
+                **({"extra_body": {"reasoning_format": "hidden"}} if self._groq else {}),
             )
         except LLMError as e:
             if e.kind == "not_found":  # Preview models are withdrawn at short notice (D1, D42)
