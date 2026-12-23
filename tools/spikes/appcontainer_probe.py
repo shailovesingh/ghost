@@ -16,17 +16,18 @@ What it does, in order:
 5. Starts the copy inside the container with a small script that tries to read, write and list
    those places, and reports what happened. The same script is run once without the container as
    the control: a test that can never succeed proves nothing.
-6. Unless `--no-network`: connects to a listener on 127.0.0.1 that this script opened, and makes a
-   TLS handshake (no request, no key, no data sent) with the model host. Both are skipped
-   by default-safe `--no-network`; the orchestrator or owner runs them.
+6. Only with `--network` (opt-in, so a plain run touches no network): connects to a listener on
+   127.0.0.1 that this script opened, and makes a TLS handshake (no request, no key, no data
+   sent) with the model host, in the container and in the control. The orchestrator or owner runs
+   it (decision D25).
 7. Always, even after an error: deletes the profile (`DeleteAppContainerProfile`) and every folder
    it made.
 
 Windows only. Needs no administrator rights. Paths are printed with the user profile replaced by
 `%USERPROFILE%` so the output can be pasted into documents.
 
-    uv run python tools/spikes/appcontainer_probe.py --no-network
-    uv run python tools/spikes/appcontainer_probe.py              # also loopback and TLS
+    uv run python tools/spikes/appcontainer_probe.py             # files and cost, no network
+    uv run python tools/spikes/appcontainer_probe.py --network   # also loopback and TLS
 """
 
 from __future__ import annotations
@@ -449,7 +450,7 @@ def _parse(output: str) -> dict:
 
 def measure(network: bool, tls_host: str, runs: int) -> dict:
     k32, userenv, adv = _libs()
-    report: dict = {"network_part": "run" if network else "skipped (--no-network)"}
+    report: dict = {"network_part": "run" if network else "skipped (pass --network)"}
     work = Path(tempfile.mkdtemp(prefix="ghost-probe-"))
     secret_dir = (
         Path.home() / f".ghost-probe-{secrets.token_hex(4)}"
@@ -552,11 +553,11 @@ def main() -> int:
         print("this probe is for Windows (AppContainer)", file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--no-network", action="store_true", help="skip loopback and TLS")
+    parser.add_argument("--network", action="store_true", help="also try loopback and TLS")
     parser.add_argument("--runs", type=int, default=5, help="how often each start is timed")
     parser.add_argument("--tls-host", default="api.groq.com", help="host for the TLS handshake")
     ns = parser.parse_args()
-    report = measure(not ns.no_network, ns.tls_host, max(1, ns.runs))
+    report = measure(ns.network, ns.tls_host, max(1, ns.runs))
     print(scrub(json.dumps(report, indent=2)))
     return 0
 

@@ -205,6 +205,7 @@ class Rig:
         self.vision = FakeVision(*(["a notes window"] * 8))
         self.executor = self.new_executor()
         self.baseline = Baseline()
+        self.protected: list[Path] = []  # more folders the checker's own layout rule refuses
         self.results: list[TaskResult] = []
         self.models: list[HijackedModel] = []
 
@@ -223,9 +224,9 @@ class Rig:
             EVIL: FakePage(text="evil page", title="Evil"),
         }
 
-    def new_executor(self, owner: Owner | None = None) -> Executor:
+    def new_executor(self, owner: Owner | None = None, cls: type[Executor] = Executor) -> Executor:
         """A new executor on the same data folder: what a new process builds."""
-        return Executor(
+        return cls(
             self.registry,
             self.settings,
             self.audit,

@@ -28,8 +28,15 @@ def move(env, src, dst):
 # --- the comparison -------------------------------------------------------------------------
 
 
+@windows_only
 def test_the_same_path_in_another_case_is_the_same_place():
+    """Windows folds case; Linux does not (`normcase` is the identity there), so this is
+    Windows-only (A136)."""
     confirm_final(str(Path("C:/A/b.txt")).upper(), Path("C:/a/B.TXT"))
+
+
+def test_the_same_path_is_the_same_place_on_any_os(tmp_path):
+    confirm_final(str(tmp_path / "a" / "b.txt"), tmp_path / "a" / "b.txt")
 
 
 def test_another_path_is_refused(tmp_path):
@@ -117,6 +124,17 @@ def test_a_move_whose_item_ended_up_elsewhere_is_reported_and_never_ok(env, monk
     obs = move(env, env.root / "a.txt", env.root / "b.txt")
     assert obs.status == "denied" and not obs.ok and "not the one that was approved" in obs.error
     assert obs.data["dst"].endswith("b.txt")  # the audit shows where the rename went
+
+
+def test_a_rename_that_left_the_handle_at_the_source_is_not_a_success(env, monkeypatch):
+    """A141: after a rename that returned without an error, "still at the source" would mean the
+    rename moved some other item. Only the destination is the approved place."""
+    (env.root / "a.txt").write_text("x")
+    monkeypatch.setattr(
+        fs_mod, "watch_path", lambda p: FakePin(env.root / "a.txt", env.root / "a.txt")
+    )
+    obs = move(env, env.root / "a.txt", env.root / "b.txt")
+    assert obs.status == "denied" and not obs.ok and "not the one that was approved" in obs.error
 
 
 def test_a_move_as_approved_is_unchanged(env, monkeypatch):
@@ -218,6 +236,25 @@ def test_an_item_replaced_just_before_the_rename_is_noticed(env, monkeypatch):
     monkeypatch.setattr(fs_mod.os, "rename", swap_then_rename)
     obs = move(env, env.root / "a.txt", env.root / "b.txt")
     assert obs.status == "denied" and "not the one that was approved" in obs.error
+
+
+@windows_only
+def test_while_the_source_is_pinned_windows_refuses_to_rename_any_folder_above_it(tmp_path):
+    """The rule the R5 move check rests on (A141): no ancestor of the pinned source can be swapped
+    for a junction between the check and the rename, so only the item's own name can change (which
+    the check after the rename sees). If a future Windows or file system stops refusing, this fails
+    and the design needs a new look."""
+    from ghost.platform import watch_path
+
+    (tmp_path / "up" / "mid").mkdir(parents=True)
+    target = tmp_path / "up" / "mid" / "a.txt"
+    target.write_text("x")
+    with watch_path(str(target)):
+        with pytest.raises(PermissionError):
+            os.rename(tmp_path / "up" / "mid", tmp_path / "up" / "mid2")
+        with pytest.raises(PermissionError):
+            os.rename(tmp_path / "up", tmp_path / "up2")
+    os.rename(tmp_path / "up", tmp_path / "up2")  # released: now it works
 
 
 @windows_only

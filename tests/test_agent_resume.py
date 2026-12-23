@@ -1140,7 +1140,9 @@ def test_a_denied_long_batch_is_still_refused_when_repeated_after_a_crash(renv):
     """A88: the audit log is cut at 4,096 characters; the key of the repeat rule must not come
     from it when the call is certainly the same one."""
     moves = []
-    for i in range(20):
+    batch = None
+    while batch is None or len(batch.arguments) <= 4096:  # as long as it takes: the temp path
+        i = len(moves)  # is longer on Windows than on Linux (A136)
         (renv.root / f"file_number_{i}.txt").write_text("x")
         moves.append(
             {
@@ -1148,7 +1150,7 @@ def test_a_denied_long_batch_is_still_refused_when_repeated_after_a_crash(renv):
                 "dst": str(renv.root / f"moved_file_number_{i}.txt"),
             }
         )
-    batch = call("fs__move_batch", {"moves": moves})
+        batch = call("fs__move_batch", {"moves": moves})
     assert len(batch.arguments) > 4096
     renv.approver.approve = False
     real = renv.executor.commit

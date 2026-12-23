@@ -526,7 +526,7 @@ class _Run:
                 tool=name[:_SHOWN_TOOL_NAME],
                 args=shown(raw),
                 status="interrupted",
-                error="it may have run partly or fully: check the files themselves",
+                error="it may have run partly or fully: check what it was acting on",
             )
         )
         s.inflight, s.call_key = n, key

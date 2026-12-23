@@ -715,7 +715,7 @@ def test_an_unexpected_error_from_the_executor_still_returns_the_record(aenv):
         (1, "sys.info", "ok"),
         (2, "fs.list_dir", "interrupted"),
     ]
-    assert "check the files themselves" in r.actions[
+    assert "check what it was acting on" in r.actions[
         1
     ].error and "no tool was run" not in format_report(r)
 
@@ -935,7 +935,7 @@ def test_a_second_ctrl_c_in_the_middle_of_a_batch_is_in_the_record(aenv, monkeyp
     text = format_report(r)
     assert "no tool was run" not in text and "nothing was changed" not in text
     assert (
-        "fs.move_batch" in text and "interrupted" in text and "check the files themselves" in text
+        "fs.move_batch" in text and "interrupted" in text and "check what it was acting on" in text
     )
     assert [row["status"] for row in aenv.rows()] == ["cancelled"]  # the audit row agrees
 

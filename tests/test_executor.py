@@ -242,7 +242,14 @@ def test_deadline_stops_a_batch(tmp_path):
 
 def test_failed_verification_is_not_ok(env, monkeypatch):
     (env.root / "a.txt").write_text("x")
-    monkeypatch.setattr(fs_mod.os, "rename", lambda s, d: None)  # "succeeds" but does nothing
+    real_rename = fs_mod.os.rename
+
+    def rename_and_leave_a_copy(s, d):  # moves, but the source name is taken again
+        real_rename(s, d)
+        with open(s, "w") as f:
+            f.write("x")
+
+    monkeypatch.setattr(fs_mod.os, "rename", rename_and_leave_a_copy)
     obs = env.run("fs.move", {"src": str(env.root / "a.txt"), "dst": str(env.root / "b.txt")})
     assert not obs.ok and obs.verified is False and "verification failed" in obs.error
     assert env.rows()[-1]["verified"] == 0

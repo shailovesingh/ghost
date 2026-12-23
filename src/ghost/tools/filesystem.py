@@ -207,17 +207,18 @@ def _pinned(path: Path) -> AbstractContextManager[WatchedPath | None]:
         raise ToolError(f"move failed: {e}") from e
 
 
-def _went_where_approved(pin: WatchedPath, src: Path, dst: Path) -> bool:
-    """After the rename the handle names the item's new place: it must be `dst`. Still `src` means
-    nothing moved, which the tool's own verification reports."""
-    after = pin.where()
-    for expected in (dst, src):
-        try:
-            confirm_final(after, expected)
-        except PathDenied:
-            continue
-        return True
-    return False
+def _went_where_approved(pin: WatchedPath, dst: Path) -> bool:
+    """After a rename that returned without an error, the handle on the item that was checked names
+    its new place, and that must be `dst`. Anything else (including still `src`, which would mean
+    the rename moved some other item) is "not the one that was approved". Why only the item's own
+    name can change under us: while the source is pinned, Windows refuses to rename any folder
+    above it (measured, and tested in `test_r5_handle.py`), so no ancestor can be swapped for a
+    junction between the check and the rename (A141)."""
+    try:
+        confirm_final(pin.where(), dst)
+    except PathDenied:
+        return False
+    return True
 
 
 # --- fs.read_text (R1) --------------------------------------------------------------------
@@ -332,7 +333,7 @@ def _do_move(
             os.rename(src, dst)
         except OSError as e:
             raise ToolError(f"move failed: {e}") from e
-        if pin is not None and not _went_where_approved(pin, src, dst):
+        if pin is not None and not _went_where_approved(pin, dst):
             # It moved, but what moved is not what was approved: say so, never "ok"
             raise ToolError(
                 f"the item that moved is not the one that was approved ({src} -> {dst})",

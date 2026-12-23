@@ -10,7 +10,7 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3.2,<4",
     "mss>=10.2 ; sys_platform == 'win32'",
     "openai>=3.72,<4",
-    "pillow>=12,<13",
+    "pillow>=13,<14",
     "playwright>=1.66,<2",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",

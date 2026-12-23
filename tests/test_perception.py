@@ -405,6 +405,17 @@ def test_pillow_is_imported_only_by_perception_and_never_opens_a_file():
     assert offenders == [], offenders
 
 
+def test_ghost_uses_only_the_pillow_modules_the_audit_ignore_depends_on():
+    """The CI audit ignores GHSA-rr9w-vmjp-9cg9 (`ImageMath`, no fixed release as of Pillow 13.0.0)
+    because Ghost never reaches it. This is that claim: perception imports exactly `Image`,
+    `ImageDraw` and `ImageFont` from PIL, and nothing in `src` names `ImageMath` (A137)."""
+    text = (SRC / "tools" / "desktop" / "perception.py").read_text(encoding="utf-8")
+    assert re.findall(r"^from PIL import (.+)$", text, re.MULTILINE) == [
+        "Image, ImageDraw, ImageFont"
+    ]
+    assert not [p.name for p in SRC.rglob("*.py") if "ImageMath" in p.read_text(encoding="utf-8")]
+
+
 def test_building_a_picture_reads_no_file(monkeypatch):
     """The whole path (mask, scale, marks with the built-in font, encode) never opens a file."""
 

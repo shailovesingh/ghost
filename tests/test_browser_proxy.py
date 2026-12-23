@@ -107,6 +107,9 @@ class Echo:
                 conn.sendall(data.upper())
 
     def close(self):
+        # shutdown first: on Linux close() does not wake the thread blocked in accept() (A136)
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
         self.sock.close()
 
 
@@ -350,6 +353,25 @@ def test_stop_closes_open_tunnels_and_does_not_wait(harness):
         assert s.recv(4096) == b""
     s.close()
     h.proxy.stop()  # twice is fine
+
+
+def test_close_shuts_a_socket_down_before_closing_it_and_ignores_errors():
+    """A136: on Linux a plain close() leaves a thread blocked in recv() asleep and sends no FIN, so
+    `stop()` did not close open tunnels. The Windows run cannot show that, so check the order."""
+    from ghost.tools.browser.proxy import _close
+
+    calls: list[str] = []
+
+    class Sock:
+        def shutdown(self, how):
+            calls.append(f"shutdown{how}")
+            raise OSError("not connected")  # a shutdown that fails must not stop the close
+
+        def close(self):
+            calls.append("close")
+
+    _close(Sock())  # type: ignore[arg-type]
+    assert calls == [f"shutdown{socket.SHUT_RDWR}", "close"]
 
 
 def test_stop_without_start_and_stop_twice_do_not_raise():

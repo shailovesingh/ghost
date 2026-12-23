@@ -71,6 +71,11 @@ jobs:
           enable-cache: false
       # The exact versions in uv.lock (runtime and dev), no hashes needed for an audit, and not
       # the project itself. pip-audit is run through uvx so it is never a dependency of Ghost.
-      # No --ignore-vuln entries: add one only with a reason and the advisory's id, here.
+      # Ignored advisories: one entry each, with its id and why it does not apply. Add one only
+      # after the upgrade that fixes it does not exist yet (A137).
+      #   GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), Pillow 13.0.0, no fixed release: `ImageMath`
+      #   integer divide/modulo of INT32_MIN by -1 crashes the process. Ghost uses only
+      #   Image.frombytes/new/resize, ImageDraw and ImageFont.load_default on its own pixels (D45)
+      #   and never imports ImageMath; tests/test_perception.py scans for exactly that.
       - run: uv export --frozen --no-hashes --no-emit-project --format requirements-txt -o requirements-audit.txt
-      - run: uvx pip-audit==2.10.1 --requirement requirements-audit.txt --no-deps --disable-pip --progress-spinner off
+      - run: uvx pip-audit==2.10.1 --requirement requirements-audit.txt --no-deps --disable-pip --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9

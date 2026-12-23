@@ -316,5 +316,9 @@ def _reply(conn: socket.socket, status: str) -> None:
 
 
 def _close(sock: socket.socket) -> None:
+    # shutdown first: on Linux, close() alone neither wakes a thread blocked in recv() on the
+    # socket nor sends FIN (the blocked call still holds the file); Windows aborts it. (A136)
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
     with contextlib.suppress(OSError):
         sock.close()
