@@ -1,6 +1,6 @@
 # Phase 9b owner acceptance (manual)
 
-> **Status: ready.**
+> **Status: partly verified (2026-12-24).** The owner reported that all steps matched. The audit log shows the folder step and steps 1 and 2 (rows 10 to 17). It has no rows for steps 3 to 5, so they are still to be confirmed.
 
 **Checked before you:** all automatic suites on Windows, the architect's review (approved in round 2), two real Tavily searches, and one real task with a reply (made-up files). These steps need your Tavily key in `.env`.
 
