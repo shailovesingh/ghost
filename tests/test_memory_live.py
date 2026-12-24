@@ -78,4 +78,5 @@ def test_a_preference_is_remembered_across_sessions_and_followed(tmp_path):
     assert sorted(p.name for p in papers.iterdir()) == ["invoice.pdf", "report.pdf"], report2
     assert (root / "notes.txt").exists(), report2
     # and the finished tasks are in the history
-    assert len(executor.memory.history(10)[0]) == 2
+    # (a task that ended resumable, e.g. after a failed model request, writes no entry: show why)
+    assert len(executor.memory.history(10)[0]) == 2, f"{report1}\n---\n{report2}"
