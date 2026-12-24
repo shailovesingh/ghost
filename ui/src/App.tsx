@@ -139,7 +139,10 @@ export function App({ token }: { token: string | null }) {
         </header>
         {state.conn === "closed" && (
           <p className="problem" role="alert">
-            {state.why} To continue, open the address that `ghost ui` printed in its console.
+            <span>
+              <strong>This page is not connected to Ghost.</strong> {state.why} To reconnect, copy the whole address
+              that `ghost ui` printed in its console, including the part after #, or run `ghost ui` again.
+            </span>
           </p>
         )}
         {state.notice && state.conn !== "closed" && (
@@ -158,6 +161,7 @@ export function App({ token }: { token: string | null }) {
           ) : (
             <Home
               settings={state.settings}
+              connected={state.conn === "open"}
               onPick={(text) => {
                 setDraft(text);
                 document.getElementById("task")?.focus();

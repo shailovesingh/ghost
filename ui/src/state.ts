@@ -79,7 +79,7 @@ const MAX_LOG = 2000; // lines kept for one task
 export function initialState(token: string | null): State {
   return {
     conn: token ? "connecting" : "closed",
-    why: token ? "" : "No launch token in the address. Open the address that `ghost ui` printed.",
+    why: token ? "" : "Its address has no key. Refreshing the page loses the key.",
     settings: null,
     running: false,
     notice: "",

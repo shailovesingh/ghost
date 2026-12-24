@@ -177,6 +177,9 @@ def test_a_page_without_the_right_token_does_nothing(chromium, live):
         page.goto(url)
         page.locator("p.problem").wait_for()
         assert page.get_by_role("button", name="Start").is_disabled()
+        ideas = page.locator(".bubbles button")  # still there, but none can be used
+        assert ideas.count() == 4 and all(b.is_disabled() for b in ideas.all())
+        assert "Not connected" in ideas.first.inner_text()
         page.close()
     assert live.launched == []
 

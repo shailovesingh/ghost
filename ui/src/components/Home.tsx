@@ -11,15 +11,27 @@ interface Idea {
   off?: string; // why it cannot work with the current settings
 }
 
+// Without a connection the settings are not known: the suggestions show, but none can be used.
+const UNKNOWN: Settings = {
+  version: "",
+  agent_model: "",
+  vision_model: "",
+  llm_host: "",
+  allowed_roots: [],
+  desktop_apps: [],
+  browser: false,
+  vision: false,
+};
+
 /** Suggestions that fit what this Ghost may really do. */
 function ideas(s: Settings): Idea[] {
   const root = s.allowed_roots.find((r) => baseName(r).toLowerCase() === "downloads") ?? s.allowed_roots[0];
-  const name = root ? baseName(root) : "a folder";
+  const name = root ? `my ${baseName(root)} folder` : "a folder";
   const noFolder = root ? undefined : "No folders are allowed yet";
   return [
     {
       icon: "folder",
-      title: `Organize my ${name} folder`,
+      title: `Organize ${name}`,
       text: `Sort the files in ${root} into subfolders by type.`,
       off: noFolder,
     },
@@ -72,12 +84,13 @@ const greeting = () => {
   return h < 5 ? "Hello" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 };
 
-export function Home({ settings, onPick, children }: {
+export function Home({ settings, connected, onPick, children }: {
   settings: Settings | null;
+  connected: boolean;
   onPick: (text: string) => void;
   children: ReactNode; // the composer
 }) {
-  const all = settings ? ideas(settings) : [];
+  const all = ideas(settings ?? UNKNOWN).map((i) => (connected && settings ? i : { ...i, off: "Not connected" }));
   return (
     <div className="home">
       <h1>
