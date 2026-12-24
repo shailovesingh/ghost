@@ -21,6 +21,30 @@ def ops_hash(tool: str, ops: Sequence[str]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+# A request with more lines than this is something to read (a document): it gets longer (9a).
+LONG_LINES = 40
+LONG_SECONDS = 600.0
+
+
+def wait_seconds(request: ApprovalRequest, short: float, long: float = LONG_SECONDS) -> float:
+    """How long the owner has for this question. No answer still means no."""
+    return long if len(request.ops) > LONG_LINES else short
+
+
+_DOCUMENT_TOOLS = ("fs.write_text", "fs.overwrite_text")
+
+
+def reminder(request: ApprovalRequest) -> list[str]:
+    """For a question so long that its first lines have scrolled away: those lines again (the
+    warning, if any, and which file), to be shown next to where the answer is given (A180)."""
+    if request.tool not in _DOCUMENT_TOOLS or len(request.ops) <= LONG_LINES:
+        return []
+    for i, line in enumerate(request.ops):
+        if not line.startswith("WARNING: "):
+            return list(request.ops[: i + 1])
+    return []
+
+
 def printable(text: str) -> str:
     """Escape everything a terminal could interpret (ESC, CR, bidi overrides, ...).
 
@@ -82,6 +106,7 @@ class CliApprover:
         stdin: TextIO | None = None,
         out: TextIO | None = None,
         timeout: float = 120.0,
+        long_timeout: float = LONG_SECONDS,
         is_tty: Callable[[], bool] | None = None,
         cancel: CancelToken | None = None,
         flush: Callable[[], None] | None = None,
@@ -90,6 +115,7 @@ class CliApprover:
         self._stdin = stdin
         self._out = out
         self._timeout = timeout
+        self._long = long_timeout
         self._is_console = is_tty or stdin_is_console
         self._cancel = cancel
 
@@ -112,10 +138,11 @@ class CliApprover:
         for op in request.ops:
             print(f"  {printable(op)}", file=out)
         count = request.operations or len(request.ops)
+        seconds = wait_seconds(request, self._timeout, self._long)
+        for line in reminder(request):
+            print(f"Again: {printable(line)}", file=out)
         question = f"Approve all {count} operations?" if count > 1 else "Approve?"
-        print(
-            f"{question} [y/N] (auto-deny in {self._timeout:.0f}s): ", end="", file=out, flush=True
-        )
+        print(f"{question} [y/N] (auto-deny in {seconds:.0f}s): ", end="", file=out, flush=True)
         try:
             # After the prompt is on screen and before we listen: anything typed earlier was
             # not an answer to this question. If it can't be discarded, nothing is approved.
@@ -133,7 +160,7 @@ class CliApprover:
 
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
-        end = time.monotonic() + self._timeout
+        end = time.monotonic() + seconds
         try:
             while reader.is_alive():
                 if self._cancel is not None and self._cancel.cancelled:

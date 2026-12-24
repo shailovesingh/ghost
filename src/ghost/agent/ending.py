@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 
 from ghost.agent.record import TASK_END, ActionRecord, TaskResult, format_actions
@@ -23,6 +24,10 @@ _NOT_KEPT = "(the text is not kept in the history)"
 SUMMARY_NOT_KEPT = (
     "(not kept: this task read file, page or window content or proposed a preference)"
 )
+# Tools whose arguments hold the text of a file, which may come from a private one (A168)
+_TEXT_TOOLS = ("fs.write_text", "fs.overwrite_text")
+# only a path that comes first is kept: anchored, so nothing inside the text can pass for it
+_FIRST_PATH = re.compile(r'\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")')
 # These never returned data to the model: the call was refused or not run.
 _NO_DATA = frozenset({"denied", "invalid", "skipped"})
 
@@ -77,6 +82,24 @@ def may_hold_content(registry: ToolRegistry, actions: list[ActionRecord]) -> boo
     return False
 
 
+def _for_history(registry: ToolRegistry, a: ActionRecord) -> ActionRecord:
+    """The action line as the history may keep it. The text of a `memory.remember` call is left
+    out: it is a preference only if the owner said yes, and a denied or refused proposal must leave
+    no trace (D50). Of a call that writes a file, or of a tool Ghost does not know, only the path
+    is kept (A168): the arguments may be cut or not JSON, so what cannot be read is dropped."""
+    if a.tool == "memory.remember":
+        return a.model_copy(update={"args": _NOT_KEPT})
+    if a.tool not in _TEXT_TOOLS and registry.get(a.tool) is not None:
+        return a
+    path = _FIRST_PATH.match(a.args)
+    update: dict[str, object] = {
+        "args": f'{{"path": {path[1]}}} {_NOT_KEPT}' if path else _NOT_KEPT
+    }
+    if a.status == "invalid":  # the message names the keys, which the model chose
+        update["error"] = "invalid arguments"
+    return a.model_copy(update=update)
+
+
 def remember(
     memory: MemoryStore | None,
     registry: ToolRegistry,
@@ -94,12 +117,7 @@ def remember(
     about the task: it is logged and noted in the report."""
     if memory is None or result.resumable:  # off, or the task can still be continued
         return result
-    # The text of a `memory.remember` call is left out: it is a preference only if the owner said
-    # yes, and a denied or refused proposal must leave no trace (D50).
-    actions = [
-        a.model_copy(update={"args": _NOT_KEPT}) if a.tool == "memory.remember" else a
-        for a in result.actions
-    ]
+    actions = [_for_history(registry, a) for a in result.actions]
     try:
         memory.add_history(
             task_id=task_id,

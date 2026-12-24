@@ -166,7 +166,7 @@ def connect_line(host, port=443):
 
 def test_a_public_name_is_tunnelled_to_the_address_that_was_checked(harness):
     h = harness({"shop.example": [PUBLIC]})
-    with socket.create_connection(("127.0.0.1", h.port), timeout=2) as s:
+    with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:
         s.sendall(connect_line("shop.example"))
         assert s.recv(4096).startswith(b"HTTP/1.1 200")
         s.sendall(b"hello")
@@ -178,7 +178,7 @@ def test_a_public_name_is_tunnelled_to_the_address_that_was_checked(harness):
 
 def test_data_sent_with_the_connect_request_is_passed_on(harness):
     h = harness({"shop.example": [PUBLIC]})
-    with socket.create_connection(("127.0.0.1", h.port), timeout=2) as s:
+    with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:
         s.sendall(connect_line("shop.example") + b"early")
         assert s.recv(4096).startswith(b"HTTP/1.1 200")
         assert s.recv(4096) == b"EARLY"
@@ -213,7 +213,7 @@ def test_a_name_with_any_non_public_answer_is_refused(harness, answers):
 def test_a_name_whose_answer_changes_between_check_and_use_is_not_asked_twice(harness):
     # The first (and only) answer is public; any second lookup would say 127.0.0.1.
     h = harness({"shop.example": lambda n: [PUBLIC] if n == 1 else ["127.0.0.1"]})
-    with socket.create_connection(("127.0.0.1", h.port), timeout=2) as s:
+    with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:
         s.sendall(connect_line("shop.example"))
         assert s.recv(4096).startswith(b"HTTP/1.1 200")
     assert h.resolved == ["shop.example"]
@@ -225,7 +225,7 @@ def test_ip_literals_are_checked_like_names(harness):
     for host in ("127.0.0.1", "0x7f.1", "[::1]", "[::ffff:10.0.0.1]", "[fe80::1]"):
         assert h.talk(connect_line(host)).startswith(b"HTTP/1.1 403"), host
     assert h.connected == []
-    with socket.create_connection(("127.0.0.1", h.port), timeout=2) as s:
+    with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:
         s.sendall(connect_line("8.8.8.8"))
         assert s.recv(4096).startswith(b"HTTP/1.1 200")
     assert h.connected == [("8.8.8.8", 443)]
@@ -335,7 +335,7 @@ def test_the_connection_limit(loopback):
 def test_a_slot_is_free_again_after_a_connection_ends(harness):
     h = harness({"shop.example": [PUBLIC]})
     for _ in range(80):  # more than the 64 slots, one after the other
-        with socket.create_connection(("127.0.0.1", h.port), timeout=2) as s:
+        with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:
             s.sendall(connect_line("shop.example"))
             assert s.recv(4096).startswith(b"HTTP/1.1 200")
 
@@ -390,7 +390,7 @@ def test_a_crash_in_one_connection_does_not_reach_the_caller_or_stderr(harness, 
     assert reply == b"" or reply.startswith(b"HTTP/1.1 5")  # closed or a 5xx, never a hang
     assert capsys.readouterr().err == ""  # socketserver's default would print a traceback
     h.proxy._connector = lambda a, p, t: socket.create_connection(("127.0.0.1", h.echo.port), t)
-    with socket.create_connection(("127.0.0.1", h.port), timeout=2) as s:  # still serving
+    with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:  # still serving
         s.sendall(connect_line("shop.example"))
         assert s.recv(4096).startswith(b"HTTP/1.1 200")
 

@@ -470,7 +470,10 @@ time { font-size: 12px; color: var(--faint); }
 .setting + .setting { border-top: 1px solid var(--line); }
 .setting dd { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; text-align: right; color: var(--mute); overflow-wrap: anywhere; }
 .paths { display: grid; gap: 6px; }
-.paths li { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.paths li { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.folders form, .folders .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.folders .confirm p { flex-basis: 100%; overflow-wrap: anywhere; }
+.folders input { flex: 1; min-width: 200px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: inherit; font: inherit; }
 .paths .icon { width: 16px; height: 16px; }
 .badge { padding: 2px 10px; border-radius: 20px; font-size: 13px; font-weight: 500; background: var(--raise-2); color: var(--mute); }
 .badge-on { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }

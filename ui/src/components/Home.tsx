@@ -21,6 +21,9 @@ const UNKNOWN: Settings = {
   desktop_apps: [],
   browser: false,
   vision: false,
+  folders: [],
+  folder_notes: [],
+  quick_folders: [],
 };
 
 /** Suggestions that fit what this Ghost may really do. */

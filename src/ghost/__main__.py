@@ -15,15 +15,15 @@ from typing import TYPE_CHECKING, TextIO
 
 from pydantic import ValidationError
 
-from ghost import __version__
+from ghost import __version__, folders
 from ghost.config import Settings, get_settings
 from ghost.executor import CancelToken, Executor
 from ghost.log import setup_logging
-from ghost.platform import STOP_KEY, register_stop_hotkey
-from ghost.security.approval import Approver, CliApprover, printable
+from ghost.platform import KNOWN_FOLDER_NAMES, STOP_KEY, register_stop_hotkey
+from ghost.security.approval import Approver, CliApprover, make_request, printable
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
-from ghost.tools.base import Observation
+from ghost.tools.base import Observation, RiskTier
 from ghost.tools.system import system_info
 
 if TYPE_CHECKING:
@@ -33,7 +33,8 @@ log = logging.getLogger("ghost")
 
 
 def _info(settings: Settings, as_json: bool) -> int:
-    info = system_info(settings.allowed_roots)
+    roots, folder_notes = folders.effective(settings)
+    info = system_info([path for path, _ in roots])
     report = {
         "ghost_version": __version__,
         "system": info.model_dump(mode="json"),
@@ -46,7 +47,8 @@ def _info(settings: Settings, as_json: bool) -> int:
             # Never print the key itself, only whether it is configured.
             "groq_api_key": "set" if settings.groq_api_key else "not set",
             "data_dir": str(settings.data_dir),
-            "allowed_roots": [str(p) for p in settings.allowed_roots],
+            "allowed_roots": [str(p) for p, _ in roots],
+            "folder_notes": folder_notes,
             "desktop_apps": settings.desktop_apps,
             "browser": settings.browser,
             "vision": settings.vision,
@@ -78,6 +80,8 @@ def _info(settings: Settings, as_json: bool) -> int:
     print(f"  API key:   {c['groq_api_key']}")
     print(f"  Data dir:  {c['data_dir']}")
     print(f"  Allowed:   {', '.join(c['allowed_roots']) or '(none)'}")
+    for note in c["folder_notes"]:
+        print(f"  Note:      {printable(note)}")
     print(f"  Desktop apps: {', '.join(c['desktop_apps']) or '(none: no desktop input)'}")
     print(f"  Browser:   {'on (GHOST_BROWSER)' if c['browser'] else 'off'}")
     vision = f"on (GHOST_VISION, model {c['vision_model']})" if c["vision"] else "off"
@@ -373,11 +377,15 @@ def _agent(
     for stream in (sys.stdout, sys.stderr):  # file names can hold characters a console lacks
         with suppress(AttributeError, ValueError):
             stream.reconfigure(errors="replace")  # type: ignore[union-attr]
-    if not settings.allowed_roots and not settings.browser:
+    roots, folder_notes = folders.effective(settings)
+    for note in folder_notes:
+        print(f"Note: {printable(note)}", file=sys.stderr)
+    if not roots and not settings.browser:
         print(
-            "GHOST_ALLOWED_ROOTS is empty, so the agent could not touch any file. "
-            'Set it first, for example GHOST_ALLOWED_ROOTS=["C:/Users/you/scratch"], '
-            "or turn the browser on with GHOST_BROWSER=true.",
+            "GHOST_ALLOWED_ROOTS is empty and no folder was added, so the agent could not touch "
+            "any file. Add one with `ghost folders add <path>`, set "
+            'GHOST_ALLOWED_ROOTS=["C:/Users/you/scratch"], or turn the browser on with '
+            "GHOST_BROWSER=true.",
             file=sys.stderr,
         )
         return None
@@ -432,7 +440,10 @@ def _task_store(settings: Settings):  # -> TaskStore, or None after printing why
 
 def _forget_expired(store) -> None:  # type: ignore[no-untyped-def]
     """Delete the saved tasks past their retention (D35): their whole folders. No LangGraph and no
-    file written by a box is opened for it."""
+    file written by a box is opened for it. Old versions of replaced files go after as long."""
+    from ghost import undo
+
+    undo.expire(store.data_dir)
     expired = store.expired()
     if expired:
         from ghost.agent.store import forget_tasks
@@ -543,6 +554,7 @@ def _ui(settings: Settings, secret: str, open_browser: bool) -> int:
         if setup is None:
             return None
         llm, registry, executor, _ = setup
+        _forget_expired(store)
         with _stop_key(cancel):  # Ctrl+Alt+End stops it from any program
             try:
                 return _run_task(spawn, task, llm, executor, registry, settings, store, out=out)
@@ -649,26 +661,85 @@ def _tasks(settings: Settings) -> int:
     return 0
 
 
+def _folders(settings: Settings, secret: str, args: argparse.Namespace) -> int:
+    """`ghost folders`: list, add (asked, like a tool call) and remove. No tool does this (D64)."""
+    audit = AuditLog(settings.data_dir / "ghost.db", [secret])
+    try:
+        if args.folders_command == "add":
+            real = folders.resolve_new(settings, args.path)
+            answer = CliApprover().ask(
+                make_request(
+                    "folders.add",
+                    RiskTier.R3,
+                    [
+                        f"let Ghost use the folder {real}",
+                        "Ghost can then list it without asking; reading and changing files in it "
+                        "is still asked",
+                    ],
+                )
+            )
+            if not answer.approved:
+                return 3
+            print(f"Added {printable(str(folders.add(settings, str(real), audit, caller='cli')))}")
+        elif args.folders_command == "remove":
+            print(f"Removed {printable(folders.remove(settings, args.path, audit, caller='cli'))}")
+        else:
+            roots, notes = folders.effective(settings)
+            for path, source in roots:
+                where = "GHOST_ALLOWED_ROOTS (.env)" if source == "env" else "added by you"
+                print(f"{printable(str(path))}  ({where})")
+            if not roots:
+                names = "|".join(KNOWN_FOLDER_NAMES)
+                print(f"No folders. Add one with: ghost folders add <path|{names}>")
+            for note in notes:
+                print(f"Note: {printable(note)}", file=sys.stderr)
+    except folders.FolderError as e:
+        print(printable(str(e)), file=sys.stderr)
+        return 1
+    return 0
+
+
 def _forget(settings: Settings, ids: list[str], everything: bool) -> int:
-    from ghost.agent.store import forget_tasks
-    from ghost.security.approval import printable
+    from ghost import undo
+    from ghost.agent.store import forget_tasks, valid_id
 
     store = _task_store(settings)
     if store is None:
         return 2
     if everything:
         ids = [r.task_id for r in store.all()]
+        ids += [i for i in undo.tasks_with_backups(settings.data_dir) if i not in ids]
     elif not ids:
         print("Name a task id, or use --all.", file=sys.stderr)
         return 2
     done = forget_tasks(store, ids)
     print(f"Deleted {len(done)} saved task(s).")
-    skipped = [i for i in ids if i not in done]
+    # a finished task has no saved state, but may have kept old versions of files it replaced
+    kept = [
+        i
+        for i in ids
+        if i not in done
+        and (i == "cli" or (valid_id(i) and store.get(i) is None))
+        and undo.forget(settings.data_dir, i)
+    ]
+    if kept:
+        print(f"Deleted the kept old versions of files for {len(kept)} finished task(s).")
+    # A175: a backup that is still there holds the old text: never report it as deleted
+    left = [i for i in ids if i in undo.tasks_with_backups(settings.data_dir) and not store.get(i)]
+    if left:
+        names = ", ".join(printable(i[:40]) for i in left)
+        print(
+            f"COULD NOT delete the kept old versions of files of: {names}. They still hold the "
+            f"old text in {printable(str(settings.data_dir / 'undo'))}. Close what has them open "
+            "and run this again.",
+            file=sys.stderr,
+        )
+    skipped = [i for i in ids if i not in done and i not in kept and i not in left]
     if skipped:
         names = ", ".join(printable(i[:40]) for i in skipped)
         print(f"Not deleted (unknown id, or running now): {names}", file=sys.stderr)
         return 1
-    return 0
+    return 1 if left else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -713,6 +784,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     hist_forget = hist_sub.add_parser("forget", help="delete history entries for good")
     hist_forget.add_argument("id", type=int, nargs="?", help="the entry number")
     hist_forget.add_argument("--all", action="store_true", help="delete every entry")
+    fold = sub.add_parser("folders", help="the folders Ghost may use: list, add, remove")
+    fold_sub = fold.add_subparsers(dest="folders_command")
+    fold_add = fold_sub.add_parser("add", help="add a folder (you are asked to approve it)")
+    fold_add.add_argument("path", help=f"a folder path, or one of {', '.join(KNOWN_FOLDER_NAMES)}")
+    fold_sub.add_parser("remove", help="remove a folder you added").add_argument("path")
     sub.add_parser(
         "sandbox-check", help="start the box and show what it can and cannot do (Windows)"
     )
@@ -747,6 +823,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _forget(settings, args.task_ids, args.all)
     if args.command == "ui":
         return _ui(settings, secret, not args.no_browser)
+    if args.command == "folders":
+        return _folders(settings, secret, args)
     if args.command == "memory":
         return _memory(settings, secret, args)
     if args.command == "history":

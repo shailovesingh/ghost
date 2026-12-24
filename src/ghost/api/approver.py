@@ -1,8 +1,9 @@
 """An approver that asks in the UI page instead of on the console (decision D47).
 
-Same contract as `CliApprover`: one question at a time, 120 s and then a deny that says nobody
-answered (`unattended`), Stop (the cancel token) ends the wait, and an answer counts only for the
-hash of what was shown. The page's answer is accepted for the one open request, once; a stale,
+Same contract as `CliApprover`: one question at a time, 120 s (600 s for a long one) and then a
+deny that says nobody answered (`unattended`), Stop (the cancel token) ends the wait, and an answer
+counts only for the hash of what was shown. The page's
+answer is accepted for the one open request, once; a stale,
 second or wrong one is refused.
 """
 
@@ -16,7 +17,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from ghost.security.approval import ApprovalRequest, ApprovalResult
+from ghost.security.approval import (
+    LONG_SECONDS,
+    ApprovalRequest,
+    ApprovalResult,
+    wait_seconds,
+)
 from ghost.tools.base import CancelToken
 
 log = logging.getLogger("ghost.ui")
@@ -46,22 +52,27 @@ class WebApprover:
         on_close: Callable[[str, str], None],
         *,
         timeout: float = TIMEOUT,
+        long_timeout: float = LONG_SECONDS,
     ) -> None:
         self._cancel, self._on_open, self._on_close = cancel, on_open, on_close
-        self._timeout = timeout
+        self._timeout, self._long = timeout, long_timeout
         self._lock = threading.Lock()
         self._open: _Open | None = None
+
+    def seconds_for(self, request: ApprovalRequest) -> float:
+        return wait_seconds(request, self._timeout, self._long)
 
     # -- the task's side ----------------------------------------------------------------
 
     def ask(self, request: ApprovalRequest) -> ApprovalResult:
-        opened = _Open(request, secrets.token_hex(8), time.monotonic() + self._timeout)
+        seconds = self.seconds_for(request)
+        opened = _Open(request, secrets.token_hex(8), time.monotonic() + seconds)
         with self._lock:
             if self._open is not None:  # the graph asks one question at a time: never expected
                 return ApprovalResult(False, request.ops_hash, "another question is open")
             self._open = opened
         try:
-            self._on_open(request, opened.id, self._timeout)
+            self._on_open(request, opened.id, seconds)
             while not opened.event.wait(_SLICE):
                 if self._cancel.cancelled:
                     self._resolve(opened, ApprovalResult(False, request.ops_hash, "cancelled"))

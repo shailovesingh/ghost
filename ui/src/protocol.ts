@@ -11,6 +11,14 @@ export interface Settings {
   desktop_apps: string[];
   browser: boolean;
   vision: boolean;
+  folders: Folder[];
+  folder_notes: string[];
+  quick_folders: string[];
+}
+
+export interface Folder {
+  path: string;
+  source: string; // "env" (.env) or "added" (by you)
 }
 
 export interface ActionLine {
@@ -30,10 +38,13 @@ export type ServerMessage =
       risk: string;
       source: string;
       lines: string[];
+      reminder: string[];
       operations: number;
       ops_hash: string;
       seconds_left: number;
+      total_seconds: number;
     }
+  | { type: "folder_pending"; id: string; path: string }
   | { type: "approval_closed"; id: string; reason: string }
   | {
       type: "result";
@@ -51,7 +62,10 @@ export type ClientMessage =
   | { type: "hello"; token: string }
   | { type: "start"; task: string }
   | { type: "answer"; id: string; ops_hash: string; approve: boolean }
-  | { type: "stop" };
+  | { type: "stop" }
+  | { type: "folder_add"; path: string }
+  | { type: "folder_confirm"; id: string }
+  | { type: "folder_remove"; path: string };
 
 type Obj = Record<string, unknown>;
 
@@ -70,7 +84,11 @@ function isSettings(v: unknown): v is Settings {
     isStrList(v.allowed_roots) &&
     isStrList(v.desktop_apps) &&
     typeof v.browser === "boolean" &&
-    typeof v.vision === "boolean"
+    typeof v.vision === "boolean" &&
+    Array.isArray(v.folders) &&
+    v.folders.every((f) => isObj(f) && isStr(f.path) && isStr(f.source)) &&
+    isStrList(v.folder_notes) &&
+    isStrList(v.quick_folders)
   );
 }
 
@@ -100,9 +118,11 @@ export function parseServerMessage(text: string): ServerMessage | null {
         isStr(v.risk) &&
         isStr(v.source) &&
         isStrList(v.lines) &&
+        isStrList(v.reminder) &&
         isNum(v.operations) &&
         isStr(v.ops_hash) &&
-        isNum(v.seconds_left)
+        isNum(v.seconds_left) &&
+        isNum(v.total_seconds)
         ? {
             type: "approval",
             id: v.id,
@@ -110,11 +130,15 @@ export function parseServerMessage(text: string): ServerMessage | null {
             risk: v.risk,
             source: v.source,
             lines: v.lines,
+            reminder: v.reminder,
             operations: v.operations,
             ops_hash: v.ops_hash,
             seconds_left: v.seconds_left,
+            total_seconds: v.total_seconds,
           }
         : null;
+    case "folder_pending":
+      return isStr(v.id) && isStr(v.path) ? { type: "folder_pending", id: v.id, path: v.path } : null;
     case "approval_closed":
       return isStr(v.id) && isStr(v.reason)
         ? { type: "approval_closed", id: v.id, reason: v.reason }

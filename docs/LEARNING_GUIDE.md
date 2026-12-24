@@ -334,6 +334,19 @@ In the in-process loop the numbers of calls come from trusted code. In the box t
 ### 2.62 Reading a file the untrusted side wrote *(built: Phase 8b, A156)*
 `ghost tasks` and `ghost forget` never open a file the box wrote: the list is the host's own `index.db`, and forgetting is "overwrite each file with zeros, then delete the folder". On a resume the host does open the box's `tasks.db`, so it opens it **defensively**: `trusted_schema` off (no function named in the file's own schema may run), SQLite's defensive mode (no writes to its own internals, Python 3.12+), and a refusal of any file whose schema holds a trigger, a view or a table other than LangGraph's two. The reason: a box could add `BEFORE DELETE ... RAISE(IGNORE)`, and a later delete would silently do nothing. Plain SQLite in Python has no extension loading and no custom functions, so this is depth, not the only wall.
 
+### 2.63 Atomic replace *(built: Phase 9a)*
+Writing over a file in place can leave half a file if the process dies. Ghost writes a new file beside the target, flushes it to disk and calls `os.replace`, which on the same volume swaps the name in one step: a reader sees the old file or the new one. The price, measured on Windows: it is a new file, so it has the folder's permissions, not the old file's extra ones, is not hidden, has no NTFS streams, and other hard links still point to the old text.
+
+On Windows Ghost also holds a handle on the temporary file while it compares and replaces: Windows then refuses to rename any folder above it, so nobody can swap in a junction that would send the new text somewhere else, and the handle says afterwards where the file really is (A167).
+
+### 2.64 An approval bound to the file's content *(built: Phase 9a)*
+The prompt holds the old file's SHA-256. After your yes the executor builds the prompt again and compares hashes (it always did, for paths). So if you edit the file while the question is open, the hash differs and nothing is written. No lock and no extra code: put what must not change into what is approved.
+
+A limit of work, not only of size, goes with it: comparing two texts line by line (`difflib`) is quadratic when lines repeat, and building a prompt cannot be stopped. Above 2,000 lines on either side Ghost only counts the lines that differ (A170). Real control characters are shown escaped, so the prompt also says how many there are (A179), and after a long text the file name and warning are repeated next to the question (A180).
+
+### 2.65 Known folders *(built: Phase 9a)*
+"Documents" is not always `%USERPROFILE%\Documents`: OneDrive can move it. `SHGetKnownFolderPath` asks Windows where it is now. Ghost asks with `KF_FLAG_DONT_VERIFY`, so it gets the place even if the folder is missing (without the flag a missing folder is an error).
+
 ### 2.56 Fail closed, not open *(built: D60)*
 If the box cannot start (a missing copy, a refused profile, an old Windows), what should `ghost do` do? Falling back to the old in-process loop would be convenient and would leave the owner believing they are protected. Ghost fails **closed**: it prints why, says that `GHOST_SANDBOX=false` runs the loop in the process, and does not run the task. The same reasoning is behind "on by default": a protection that is off by default sits unused. On Linux, where there is no box yet, the setting is ignored with one printed line, so nobody is misled.
 
@@ -576,7 +589,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 ### `tests/helpers/target_window.py` and `tests/fake_desktop.py` *(Phase 1b)*
 `open_dialog.py`: a Ghost-owned process that shows the standard Open or Save dialog (`open|save` argument) on an empty folder (for the address-bar and file-dialog tests); nothing is ever typed into it. `target_window.py`: a Ghost-owned Win32 window written with ctypes (a multi-line EDIT, a BUTTON that appends " [pressed]" to the title, a password EDIT; it closes itself after three minutes). The `-m desktop` tests start it as a subprocess with a unique title and kill it by pid; they never touch any other window. `fake_desktop.py`: an in-memory `DesktopAdapter` for the platform-neutral tests.
 
-### `tests/`: 2781 tests (1 skipped) by default (Phase 8b fix round 1), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 9 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
+### `tests/`: 3061 tests (2 skipped) by default (Phase 9a; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 9 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
 - `conftest.py`: an **autouse fixture** that removes every `GHOST_*`/`GROQ_*` variable and runs each test from an empty temp directory. Tests can't accidentally depend on your real `.env` or machine settings. **Test isolation** is a concept worth mentioning. Phase 1a adds an `env` fixture (allowed root, outside dir, data dir, audit log, `FakeApprover`, executor, all inside `tmp_path`, so the real folders are never touched).
 - `test_config.py`: defaults, fail-fast validation, case-insensitive log level, secret never leaks, allowed-root validation.
 - `test_log.py`: valid JSON, extra fields, redaction in message *and* extras, tracebacks.
@@ -594,6 +607,16 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - *(3)* `fake_llm.py`: a scripted `ChatModel` (replies in order, records what it was sent). `test_agent_loop.py` (74): the loop with it, every limit, repeat and denial handling, finish evidence, every `tool_call_id` answered, cancel, timeouts. `test_agent_security.py` (65): a **hijacked model** tries everything (unoffered tools, paths outside the roots, unlisted apps, the shell) through the real executor, plus a policy table by caller. `test_agent_messages.py` (22), `test_llm.py` (48, fake HTTP transport: every error kind, retries, redaction, no redirects, env hidden), `test_llm_live.py` (marker `llm`, real API, both passed once on 2026-12-18). The autouse fixture now also **blocks `socket.connect`**, so a test that reaches for the network fails.
 - *(4)* `test_executor_halves.py` (15): `prepare` changes nothing, a held token is taken once and a forged one gets nothing, the policy is decided again in `commit`, a cut-off prompt is audited as `cancelled`, an old audit database is migrated. `test_agent_resume.py` (~50): stop and resume, counters/denials/repeat memory/D29 mark continue, endings that are not resumable, provider change refused, a prompt that nobody answered, forged state (a forged "yes", forged arguments or token, a cut-off blob, a pickle that is never loaded), calls cut off before and after the move, `forget`, expiry, no leftover text in the database files after the end. `test_agent_kill.py` (7), `test_agent_kill_sweep.py` (1), `test_agent_kill_slow.py` (7: a disk where every save takes 0.5 s, and an older `tasks.db` put back after the move) and `test_agent_kill_sweep_slow.py` (1; each file 20-50 s, run at the same time) with `tests/kill_case.py` and `tests/helpers/agent_child.py`: **real processes killed with `os._exit`** at six points and at every saved step; checks that no source was moved twice and no move happened without its prompt. `test_agent_stop.py`: Stop during a model request and during a prompt returns in under 2 s. `test_agent_isolation.py`: only `graph.py` imports LangGraph, no LangChain, and the local-listener tracing proof. `test_cli_tasks.py`, `test_hotkey.py` (the real hotkey test is `-m desktop`).
 - *(1b)* `test_desktop_live.py` (**opt-in**, `pytest -m desktop`): list, tree, set value, type (syntax characters arrive literally; longer than one chunk), invoke, click, an occluded click, focus, password redaction, monitor and window screenshots at physical size, a vanished window, and the common Open and Save dialogs (every part of them denied before any prompt; the approver says no, so a regression could not type).
+
+### Phase 9a: write files, choose folders *(built: D62-D64; implemented, awaiting review)*
+- `tools/filesystem.py` (changed): `fs.write_text` and `fs.overwrite_text`. Why two: a tool has one fixed risk tier, and replacing is worse than creating. How: `describe` builds the whole prompt (and for a replacement reads the old file with the same checks as the write); the run creates with `open(..., "xb")` or writes beside and `os.replace`s; `verify` reads back. Trade-off: the prompt for a long text is long.
+- `src/ghost/undo.py` (**new**): keeps the old bytes and a small record per replacement; expiry after 7 days; `ghost forget`. Separate from the tools so that 9e's Undo has one place to read.
+- `src/ghost/folders.py` (**new**): the added folders. Why its own module: the console and the page both use it and no tool may. Every entry is judged again at load, so a hand-edited file cannot give more than the command can. Trade-off: no lock between two writers.
+- `security/paths.py` (changed): the places and names that run by themselves, for writes and moves only.
+- `executor.py` (changed): roots come from `folders.effective`; a `describe` that cannot show its target ends the call before any question: an ordinary mistake (already there, not there, not text) is an `error` that starts with `not run: `, a security refusal is a denial (A169). The approved lines are handed to the tool (`ToolContext.approved`), which replaces only the version they name (A173).
+- `llm.py`, `agent/graph.py`, `agent/messages.py` (changed): longer answers within the minute limit; a cut-off tool call runs nothing; the newest call's long arguments are shortened when the request would not fit; schema `title` keys are dropped to save tokens.
+- `api/`, `ui/` (changed): three folder messages and one answer, the countdown from the server.
+- `tests/test_write_files.py`, `tests/test_folders.py` (**new**).
 
 ---
 
@@ -871,6 +894,21 @@ A: If the box cannot start, running the task in-process would be the convenient 
 
 **Q: What did you have to get right that was not obvious?** *(built)*
 A: Three things I measured instead of assuming. An AppContainer process will not start without a `LOCALAPPDATA` variable in its environment (error 203). A file you *move* into a folder keeps its old permissions, so `tasks.db` is copied and the grant is put on an empty folder first, so every file inherits it. And a file the box can write is a file the host reads (for `ghost tasks` and the resume checks), so it is untrusted data on the host as well. I also made the test for each wall prove it could fail: every refusal in `ghost sandbox-check` has a control outside the box that succeeds.
+
+**Q: How does your agent write files safely?** *(built)*
+A: Creating and replacing are separate tools with different risk tiers. You see every line before it happens; for a replacement also the diff, and the old version is kept. The approval includes the old file's hash, so a file that changed meanwhile is refused. The write goes to a temporary file and is swapped in atomically, then read back and compared.
+
+**Q: What did a review of the writing tools find?** *(built: A167-A169)*
+A: A folder swapped for a junction just before the replacement could send it outside the allowed folders: fixed with the handle that moves already use. The history kept the first characters of the written text: now only the path. Ordinary mistakes were recorded as security denials: now errors, marked "not run" so the red-team checker knows nothing happened.
+
+**Q: Why is there a limit on the diff, when the file size is already limited?** *(built: A170)*
+A: Because the cost is not linear in the size: a 925 KB file of repeated short lines took 92 seconds to compare, twice per approval, and Stop was not seen meanwhile. The limit is on the number of lines, chosen by measuring the worst case (a quarter of a second at 2,000); above it the prompt gives counts and the whole new text.
+
+**Q: Can the agent give itself access to more folders?** *(built)*
+A: No. No tool does it, the list lives in Ghost's data folder which every tool refuses, and a test attacks exactly that with a model that obeys injected instructions. Only the console (which needs a real terminal) and the local page (two steps) change it, and the list is judged again every time it is read.
+
+**Q: What did raising the answer length cost?** *(built)*
+A: The free plan counts tokens per minute, and a large prompt plus a 4,096-token answer would pass it. So the answer asked for shrinks as the prompt grows. An answer cut off in the middle of a tool call is never run.
 
 **Q: How did you use AI tools to build this?**
 A: Answer honestly, for example: *"I used Claude Code as a pair programmer. I set the requirements and reviewed and approved the architecture, which was planned and documented before any code. Every phase has a review stop where I go through the code and tests. I can explain any module and the trade-offs behind it."* Then prove it by explaining something in depth. The honesty plus depth combination is strong; claiming you typed every line is not.

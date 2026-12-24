@@ -14,9 +14,11 @@ export interface Approval {
   risk: string;
   source: string;
   lines: string[];
+  reminder: string[]; // the first lines of a long request, repeated by the buttons
   operations: number;
   opsHash: string;
   deadline: number; // Date.now() value at which the server denies it
+  totalSeconds: number; // how long the question had when it was asked
 }
 
 export type StepState = "running" | "ok" | "warn" | "bad" | "denied";
@@ -62,6 +64,7 @@ export interface State {
   tasks: Task[];
   selected: number | null; // null: the start screen
   view: "work" | "settings";
+  pendingFolder: { id: string; path: string } | null; // resolved by the server, not yet added
 }
 
 export type Action =
@@ -72,7 +75,8 @@ export type Action =
   | { type: "stopping" }
   | { type: "select"; id: number | null }
   | { type: "settings" }
-  | { type: "dismiss" };
+  | { type: "dismiss" }
+  | { type: "forgetFolder" };
 
 const MAX_LOG = 2000; // lines kept for one task
 
@@ -86,6 +90,7 @@ export function initialState(token: string | null): State {
     tasks: [],
     selected: null,
     view: "work",
+    pendingFolder: null,
   };
 }
 
@@ -169,7 +174,7 @@ function patch(s: State, change: (t: Task) => Task): State {
 function receive(s: State, msg: ServerMessage, now: number): State {
   switch (msg.type) {
     case "status": {
-      const next = { ...s, settings: msg.settings, running: msg.running };
+      const next = { ...s, settings: msg.settings, running: msg.running, pendingFolder: null };
       if (msg.running && !activeTask(s)) {
         // this page connected while a task was already running
         const t = newTask(s.tasks.length, "Task started from another window", now);
@@ -182,12 +187,12 @@ function receive(s: State, msg: ServerMessage, now: number): State {
     case "step":
       return patch(s, (t) => readLine(t, msg.line, now));
     case "approval": {
-      const { type: _, ops_hash, seconds_left, ...rest } = msg;
-      const approval = { ...rest, opsHash: ops_hash, deadline: now + seconds_left * 1000 };
+      const { type: _, ops_hash, seconds_left, total_seconds, ...rest } = msg;
+      const approval = { ...rest, opsHash: ops_hash, deadline: now + seconds_left * 1000, totalSeconds: total_seconds };
       const t = activeTask(s);
       if (!t) return s;
       const key = (t.items.at(-1)?.key ?? 0) + 1;
-      // A question has two minutes: bring it to the front, whatever page is open.
+      // A question has a time limit: bring it to the front, whatever page is open.
       return {
         ...patch(s, () => ({ ...t, items: [...t.items, { kind: "approval", key, at: now, approval, closed: null }] })),
         selected: t.id,
@@ -201,8 +206,10 @@ function receive(s: State, msg: ServerMessage, now: number): State {
       }));
     case "result":
       return patch(s, (t) => ({ ...t, items: closeAll(t.items, "cancelled"), result: msg, endedAt: now }));
+    case "folder_pending":
+      return { ...s, pendingFolder: { id: msg.id, path: msg.path }, notice: "" };
     case "notice":
-      return { ...s, notice: msg.text };
+      return { ...s, notice: msg.text, pendingFolder: null };
   }
 }
 
@@ -231,6 +238,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, view: "settings" };
     case "dismiss":
       return { ...s, notice: "" };
+    case "forgetFolder":
+      return { ...s, pendingFolder: null };
   }
 }
 

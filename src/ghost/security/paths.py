@@ -17,15 +17,19 @@ import re
 import stat
 import unicodedata
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from fnmatch import fnmatch
 from functools import lru_cache
 from pathlib import Path
 
 import ghost
+from ghost.platform import known_folder
 
 __all__ = [
     "PathDenied",
     "PathNotFound",
+    "autorun_places",
+    "check_raw",
     "confirm_final",
     "credential_dirs",
     "is_link_like",
@@ -61,6 +65,8 @@ _BAD_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 _DENIED_DIR_NAMES = {".ssh", ".aws", ".gnupg"}
 # File names that are secrets wherever they appear (lower-case fnmatch patterns).
 _DENIED_FILE_PATTERNS = (".env", "id_rsa*", "id_ed25519*", "*.pem", "*.key", "*.kdbx")
+# File names Windows reads or runs by itself: never written, moved or moved onto.
+_AUTORUN_NAMES = {"desktop.ini", "autorun.inf"}
 
 
 def is_link_like(st: os.stat_result) -> bool:
@@ -111,7 +117,21 @@ def credential_dirs() -> list[Path]:
     return dirs
 
 
-def _check_raw(raw: str) -> str:
+def autorun_places() -> list[Path]:
+    """Folders whose content runs by itself (PowerShell profiles, Startup): no tool may write
+    there or move anything into or out of them. Reading stays as it is. Documents is looked up
+    where Windows says it is (OneDrive can move it)."""
+    documents = [Path.home() / "Documents"]
+    with suppress(NotImplementedError):  # Linux until Phase 1c
+        documents.append(known_folder("documents"))
+    places = [d / name for d in documents for name in ("WindowsPowerShell", "PowerShell")]
+    for var in ("APPDATA", "PROGRAMDATA"):
+        if base := os.environ.get(var):
+            places.append(Path(base, "Microsoft", "Windows", "Start Menu", "Programs", "Startup"))
+    return places
+
+
+def check_raw(raw: str) -> str:
     """Validate the unresolved string; return it with `~` expanded."""
     if not raw or not raw.strip():
         raise PathDenied("empty path")
@@ -159,16 +179,18 @@ def resolve_in_roots(
     must_exist: bool = False,
     denied: Iterable[Path] = (),
     move_source: bool = False,
+    write: bool = False,
 ) -> Path:
     """Return the resolved path, or raise `PathDenied`.
 
     `denied` holds extra always-off-limits directories (e.g. the data dir). `move_source=True`
     applies the extra rules for a path that will be *relocated*: it may not be an allowed root,
     and it may not contain a protected location (moving an ancestor would carry that location
-    out of its protected path). Existence is checked last, so a path outside the roots never
-    reveals whether it exists.
+    out of its protected path). `write=True` (implied by `move_source`) also refuses the places
+    and file names that run by themselves. Existence is checked last, so a path outside the roots
+    never reveals whether it exists.
     """
-    expanded = _check_raw(raw)
+    expanded = check_raw(raw)
     resolved = Path(os.path.realpath(expanded))
     key = _key(resolved)
 
@@ -193,6 +215,16 @@ def resolve_in_roots(
     name = key.name.lower()
     if any(fnmatch(name, pattern) for pattern in _DENIED_FILE_PATTERNS):
         raise PathDenied("credential or secret file")
+    if write or move_source:
+        if name in _AUTORUN_NAMES:
+            raise PathDenied("a file that Windows reads or runs by itself")
+        for place in autorun_places():
+            place_key = _key(os.path.realpath(place))
+            if key.is_relative_to(place_key):
+                raise PathDenied(f"a place programs start from by themselves ({place.name})")
+            # moving (or making) a folder above it would carry content into or out of it
+            if place_key.is_relative_to(key):
+                raise PathDenied(f"contains a place programs start from ({place.name})")
 
     if must_exist and not os.path.lexists(resolved):
         raise PathNotFound("path does not exist")

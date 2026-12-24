@@ -11,12 +11,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import secrets
+import sqlite3
 import threading
 from collections.abc import Callable
 from typing import TextIO
 
 from pydantic import BaseModel
 
+from ghost import folders
 from ghost.agent.record import ActionRecord, TaskResult, describe, format_report
 from ghost.api.approver import TIMEOUT, WebApprover
 from ghost.api.messages import (
@@ -24,6 +27,11 @@ from ghost.api.messages import (
     Answer,
     ApprovalClosedMsg,
     ApprovalMsg,
+    FolderAdd,
+    FolderConfirm,
+    FolderPendingMsg,
+    FolderRemove,
+    Message,
     NoticeMsg,
     ResultMsg,
     Start,
@@ -31,8 +39,11 @@ from ghost.api.messages import (
     StepMsg,
     Stop,
     Summary,
+    summarize,
 )
-from ghost.security.approval import ApprovalRequest, Approver, printable
+from ghost.config import Settings
+from ghost.security.approval import ApprovalRequest, Approver, printable, reminder
+from ghost.storage import AuditLog
 from ghost.tools.base import CancelToken
 
 log = logging.getLogger("ghost.ui")
@@ -96,8 +107,17 @@ class _Lines:
 
 
 class UiSession:
-    def __init__(self, summary: Summary, launch: Launch, *, approval_timeout: float = TIMEOUT):
+    def __init__(
+        self,
+        summary: Summary,
+        launch: Launch,
+        *,
+        approval_timeout: float = TIMEOUT,
+        settings: Settings | None = None,  # with it, the status is current and folders change
+    ):
         self._summary, self._launch, self._timeout = summary, launch, approval_timeout
+        self._settings = settings
+        self._pending: tuple[str, str] | None = None  # (id, resolved folder) awaiting a confirm
         self.page: Page | None = None
         self._lock = threading.Lock()
         self._running = False
@@ -112,7 +132,8 @@ class UiSession:
         return self._running
 
     def status(self) -> StatusMsg:
-        return StatusMsg(running=self._running, settings=self._summary)
+        summary = summarize(self._settings) if self._settings else self._summary
+        return StatusMsg(running=self._running, settings=summary)
 
     def attach(self, page: Page) -> None:
         """This page is the one page now. The old one is told, and closed.
@@ -123,6 +144,7 @@ class UiSession:
         """
         with self._lock:
             old, self.page = self.page, page
+            self._pending = None  # the new page did not ask for it
             if old is not None:
                 old.send(NoticeMsg(text="Another page took over this Ghost session."))
                 old.close(REPLACED)
@@ -141,7 +163,7 @@ class UiSession:
         if page is not None:
             page.send(msg)
 
-    def handle(self, page: Page, msg: Start | Answer | Stop) -> None:
+    def handle(self, page: Page, msg: Message) -> None:
         """A message from the page. Only the current page is heard."""
         if page is not self.page:
             return
@@ -151,8 +173,50 @@ class UiSession:
             approver = self._approver
             if approver is None or not approver.answer(msg.id, msg.ops_hash, msg.approve):
                 log.warning("ui: an answer was not accepted")
-        else:
+        elif isinstance(msg, FolderAdd | FolderConfirm | FolderRemove):
+            self._folders(msg)
+        elif isinstance(msg, Stop):
             self.stop()
+
+    # -- folders (D64): the owner's, never a tool's ----------------------------------------
+
+    def _folders(self, msg: FolderAdd | FolderConfirm | FolderRemove) -> None:
+        with self._lock:
+            settings = self._settings
+            if settings is None:
+                self.emit(NoticeMsg(text="Folders cannot be changed here."))
+                return
+            if self._running:
+                self.emit(NoticeMsg(text="A task is running: change folders when it has ended."))
+                return
+            pending, self._pending = self._pending, None  # an id is good for one message
+            try:
+                if isinstance(msg, FolderAdd):
+                    real = str(folders.resolve_new(settings, msg.path))
+                    self._pending = (secrets.token_hex(8), real)
+                    self.emit(FolderPendingMsg(id=self._pending[0], path=real))
+                    return
+                key = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
+                audit = AuditLog(settings.data_dir / "ghost.db", [key])
+                if isinstance(msg, FolderConfirm):
+                    if pending is None or msg.id != pending[0]:
+                        self.emit(NoticeMsg(text="There is no such folder waiting. Add it again."))
+                        return
+                    folders.add(settings, pending[1], audit, caller="ui")
+                else:
+                    folders.remove(settings, msg.path, audit, caller="ui")
+            except folders.FolderError as e:
+                self.emit(NoticeMsg(text=printable(str(e))))
+                return
+            except (sqlite3.Error, OSError) as e:  # A177: say it, keep the connection
+                log.warning("the folders could not be changed", exc_info=True)
+                self.emit(
+                    NoticeMsg(
+                        text=f"The folders could not be changed ({type(e).__name__}). "
+                        "Check the list in Settings."
+                    )
+                )
+            self.emit(self.status())
 
     # -- the task ----------------------------------------------------------------------
 
@@ -162,6 +226,7 @@ class UiSession:
                 self.emit(NoticeMsg(text="A task is already running."))
                 return
             cancel = CancelToken()
+            self._pending = None
             approver = WebApprover(
                 cancel, self._approval_open, self._approval_closed, timeout=self._timeout
             )
@@ -206,6 +271,7 @@ class UiSession:
     # -- approvals ---------------------------------------------------------------------
 
     def _send_approval(self, request: ApprovalRequest, request_id: str, seconds: float) -> None:
+        total = self._approver.seconds_for(request) if self._approver else seconds
         self.emit(
             ApprovalMsg(
                 id=request_id,
@@ -213,9 +279,11 @@ class UiSession:
                 risk=request.risk.name,
                 source=printable(request.source),
                 lines=[printable(op) for op in request.ops],
+                reminder=[printable(op) for op in reminder(request)],
                 operations=request.operations or len(request.ops),
                 ops_hash=request.ops_hash,
                 seconds_left=int(seconds + 0.5),
+                total_seconds=int(total + 0.5),
             )
         )
 

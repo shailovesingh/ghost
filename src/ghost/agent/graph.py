@@ -233,6 +233,12 @@ def _echo_args(arguments: str) -> str:
     return text
 
 
+_CUT_OFF = (
+    "not run: your answer was cut off at the length limit, so the call was incomplete. It was "
+    "too long; write a shorter text (split a long document into several smaller files)."
+)
+
+
 class _Dropped(Exception):
     """Stop was pressed while a request to the model was out: its answer is not waited for."""
 
@@ -384,7 +390,8 @@ class _Run:
                     f"{json.dumps(shown(str(e), _SENT_BACK_ERROR))}. If you were answering "
                     "the user, call the finish tool and put the answer in summary; do not "
                     "repeat a call that already worked. Otherwise check the tool name and "
-                    "that the arguments match its schema.",
+                    "that the arguments match its schema. If your reply was very long, write "
+                    "a shorter text.",
                 }
             )
             return self.dump(w)
@@ -396,8 +403,23 @@ class _Run:
 
         # Echo the turn back from what we parsed. Arguments that are not JSON would make the
         # provider refuse the whole conversation, so they are sent back as `{}`.
-        calls = [(c.id, echoed_name(c.name), _echo_args(c.arguments)) for c in reply.tool_calls]
+        cut = reply.finish_reason == "length"
+        calls = [
+            (c.id, echoed_name(c.name), "{}" if cut else _echo_args(c.arguments))
+            for c in reply.tool_calls
+        ]
         w.history.add(assistant_message(reply.text or ("" if calls else "(no output)"), calls))
+
+        if cut and calls:
+            # The answer ran into the length limit inside a tool call: nothing of it runs (a
+            # file must never hold half a text), and the model is told why.
+            for call_id, _, _ in calls:
+                w.history.answer(call_id, _CUT_OFF)
+            s.failed_in_a_row += 1
+            self.say("model request: the answer was cut off at the length limit; nothing was run")
+            if s.failed_in_a_row >= lim.failed_in_a_row:
+                return self.end(w, stop("unfinished", f"{s.failed_in_a_row} failed calls in a row"))
+            return self.dump(w)
 
         if not reply.tool_calls:
             s.text_only += 1

@@ -24,6 +24,7 @@ Retries (429, 408, 409, 5xx, connection errors) are the SDK's: it honours `retry
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import time
@@ -42,7 +43,11 @@ log = logging.getLogger("ghost.llm")
 
 # Groq recommends 0.0-0.5 for tool calling.
 TEMPERATURE = 0.2
-MAX_COMPLETION_TOKENS = 2048
+MAX_COMPLETION_TOKENS = 4096  # an answer can be a whole document (fs.write_text)
+# What one request may ask for in all (prompt, about 4 characters a token, plus answer): the free
+# plan allows 8,000 tokens a minute, so a large prompt asks for a shorter answer.
+REQUEST_TOKENS = 7_800
+MIN_COMPLETION_TOKENS = 2048
 VISION_MAX_COMPLETION_TOKENS = 512  # an answer about a picture is short (a sentence, or a number)
 TIMEOUT_S = 60.0
 MAX_RETRIES = 4
@@ -75,6 +80,12 @@ class Usage(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+
+
+def answer_room(messages: Sequence[Any], tools: Sequence[Any]) -> int:
+    """The `max_completion_tokens` of a request with this prompt."""
+    prompt = json.dumps([list(messages), list(tools)], ensure_ascii=False, default=str)
+    return max(MIN_COMPLETION_TOKENS, min(MAX_COMPLETION_TOKENS, REQUEST_TOKENS - len(prompt) // 4))
 
 
 class Reply(BaseModel):
@@ -167,11 +178,9 @@ class LLM:
         if tools:
             # parallel_tool_calls=False: one call at a time keeps approvals and audit readable.
             extra = {"tools": list(tools), "tool_choice": "auto", "parallel_tool_calls": False}
+        sent = redact_messages(messages, [self._key])
         raw, completion, seconds = self._request(
-            self.model,
-            redact_messages(messages, [self._key]),
-            MAX_COMPLETION_TOKENS,
-            **extra,
+            self.model, sent, answer_room(sent, tools), **extra
         )
         try:
             reply = self._reply(raw, completion, seconds)

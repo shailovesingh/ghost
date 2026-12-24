@@ -67,7 +67,7 @@ def test_desktop_tools_are_offered_only_with_listed_apps_and_never_the_screensho
     without = agent_tool_names(registry, Settings())
     assert without == {
         "sys.info", "fs.list_dir", "fs.find_files", "fs.file_info", "fs.read_text",
-        "fs.make_dir", "fs.move", "fs.move_batch",
+        "fs.make_dir", "fs.move", "fs.move_batch", "fs.write_text", "fs.overwrite_text",
         "memory.remember", "memory.search",  # memory is on by default (D50, Phase 7)
     }  # fmt: skip
     with_apps = agent_tool_names(registry, Settings(desktop_apps=["notes"]))

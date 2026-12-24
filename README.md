@@ -2,7 +2,7 @@
 
 A personal AI computer-use agent: you give it an instruction in plain language, and it performs the task on your computer (files, browser, desktop apps). It verifies the result and asks before anything risky.
 
-> **Status: Phases 3 (LLM and the agent), 2 (browser), 4 (LangGraph: pause, resume, Stop key), 2b (a stricter browser: a click goes only where you approved) 5 (vision: Ghost can look at one window, off by default) and 6 (`ghost ui`: tasks, live steps, approvals and Stop in your browser) are done and verified by the owner with the real model.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: Phases 3 (LLM and the agent), 2 (browser), 4 (LangGraph: pause, resume, Stop key), 2b (a stricter browser: a click goes only where you approved) 5 (vision: Ghost can look at one window, off by default) and 6 (`ghost ui`: tasks, live steps, approvals and Stop in your browser) are done and verified by the owner with the real model.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, create and replace text files there (Phase 9a: implemented, awaiting review and the owner's acceptance), and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
@@ -21,7 +21,7 @@ uv run ghost info --json     # same, machine-readable
 
 ## Using the tools (Phase 1a)
 
-Nothing outside `GHOST_ALLOWED_ROOTS` can be touched, and that list is empty by default. Set it first, for example `GHOST_ALLOWED_ROOTS=["C:/Users/you/Downloads"]` in `.env`.
+Nothing outside the folders you allow can be touched, and there are none by default. Add one with `uv run ghost folders add downloads` (or a path, `documents`, `desktop`), in Settings of `ghost ui`, or with `GHOST_ALLOWED_ROOTS=["C:/Users/you/Downloads"]` in `.env`. `uv run ghost folders` lists them.
 
 ```bash
 uv run ghost tools                                   # list tools and their risk tiers

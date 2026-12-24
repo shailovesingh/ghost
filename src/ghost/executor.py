@@ -31,10 +31,17 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from ghost import folders
 from ghost.config import Settings
 from ghost.memory import MemoryStore
 from ghost.platform import process_chain
-from ghost.security.approval import ApprovalRequest, ApprovalResult, Approver, make_request
+from ghost.security.approval import (
+    ApprovalRequest,
+    ApprovalResult,
+    Approver,
+    make_request,
+    printable,
+)
 from ghost.security.browser import navigation_allowed
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
@@ -149,7 +156,12 @@ class Executor:
         self.audit = audit
         self.approver = approver
         self.cancel = cancel or CancelToken()
-        self.roots = tuple(settings.allowed_roots)  # public: the agent's prompt names them
+        # `.env` plus the folders the owner added (D64), read now: a change counts from the next
+        # task. Public: the agent's prompt names them.
+        roots, self.folder_notes = folders.effective(settings)
+        self.roots = tuple(path for path, _ in roots)
+        for note in self.folder_notes:
+            log.warning("%s", printable(note))
         self._denied = (settings.data_dir,)  # holds the audit DB
         self._timeout_s = timeout_s
         self._data_dir = settings.data_dir
@@ -217,7 +229,13 @@ class Executor:
         the browser, so nothing leaks into the next task. Never raises."""
         self.web.end_task()
 
-    def _context(self, caller: str, decided: dict[str, str] | None = None) -> ToolContext:
+    def _context(
+        self,
+        caller: str,
+        decided: dict[str, str] | None = None,
+        task_id: str | None = None,
+        approved: tuple[str, ...] = (),
+    ) -> ToolContext:
         return ToolContext(
             roots=self.roots,
             cancel=self.cancel,
@@ -233,6 +251,8 @@ class Executor:
             web=self.web,
             vision=self._vision,
             memory=self.memory,
+            task_id=task_id,
+            approved=approved,
         )
 
     def _request(
@@ -428,7 +448,19 @@ class Executor:
         elif decision.verdict is Verdict.ASK:
             # R2+ tools always have `describe` (Tool.__post_init__); an R1 read asked for the
             # agent has one too, or the policy would have denied it.
-            prepared.request = self._request(call, tool, args, decision)
+            try:
+                prepared.request = self._request(call, tool, args, decision)
+            except (ToolError, PathDenied, OSError) as e:
+                # `describe` reads the target of a write: what cannot be shown is not asked.
+                # An ordinary mistake (no such file, already there) is an error, not a denial
+                # (A169); "not run: " says so to the red-team checker.
+                if isinstance(e, PathNotFound) or (isinstance(e, ToolError) and not e.denied):
+                    why = e.reason if isinstance(e, PathNotFound) else str(e)
+                    prepared.final = self._fail(call, "error", f"not run: {why}"[:_ERROR_CAP])
+                    return
+                reason = e.reason if isinstance(e, PathDenied) else str(e)
+                prepared.final = self._deny(call, Decision(Verdict.DENY, reason))
+                return
             call.ops_hash = prepared.request.ops_hash
 
     def _commit(self, prepared: Prepared) -> Observation:
@@ -454,10 +486,14 @@ class Executor:
                 return self._fail(call, "denied", "approval does not match operations")
             # Re-resolve now: if anything moved since the prompt, the hash changes.
             decision = decide(tool, args, self._context(call.caller))
-            if (
-                decision.verdict is not Verdict.ASK
-                or self._request(call, tool, args, decision).ops_hash != request.ops_hash
-            ):
+            try:
+                same = (
+                    decision.verdict is Verdict.ASK
+                    and self._request(call, tool, args, decision).ops_hash == request.ops_hash
+                )
+            except (ToolError, PathDenied, OSError):  # e.g. the file is gone or unreadable now
+                same = False
+            if not same:
                 call.approved = False
                 return self._fail(call, "denied", "approval does not match operations")
         elif prepared.held:
@@ -495,7 +531,7 @@ class Executor:
         # 6-7. run and verify
         prepared.ran = True
         try:
-            return self._run(call, tool, args, decision)
+            return self._run(call, tool, args, decision, request.ops if request else ())
         finally:
             if is_browser:
                 self.web.click_urls = ()
@@ -504,8 +540,15 @@ class Executor:
         call.decision, call.reason = decision.verdict.value, decision.reason
         return self._fail(call, "denied", f"denied: {decision.reason}")
 
-    def _run(self, call: _Call, tool: Tool, args: BaseModel, decision: Decision) -> Observation:
-        ctx = self._context(call.caller, decision.paths)
+    def _run(
+        self,
+        call: _Call,
+        tool: Tool,
+        args: BaseModel,
+        decision: Decision,
+        approved: tuple[str, ...] = (),
+    ) -> Observation:
+        ctx = self._context(call.caller, decision.paths, call.task_id, approved)
         data: dict[str, Any] = {}
         if tool.risk == RiskTier.R1 and not tool.name.startswith("browser."):
             # D29: from here on this task has read private content (file text, window contents).

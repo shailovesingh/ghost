@@ -11,8 +11,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-from ghost import __version__
+from ghost import __version__, folders
 from ghost.config import Settings
+from ghost.platform import KNOWN_FOLDER_NAMES, known_folder
 
 MAX_TASK_CHARS = 2000
 MAX_FRAME_CHARS = 16_384  # nothing the page sends is longer than a task plus its envelope
@@ -53,16 +54,39 @@ class Stop(_FromPage):
     type: Literal["stop"]
 
 
-FromPage = Annotated[Hello | Start | Answer | Stop, Field(discriminator="type")]
+class FolderAdd(_FromPage):
+    """The owner's wish to add a folder. Nothing changes until it is confirmed."""
+
+    type: Literal["folder_add"]
+    path: str = Field(min_length=1, max_length=1024)  # or downloads / documents / desktop
+
+
+class FolderConfirm(_FromPage):
+    type: Literal["folder_confirm"]
+    id: str = Field(max_length=64)  # of the `folder_pending` that showed the resolved folder
+
+
+class FolderRemove(_FromPage):
+    type: Literal["folder_remove"]
+    path: str = Field(min_length=1, max_length=1024)
+
+
+Message = Hello | Start | Answer | Stop | FolderAdd | FolderConfirm | FolderRemove
+FromPage = Annotated[Message, Field(discriminator="type")]
 _FROM_PAGE = TypeAdapter(FromPage)
 
 
-def parse_from_page(raw: str) -> Hello | Start | Answer | Stop:
+def parse_from_page(raw: str) -> Message:
     """Raises `pydantic.ValidationError` for anything that is not exactly one of the messages."""
     return _FROM_PAGE.validate_json(raw, strict=True)
 
 
 # --- to the page ---------------------------------------------------------------------------
+
+
+class FolderInfo(BaseModel):
+    path: str
+    source: Literal["env", "added"]
 
 
 class Summary(BaseModel):
@@ -76,15 +100,30 @@ class Summary(BaseModel):
     desktop_apps: list[str]
     browser: bool
     vision: bool
+    folders: list[FolderInfo] = Field(default_factory=list)
+    folder_notes: list[str] = Field(default_factory=list)
+    quick_folders: list[str] = Field(default_factory=list)  # buttons the page offers
+
+
+def _quick_folders() -> list[str]:
+    try:
+        known_folder(KNOWN_FOLDER_NAMES[0])
+    except (NotImplementedError, OSError):
+        return []
+    return list(KNOWN_FOLDER_NAMES)
 
 
 def summarize(settings: Settings) -> Summary:
+    roots, notes = folders.effective(settings)
     return Summary(
         version=__version__,
         agent_model=settings.agent_model,
         vision_model=settings.vision_model,
         llm_host=settings.llm_base_url.host or "?",
-        allowed_roots=[str(p) for p in settings.allowed_roots],
+        allowed_roots=[str(p) for p, _ in roots],
+        folders=[FolderInfo(path=str(p), source=source) for p, source in roots],
+        folder_notes=notes,
+        quick_folders=_quick_folders(),
         desktop_apps=list(settings.desktop_apps),
         browser=settings.browser,
         vision=settings.vision,
@@ -109,9 +148,19 @@ class ApprovalMsg(BaseModel):
     risk: str
     source: str
     lines: list[str]  # through `printable()`
+    reminder: list[str]  # of a long one: its first lines again, shown by the buttons (A180)
     operations: int
     ops_hash: str
     seconds_left: int
+    total_seconds: int  # how long this question had when it was asked (for the page's bar)
+
+
+class FolderPendingMsg(BaseModel):
+    """What `folder_add` would add: the resolved folder, to be confirmed once with `id`."""
+
+    type: Literal["folder_pending"] = "folder_pending"
+    id: str
+    path: str
 
 
 class ApprovalClosedMsg(BaseModel):

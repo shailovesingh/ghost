@@ -108,7 +108,7 @@ def _same(given: str | None, expected: str) -> bool:
     return given is not None and hmac.compare_digest(given.encode(), expected.encode())
 
 
-def _parse(raw: str):  # -> Hello | Start | Answer | Stop
+def _parse(raw: str):  # -> messages.Message
     if len(raw) > MAX_FRAME_CHARS:
         raise _Violation
     try:
@@ -233,7 +233,7 @@ def make_server(
     """Everything but running it: the bound socket (its port is known), the app and the server."""
     sock = bind(settings.ui_port)
     port = sock.getsockname()[1]
-    session = UiSession(summarize(settings), launch)
+    session = UiSession(summarize(settings), launch, settings=settings)
     config = uvicorn.Config(
         create_app(session, token, port),
         host=LOCAL_HOST,

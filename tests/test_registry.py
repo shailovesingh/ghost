@@ -1,10 +1,11 @@
 import enum
 import json
+import os
 from typing import Literal
 
 import pytest
 
-from ghost.tools import default_registry
+from ghost.tools import default_registry, filesystem
 from ghost.tools.base import (
     FsPath,
     RiskTier,
@@ -319,6 +320,8 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
             {"moves": [{"src": "c", "dst": "d"}, {"src": "a", "dst": "b"}]},
         ],
     ),
+    "fs.write_text": ({"path": "a", "text": "x"}, [{"path": "b"}, {"text": "y"}]),
+    "fs.overwrite_text": ({"path": "a", "text": "x"}, [{"path": "b"}, {"text": "y"}]),
     "memory.remember": ({"text": "a"}, [{"text": "b"}, {"text": "A"}]),
     "memory.forget": ({"id": 1}, [{"id": 2}, {"id": None, "all": True}]),
     "history.forget": ({"id": 1}, [{"id": 2}, {"id": None, "all": True}]),
@@ -375,7 +378,9 @@ def test_every_r2_tool_has_variants_for_every_argument():
 
 
 @pytest.mark.parametrize("name", sorted(_VARIANTS))
-def test_changing_any_argument_changes_the_approval_text(name):
+def test_changing_any_argument_changes_the_approval_text(name, monkeypatch):
+    # the prompt of a replacement reads the old file: a made-up one stands in for it
+    monkeypatch.setattr(filesystem, "_old_file", lambda path: (b"old\n", os.stat(".")))
     tool = default_registry().get(name)
     base, variants = _VARIANTS[name]
     base_args = tool.args_model(**base)

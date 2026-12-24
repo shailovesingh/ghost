@@ -138,6 +138,17 @@ _FINISH_DESCRIPTION = (
 )
 
 
+def _without_titles(schema: Any) -> Any:
+    """Pydantic's `title` keys repeat the property names: tokens in every request, no meaning."""
+    if isinstance(schema, dict):
+        return {
+            k: _without_titles(v)
+            for k, v in schema.items()
+            if not (k == "title" and isinstance(v, str))
+        }
+    return [_without_titles(v) for v in schema] if isinstance(schema, list) else schema
+
+
 def build_tools(tools: Sequence[Tool]) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """The tool list for the request, and the map model name -> registry name."""
     specs, by_model = [], {}
@@ -152,7 +163,7 @@ def build_tools(tools: Sequence[Tool]) -> tuple[list[dict[str, Any]], dict[str, 
                 "function": {
                     "name": name,
                     "description": tool.description,
-                    "parameters": tool.args_model.model_json_schema(),
+                    "parameters": _without_titles(tool.args_model.model_json_schema()),
                 },
             }
         )
@@ -162,7 +173,7 @@ def build_tools(tools: Sequence[Tool]) -> tuple[list[dict[str, Any]], dict[str, 
             "function": {
                 "name": FINISH,
                 "description": _FINISH_DESCRIPTION,
-                "parameters": FinishArgs.model_json_schema(),
+                "parameters": _without_titles(FinishArgs.model_json_schema()),
             },
         }
     )
@@ -203,6 +214,8 @@ def system_prompt(
         '"verified": true means Ghost checked the result. false means the check failed. null '
         "means the effect was not checked. Never claim more than the results show.",
         "Do not guess. Look first (list, find, read) before you move or change anything.",
+        "New file: fs__write_text. Existing file: fs__overwrite_text (read it first if its "
+        "content matters).",
         'When you are finished, call `finish` with outcome "done", a short honest summary and '
         'the audit_id numbers of the successful results that prove it. Use "failed" if you '
         'could not do it, "needs_user" if the user must act.',
@@ -361,6 +374,10 @@ class History:
                 return True
             name, obs = self._results[i]
             self.messages[i]["content"] = observation_content(name, obs, SHRUNK_CAP_CHARS)
+        for i in newest:  # last: e.g. the text of a file that was just written
+            if estimate_tokens(self.messages, tools) <= budget_tokens:
+                return True
+            self._shorten_call_arguments(i)
         return estimate_tokens(self.messages, tools) <= budget_tokens
 
 

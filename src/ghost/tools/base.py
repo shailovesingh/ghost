@@ -44,14 +44,15 @@ class RiskTier(IntEnum):
 class PathArg:
     """Marker stored in a field's metadata. The policy finds paths only through this."""
 
-    mode: Literal["read", "write_new", "move_src"]
+    mode: Literal["read", "write_new", "overwrite", "move_src"]
 
 
 class FsPath:
-    """`FsPath.read`, `FsPath.write_new`, `FsPath.move_src`: `str` plus a `PathArg` marker."""
+    """`FsPath.read`, `.write_new`, `.overwrite`, `.move_src`: `str` plus a `PathArg` marker."""
 
     read = Annotated[str, PathArg("read")]
     write_new = Annotated[str, PathArg("write_new")]
+    overwrite = Annotated[str, PathArg("overwrite")]
     move_src = Annotated[str, PathArg("move_src")]
 
 
@@ -331,6 +332,9 @@ class ToolContext:
     # the policy then refuses every memory tool. Only the memory tools read it; the policy tests
     # `is None` and never reads what is in it (D51).
     memory: MemoryStore | None = None
+    task_id: str | None = None  # the agent's task (backups of replaced files are kept under it)
+    # The lines the owner said yes to, for a tool that must compare with them again (A173)
+    approved: tuple[str, ...] = ()
 
     @property
     def is_agent(self) -> bool:
@@ -355,11 +359,17 @@ class ToolContext:
         loc: str | None = None,
         must_exist: bool = False,
         move_source: bool = False,
+        write: bool = False,
     ) -> Path:
         """Scope-check and resolve `raw`. With `loc`, also require that the result is the same
         path the policy approved (closes the check/use gap, risk R5)."""
         path = resolve_in_roots(
-            raw, self.roots, must_exist=must_exist, denied=self.denied, move_source=move_source
+            raw,
+            self.roots,
+            must_exist=must_exist,
+            denied=self.denied,
+            move_source=move_source,
+            write=write,
         )
         approved = self.decided.get(loc) if loc is not None else None
         if approved is not None and approved != str(path):

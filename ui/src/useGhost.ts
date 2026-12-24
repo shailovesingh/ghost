@@ -59,5 +59,9 @@ export function useGhost(token: string | null) {
     [send],
   );
 
-  return { state, dispatch, start, stop, answer };
+  const addFolder = useCallback((path: string) => send({ type: "folder_add", path }), [send]);
+  const confirmFolder = useCallback((id: string) => send({ type: "folder_confirm", id }), [send]);
+  const removeFolder = useCallback((path: string) => send({ type: "folder_remove", path }), [send]);
+
+  return { state, dispatch, start, stop, answer, folders: { add: addFolder, confirm: confirmFolder, remove: removeFolder } };
 }

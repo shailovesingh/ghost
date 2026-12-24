@@ -12,6 +12,8 @@ const TOOLS: Record<string, string> = {
   "fs.make_dir": "Create a folder",
   "fs.move": "Move or rename an item",
   "fs.move_batch": "Move or rename several items",
+  "fs.write_text": "Create a file",
+  "fs.overwrite_text": "Replace a file's text",
   "memory.remember": "Remember a preference",
   "memory.search": "Search earlier tasks",
   "sys.info": "Check this computer",

@@ -441,6 +441,8 @@ def lock_task(store: TaskStore | None, task_id: str) -> IO[bytes] | None:
 def forget_tasks(store: TaskStore, task_ids: list[str]) -> list[str]:
     """Delete saved tasks (not one that is running): the whole folder of each is overwritten and
     removed, so what a box made in it goes too. Returns the ids that were deleted."""
+    from ghost import undo  # here, not at the top: `undo` uses this module's shredding
+
     deleted = []
     for task_id in task_ids:
         if not valid_id(task_id) or store.get(task_id) is None:
@@ -450,6 +452,7 @@ def forget_tasks(store: TaskStore, task_ids: list[str]) -> list[str]:
             continue
         try:
             store.remove(task_id)
+            undo.forget(store.data_dir, task_id)  # the old versions of files it replaced
             deleted.append(task_id)
         except OSError:
             log.warning("task %s could not be deleted completely", task_id, exc_info=True)

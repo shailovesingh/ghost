@@ -368,3 +368,59 @@ def test_another_website_cannot_connect_read_or_frame_the_page(chromium, live):
     page.goto(live.url)
     page.get_by_role("button", name="Start").wait_for()
     page.close()
+
+
+def test_a_long_document_is_shown_whole_gets_ten_minutes_and_is_written(chromium, live):
+    path = live.env.root / "doc.txt"
+    text = "".join(f"line number {i} of the document\n" for i in range(120))
+    live.llm.script = [
+        reply(call("fs__write_text", {"path": str(path), "text": text})),
+        reply(finish("done", "written", [1])),
+    ]
+    page = chromium.new_page()
+    page.goto(live.url)
+    start_task(page, "write the document")
+    card = page.locator("section.approval")
+    shown = card.locator("pre.lines").first.inner_text()
+    assert all(f"| line number {i} of the document" in shown for i in range(120))
+    assert card.locator("progress").get_attribute("max") == "600"
+    assert int(card.get_by_role("timer").inner_text().split("s")[0]) > 590
+    assert not path.exists()
+    again = card.locator("pre.lines").nth(1).inner_text()  # by the buttons (A180)
+    assert again.startswith("create the new file") and str(path) in again
+    page.get_by_role("button", name="Approve").click()
+    assert "Result: DONE" in full_report(page)
+    assert path.read_text() == text
+    page.close()
+
+
+def test_adding_and_removing_a_folder_in_settings(chromium, live, monkeypatch, tmp_path):
+    # a made-up profile: tmp_path is inside the real AppData, which may never be added
+    home = tmp_path / "home"
+    (home / "AppData").mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(home / "AppData"))
+    extra = (tmp_path / "extra").resolve()
+    extra.mkdir()
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_role("button", name="Settings").first.click()
+    folders_box = page.get_by_role("region", name="Folders")
+    folders_box.get_by_label("Folder path").fill(str(home))
+    folders_box.get_by_role("button", name="Add folder").click()
+    page.get_by_role("alert").get_by_text("not allowed", exact=False).wait_for()
+    folders_box.get_by_label("Folder path").fill(str(extra))
+    folders_box.get_by_role("button", name="Add folder").click()
+    confirm = folders_box.get_by_role("group", name="Confirm the folder")
+    assert str(extra) in confirm.inner_text()
+    assert not (live.env.data / "folders.json").exists()
+    confirm.get_by_role("button", name="Yes, add it").click()
+    folders_box.get_by_role("button", name="Remove").wait_for()
+    assert str(extra) in folders_box.inner_text()
+    assert str(extra).replace("\\", "\\\\") in (live.env.data / "folders.json").read_text()
+    folders_box.get_by_role("button", name="Remove").click()
+    folders_box.get_by_role("button", name="Remove").wait_for(state="detached")
+    assert str(extra) not in folders_box.inner_text()
+    page.close()

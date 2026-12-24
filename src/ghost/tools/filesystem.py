@@ -6,17 +6,23 @@ Mutating tools resolve again right before acting and compare with the approved p
 
 from __future__ import annotations
 
+import codecs
+import difflib
 import fnmatch
+import hashlib
 import os
+import secrets
 import stat
+from collections import Counter
 from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
+from ghost import undo
 from ghost.platform import WatchedPath, final_path, watch_path
 from ghost.security.paths import PathDenied, PathNotFound, confirm_final, is_link_like
 from ghost.tools.base import (
@@ -195,16 +201,16 @@ def _confirm_opened(fd: int, expected: Path) -> None:
     confirm_final(actual, expected)
 
 
-def _pinned(path: Path) -> AbstractContextManager[WatchedPath | None]:
-    """R5 for a move: a handle on the source, held across the rename, so Ghost can ask where the
-    item that was opened is before the rename and where it ended up after. `None` where the OS
-    cannot say (Linux until Phase 1c)."""
+def _pinned(path: Path, failed: str = "move failed") -> AbstractContextManager[WatchedPath | None]:
+    """R5 for a move (and for the temporary file of a replacement, A167): a handle on the source,
+    held across the rename, so Ghost can ask where the item that was opened is before the rename
+    and where it ended up after. `None` where the OS cannot say (Linux until Phase 1c)."""
     try:
         return watch_path(str(path))
     except NotImplementedError:
         return nullcontext(None)
     except OSError as e:
-        raise ToolError(f"move failed: {e}") from e
+        raise ToolError(f"{failed}: {e}") from e
 
 
 def _went_where_approved(pin: WatchedPath, dst: Path) -> bool:
@@ -252,6 +258,313 @@ def _describe_read_text(args: ReadTextArgs, paths: Mapping[str, str]) -> list[st
     return [f"read up to {args.max_bytes} bytes of text from {paths['path']}"]
 
 
+# --- fs.write_text (R2) / fs.overwrite_text (R3) ------------------------------------------
+
+MAX_WRITE_BYTES = 64 * 1024  # the new text
+MAX_OLD_BYTES = 1024 * 1024  # a file that can be replaced
+# A diff is made only up to this many lines on each side: `difflib` is quadratic on repeated lines,
+# and `describe` (run twice) cannot be stopped. Worst case measured at this size: 2.3 s (A182).
+MAX_DIFF_LINES = 2000
+# Types that Windows (or an installed interpreter) can run when opened: the prompt warns first.
+_RUNS_CODE = (  # noqa: SIM905 (a list literal of this would be 37 lines)
+    ".appref-ms .application .bat .chm .cmd .com .cpl .exe .hta .inf .jar .js .jse .lnk .msc "
+    ".msi .msp .pif .ps1 .ps1xml .psd1 .psm1 .py .pyw .reg .scf .scr .sct .settingcontent-ms "
+    ".sh .url .vb .vbe .vbs .wsf .wsh"
+).split()
+
+
+def _check_text(text: str) -> str:
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("the text holds a lone surrogate, which is not valid UTF-8") from None
+    if len(data) > MAX_WRITE_BYTES:
+        raise ValueError(f"the text is {len(data)} bytes; the limit is {MAX_WRITE_BYTES}")
+    if "\0" in text:
+        raise ValueError("the text holds a NUL byte: this tool writes text files only")
+    return text
+
+
+Text = Annotated[str, AfterValidator(_check_text)]
+
+
+class WriteTextArgs(ToolArgs):
+    path: FsPath.write_new
+    text: Text
+
+
+class OverwriteTextArgs(ToolArgs):
+    path: FsPath.overwrite
+    text: Text
+
+
+def _line_ends(text: str) -> str:
+    total, crlf = text.count("\n"), text.count("\r\n")
+    if not total:
+        return "none"
+    return "CR LF" if crlf == total else "LF" if not crlf else "mixed"
+
+
+def _lines(text: str) -> list[str]:
+    """The lines as they are shown. Split at line feeds only (every other odd character stays in
+    its line and is escaped in the prompt). If every line ends with CR LF the CR is not shown (the
+    summary says so); in a mixed file it is."""
+    if not text:
+        return []
+    lines = text.split("\r\n" if _line_ends(text) == "CR LF" else "\n")
+    if text.endswith("\n"):
+        lines.pop()
+    return lines
+
+
+def _summary(text: str, size: int) -> str:
+    n = len(_lines(text))
+    if not n:
+        return f"{size} bytes: an empty file"
+    last = (
+        "the last line ends with a line break"
+        if text.endswith("\n")
+        else "no line break after the last line"
+    )
+    return f"{size} bytes, {n} line(s), line ends: {_line_ends(text)}; {last}"
+
+
+def _warning(path: Path) -> list[str]:
+    if not path.name.lower().endswith(tuple(_RUNS_CODE)):
+        return []
+    return [f"WARNING: {path.suffix or path.name} is a file type that can run code"]
+
+
+def _new_file_target(path: Path) -> None:
+    if os.path.lexists(path):
+        raise ToolError(f"already exists: {path}. To replace its text use fs.overwrite_text")
+    if not path.parent.is_dir():
+        raise ToolError(f"parent directory does not exist: {path.parent}")
+
+
+def _old_file(path: Path) -> tuple[bytes, os.stat_result]:
+    """The bytes of a file that may be replaced, after every check, on the handle that was opened
+    (R5). Used for the prompt and again by the tool: the same rules both times."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise ToolError(f"not a regular file: {path}")
+        if not st.st_mode & stat.S_IWRITE:
+            raise ToolError(f"the file is read-only: {path}")
+        with open(path, "rb") as f:
+            _confirm_opened(f.fileno(), path)
+            old = f.read(MAX_OLD_BYTES + 1)
+    except FileNotFoundError:
+        raise ToolError(f"no such file: {path}. To create a new file use fs.write_text") from None
+    except OSError as e:
+        raise ToolError(f"the file cannot be read: {type(e).__name__}: {path}") from None
+    if len(old) > MAX_OLD_BYTES:
+        raise ToolError(f"the file is larger than {MAX_OLD_BYTES} bytes: it cannot be replaced")
+    if b"\0" in old:
+        raise ToolError("binary file (contains NUL bytes): it cannot be replaced")
+    try:
+        old.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ToolError("the file is not UTF-8 text: it cannot be replaced") from None
+    return old, st
+
+
+def _new_bytes(text: str, old: bytes) -> bytes:
+    """What the file will hold: the text, with the old file's byte order mark kept."""
+    data = text.encode("utf-8")
+    if old.startswith(codecs.BOM_UTF8) and not data.startswith(codecs.BOM_UTF8):
+        return codecs.BOM_UTF8 + data
+    return data
+
+
+def _text_block(text: str) -> list[str]:
+    # "| " marks a line of the text: a line that imitates a line of the prompt still carries it
+    return ["the text (every line of it starts with '| '):", *(f"| {x}" for x in _lines(text))]
+
+
+def _hidden_note(lines: list[str]) -> list[str]:
+    """A real control or invisible character is shown escaped (`\\x1b`), which looks the same as
+    those characters typed out: say how many are real (A179)."""
+    n = sum(not c.isprintable() for line in lines if line.startswith(("| ", "~ ")) for c in line)
+    if not n:
+        return []
+    return [f"{n} control or invisible character(s) below, shown as \\t, \\x.. or \\u.."]
+
+
+def _describe_write_text(args: WriteTextArgs, paths: Mapping[str, str]) -> list[str]:
+    path = Path(paths["path"])
+    _new_file_target(path)
+    block = _text_block(args.text)
+    return [
+        *_warning(path),
+        f"create the new file {path}",
+        _summary(args.text, len(args.text.encode("utf-8"))),
+        *_hidden_note(block),
+        *block,
+    ]
+
+
+def _changes(old: str, new: str) -> list[str]:
+    """A unified diff, or only the counts when a side has too many lines to compare (A170) or the
+    diff is longer than the new text."""
+    a, b = (_lines(t.replace("\r\n", "\n")) for t in (old, new))
+    if max(len(a), len(b)) > MAX_DIFF_LINES:
+        before, after = Counter(a), Counter(b)
+        return [
+            f"too many lines to compare one by one ({len(a)} old, {len(b)} new): "
+            f"{sum((before - after).values())} old line(s) are not in the new text, "
+            f"{sum((after - before).values())} new line(s) are not in the old; "
+            "the order of the lines is not compared"
+        ]
+    diff = list(difflib.unified_diff(a, b, lineterm="", n=2))[2:]  # without the ---/+++ lines
+    if not diff:
+        return ["no line is changed (only line ends or the final line break can differ)"]
+    if sum(map(len, diff)) > len(new) + 1000:
+        removed = sum(1 for x in diff if x.startswith("-"))
+        added = sum(1 for x in diff if x.startswith("+"))
+        return [f"the change is longer than the new text: {removed} line(s) removed, {added} added"]
+    return ["changes (- removed, + added):", *(f"~ {x}" for x in diff)]
+
+
+def _old_line(old: bytes) -> str:
+    """The line of the question that says which version is replaced (A173: the tool looks for it
+    in what the owner approved)."""
+    return f"the old file: {len(old)} bytes, SHA-256 {hashlib.sha256(old).hexdigest()}"
+
+
+def _describe_overwrite_text(args: OverwriteTextArgs, paths: Mapping[str, str]) -> list[str]:
+    path = Path(paths["path"])
+    old, st = _old_file(path)
+    old_text = old.decode("utf-8-sig")
+    new = _new_bytes(args.text, old)
+    notes = []
+    if old.startswith(codecs.BOM_UTF8):
+        notes.append("the file's byte order mark is kept")
+    if (before := _line_ends(old_text)) != (after := _line_ends(args.text)):
+        notes.append(f"the line ends change: {before} -> {after}")
+    if st.st_nlink > 1:
+        notes.append(
+            f"this file has {st.st_nlink} names (hard links): the others keep the old text"
+        )
+    hidden = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM
+    if getattr(st, "st_file_attributes", 0) & hidden:
+        notes.append("the file is hidden or system: the new one will not be")
+    shown = [*_changes(old_text, args.text), *_text_block(args.text)]
+    return [
+        *_warning(path),
+        f"replace the text of {path}",
+        _summary(args.text, len(new)),
+        _old_line(old),
+        *notes,
+        f"the old version is kept for {undo.KEEP_DAYS} days in Ghost's data folder",
+        *_hidden_note(shown),
+        *shown,
+    ]
+
+
+def _remove_if_same(path: Path, created: os.stat_result) -> None:
+    """Delete `path` only if it is still the file that was created: never something else that a
+    swapped folder has put under the same name."""
+    with suppress(OSError):
+        if os.path.samestat(os.lstat(path), created):
+            os.unlink(path)
+
+
+def _write_new_file(path: Path, data: bytes) -> os.stat_result:
+    """Create `path` with `data` and say which file that is. If anything fails, the file this call
+    created (and only that one) is removed."""
+    created: os.stat_result | None = None
+    try:
+        with open(path, "xb") as f:
+            created = os.fstat(f.fileno())
+            _confirm_opened(f.fileno(), path)  # R5: before a byte is written
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        if created is not None:
+            _remove_if_same(path, created)
+        raise
+    return created
+
+
+def _written(path: Path, data: bytes) -> dict[str, Any]:
+    return {
+        "path": str(path),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bom": data.startswith(codecs.BOM_UTF8),
+    }
+
+
+def _write_text(args: WriteTextArgs, ctx: ToolContext) -> dict[str, Any]:
+    path = ctx.resolve(args.path, loc="path", write=True)
+    _new_file_target(path)
+    data = args.text.encode("utf-8")
+    ctx.check()
+    try:
+        _write_new_file(path, data)
+    except OSError as e:
+        raise ToolError(f"could not write the file: {e}") from e
+    return _written(path, data)
+
+
+def _overwrite_text(args: OverwriteTextArgs, ctx: ToolContext) -> dict[str, Any]:
+    path = ctx.resolve(args.path, loc="path", must_exist=True, write=True)
+    old, _ = _old_file(path)
+    if _old_line(old) not in ctx.approved:  # every other line of a file or text is prefixed
+        raise ToolError(
+            "the file is not the version you approved: nothing was changed", denied=True
+        )
+    data = _new_bytes(args.text, old)
+    ctx.check()
+    if ctx.data_dir is None:
+        raise ToolError("no data folder to keep the old version in: nothing was changed")
+    try:
+        undo.save(ctx.data_dir, ctx.task_id, path, old, data)
+    except OSError as e:
+        raise ToolError(f"could not keep the old version, so nothing was changed: {e}") from e
+    temp = path.parent / f".ghost-{secrets.token_hex(8)}.tmp"
+    try:
+        created = _write_new_file(temp, data)
+        try:
+            # A167: as for a move (A141), a handle on the temporary file, held across the last
+            # comparison and the replacement, stops any folder above it being renamed or swapped
+            with _pinned(temp, "could not replace the file") as pin:
+                if pin is not None:
+                    confirm_final(pin.where(), temp)
+                # as late as possible: still the approved bytes, which were just kept? (a change
+                # in the instant between this and the replacement is a known limit)
+                if _old_file(path)[0] != old:
+                    raise ToolError("the file changed while it was being replaced", denied=True)
+                os.replace(temp, path)
+                if pin is not None and not _went_where_approved(pin, path):
+                    raise ToolError(
+                        f"the new text did not land in the approved file ({path}): check the "
+                        "folder it is in",
+                        _written(path, data),
+                        denied=True,
+                    )
+        finally:
+            _remove_if_same(temp, created)
+    except OSError as e:
+        raise ToolError(f"could not replace the file: {e}") from e
+    return _written(path, data)
+
+
+def _verify_written(
+    args: WriteTextArgs | OverwriteTextArgs, result: dict[str, Any], ctx: ToolContext
+) -> Verification:
+    """Read it back: the file must hold exactly the approved text (with the kept BOM)."""
+    approved = args.text.encode("utf-8")
+    if result["bom"] and not approved.startswith(codecs.BOM_UTF8):
+        approved = codecs.BOM_UTF8 + approved
+    ok = Path(result["path"]).read_bytes() == approved
+    return Verification(
+        ok=ok, detail="the file holds the approved text" if ok else "the file's content differs"
+    )
+
+
 # --- fs.make_dir (R2) ---------------------------------------------------------------------
 
 
@@ -261,7 +574,7 @@ class MakeDirArgs(ToolArgs):
 
 
 def _make_dir(args: MakeDirArgs, ctx: ToolContext) -> dict[str, Any]:
-    path = ctx.resolve(args.path, loc="path")
+    path = ctx.resolve(args.path, loc="path", write=True)
     if os.path.lexists(path):
         raise ToolError(f"already exists: {path}")
     if not args.parents and not path.parent.is_dir():
@@ -316,7 +629,7 @@ def _do_move(
 ) -> dict[str, Any]:
     """Move one item: same volume, never overwrites (decision D13)."""
     src = ctx.resolve(src_raw, loc=src_loc, must_exist=True, move_source=True)
-    dst = ctx.resolve(dst_raw, loc=dst_loc)
+    dst = ctx.resolve(dst_raw, loc=dst_loc, write=True)
     if os.path.lexists(dst):
         raise ToolError(f"destination already exists: {dst}")
     if not dst.parent.is_dir():
@@ -456,6 +769,30 @@ def register(registry: ToolRegistry) -> None:
             RiskTier.R1,
             _read_text,
             describe=_describe_read_text,
+        )
+    )
+    registry.register(
+        Tool(
+            "fs.write_text",
+            "Create a new text file. Fails if it exists.",
+            WriteTextArgs,
+            RiskTier.R2,
+            _write_text,
+            _verify_written,
+            _describe_write_text,
+            single_operation=True,
+        )
+    )
+    registry.register(
+        Tool(
+            "fs.overwrite_text",
+            "Replace all the text of an existing text file with the complete new text.",
+            OverwriteTextArgs,
+            RiskTier.R3,
+            _overwrite_text,
+            _verify_written,
+            _describe_overwrite_text,
+            single_operation=True,
         )
     )
     registry.register(

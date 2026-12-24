@@ -24,7 +24,7 @@ function useMedia(query: string): boolean {
 }
 
 export function App({ token }: { token: string | null }) {
-  const { state, dispatch, start, stop, answer } = useGhost(token);
+  const { state, dispatch, start, stop, answer, folders } = useGhost(token);
   const [draft, setDraft] = useState("");
   // null: not chosen by the owner, so it follows the window's width
   const [sidebarChoice, setSidebar] = useState<boolean | null>(null);
@@ -155,7 +155,14 @@ export function App({ token }: { token: string | null }) {
         )}
         <main className="scroll">
           {state.view === "settings" ? (
-            <SettingsPage settings={state.settings} conn={state.conn} />
+            <SettingsPage
+              settings={state.settings}
+              conn={state.conn}
+              running={state.running}
+              pending={state.pendingFolder}
+              folders={folders}
+              onCancel={() => dispatch({ type: "forgetFolder" })}
+            />
           ) : task ? (
             <Conversation key={task.id} task={task} onAnswer={answer} />
           ) : (

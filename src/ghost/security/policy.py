@@ -81,7 +81,7 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
     paths: dict[str, str] = {}
     for loc, mode, raw in iter_path_args(args):
         try:
-            resolved = ctx.resolve(raw, move_source=mode == "move_src")
+            resolved = ctx.resolve(raw, move_source=mode == "move_src", write=mode != "read")
         except PathDenied as e:
             return Decision(Verdict.DENY, f"{loc}: {e.reason}")
         paths[loc] = str(resolved)

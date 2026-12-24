@@ -267,6 +267,18 @@ flowchart LR
 - **Linux:** "not available" (D60). The loop runs in the process until a later phase designs a Linux box.
 - **`ghost sandbox-check`** starts the box (as a throwaway task of its own, whose folder is deleted afterwards) and has it try four things (read a made-up file in `data/`, list the user's profile folder, connect to 127.0.0.1, write in its own folder), and runs the same four outside it as the control. The isolation between tasks is tested in `tests/sandbox/test_task_folders.py` (`-m sandbox`).
 
+## Writing files and choosing folders (Phase 9a, built)
+
+**Two tools** (D63): `fs.write_text` (R2) creates a new file, `fs.overwrite_text` (R3) replaces the text of an existing one. `describe` shows the path, size, line count and every line of the text (marked `| `); for a replacement also the old file's size and SHA-256 and a unified diff. Because the executor builds the request again after the yes and compares hashes, a file that changed while the prompt was open is refused with no extra code. A replacement saves the old bytes to `data/undo/<task id or cli>/`, writes a temporary file beside the target and swaps it in with `os.replace`. On Windows a handle on the temporary file is held from the last comparison to the replacement, so no folder above it can be swapped, and the handle must then name the target (A167; Linux: not until 1c). The history entry keeps only the path of a written file (A168), and a mistake found while writing the question (file already there, not there, not text) is recorded as `error` with `not run: `, not as a denial (A169). The old text reaches the owner's prompt and the undo folder only, never the model, the box, the observation or the audit log.
+
+**Folders** (D64): the effective roots are `GHOST_ALLOWED_ROOTS` plus `data/folders.json` (`folders.py`), read when an executor is built, that is, at each task. Every entry is judged again on load; anything refused, missing, damaged or turned into a link gives less access and a note. The page adds in two messages (`folder_add` gives the resolved folder and a single-use id, `folder_confirm` adds it). No registry tool writes the file, and the data folder is off limits to all of them.
+
+**Limits of the prompt (review round 1):** the diff is made only up to 2,000 lines a side, else line counts (A170); real control or invisible characters are counted in one line (A179); a long request repeats the file and the warning at the question (A180); the tool replaces only the version whose SHA-256 line was approved (A173). **Folders:** `add` takes exactly the folder that was shown (A174), a damaged `folders.json` is never written over (A176), and every profile's AppData, `$Recycle.Bin`, `System Volume Information`, `Recovery` and dot folders in your profile are refused (A178).
+
+**Places that run by themselves** (`security/paths.py`): the PowerShell folders under Documents (where Windows says Documents is), the Startup folders, `desktop.ini` and `autorun.inf` are refused for every write and move; reading is unchanged.
+
+**The answer's length:** `max_completion_tokens` is up to 4096, and less for a large prompt, so prompt plus answer stays under 7,800 tokens (the free plan allows 8,000 a minute). An answer cut off inside a tool call runs nothing and the model is told why.
+
 ## Computer interaction by platform
 
 | Capability | Windows 11 (primary, P1b) | Ubuntu GNOME / Wayland (P1c) |

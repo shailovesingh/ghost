@@ -318,6 +318,42 @@ def try_lock_file(path: Path) -> IO[bytes] | None:
 _NOT_YET = "asking where an open file is comes to Linux with Phase 1c (/proc/self/fd)"
 
 
+# FOLDERID_* of the shell (knownfolders.h)
+_KNOWN_FOLDERS = {
+    "downloads": "374de290-123f-4565-9164-39c4925e467b",
+    "documents": "fdd39ad0-238f-46af-adb4-6c85480369c7",
+    "desktop": "b4bfcc3a-db2c-424c-b029-7fe99a87c641",
+}
+KNOWN_FOLDER_NAMES = tuple(_KNOWN_FOLDERS)
+
+
+def known_folder(name: str) -> Path:
+    """Where Windows keeps Downloads, Documents or the Desktop now (OneDrive can move them).
+    `NotImplementedError` off Windows (Linux: Phase 1c); `OSError` if Windows refuses."""
+    if sys.platform != "win32":
+        raise NotImplementedError("known folders are looked up on Windows only")
+    import ctypes
+    import uuid
+    from ctypes import POINTER, c_void_p, wintypes
+
+    guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(_KNOWN_FOLDERS[name]).bytes_le)
+    shell32 = ctypes.WinDLL("shell32")
+    ole32 = ctypes.WinDLL("ole32")
+    ole32.CoTaskMemFree.argtypes = [c_void_p]
+    get = shell32.SHGetKnownFolderPath
+    get.argtypes = [c_void_p, wintypes.DWORD, wintypes.HANDLE, POINTER(c_void_p)]
+    get.restype = ctypes.c_long
+    out = c_void_p()
+    try:
+        # KF_FLAG_DONT_VERIFY: the answer is where the folder belongs, even if it is not there
+        result = get(ctypes.byref(guid), 0x4000, None, ctypes.byref(out))
+        if result != 0 or not out.value:
+            raise OSError(f"Windows did not say where {name} is ({_hresult(result)})")
+        return Path(ctypes.wstring_at(out.value))
+    finally:
+        ole32.CoTaskMemFree(out)
+
+
 def _plain_path(path: str) -> str:
     """The extended-length form (`\\\\?\\C:\\x`, `\\\\?\\UNC\\host\\share`) as an ordinary path."""
     if path.startswith("\\\\?\\UNC\\"):

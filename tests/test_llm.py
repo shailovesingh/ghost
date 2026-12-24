@@ -77,7 +77,7 @@ def test_the_request_body_follows_what_groq_accepts():
     assert body["model"] == "openai/gpt-oss-120b"
     assert body["temperature"] == 0.2 and 0 <= body["temperature"] <= 0.5
     assert body["tool_choice"] == "auto" and body["parallel_tool_calls"] is False
-    assert body["max_completion_tokens"] == 2048
+    assert body["max_completion_tokens"] == 4096
     assert body["tools"] == [TOOL]
     # parameters Groq rejects with a 400 are never sent
     assert not {"n", "logprobs", "logit_bias", "response_format", "stream"} & body.keys()
@@ -623,3 +623,9 @@ def test_describe_tolerates_missing_usage_and_empty_content():
     del body["usage"]
     reply = make(Server(httpx2.Response(200, json=body))).describe(PNG, "q", "s")
     assert reply.text == "" and reply.usage.total_tokens == 0
+
+
+def test_a_large_request_asks_for_a_shorter_answer():  # A171: the cap is used, not only computed
+    server = Server()
+    make(server).chat([{"role": "user", "content": "x" * 20_000}], [TOOL])
+    assert 2048 <= server.body["max_completion_tokens"] < 4096

@@ -6,7 +6,6 @@ import { Icon } from "./Icon";
 // A click that was meant for something else (a button that was under the pointer a moment ago)
 // must not approve: the buttons work only after the card has been on screen for a moment.
 const ARM_MS = 600;
-const LIMIT = 120; // seconds the server waits, for the bar only: the deadline comes from the server
 
 export function ApprovalCard({ approval, onAnswer }: { approval: Approval; onAnswer: (approve: boolean) => void }) {
   const [armed, setArmed] = useState(false);
@@ -45,7 +44,7 @@ export function ApprovalCard({ approval, onAnswer }: { approval: Approval; onAns
           {left}s left
         </span>
       </header>
-      <progress max={LIMIT} value={left} aria-hidden="true" />
+      <progress max={approval.totalSeconds} value={left} aria-hidden="true" />
       <p className="approval-what">{toolTitle(approval.tool)}</p>
       <p className="approval-meta">
         <code>{approval.tool}</code>
@@ -57,6 +56,8 @@ export function ApprovalCard({ approval, onAnswer }: { approval: Approval; onAns
       <h3>{many ? `Exactly these ${approval.operations} operations` : "Exactly this"}</h3>
       <pre className="lines">{approval.lines.join("\n")}</pre>
       <p className="approval-why">{risk.why}</p>
+      {/* After a long text the file and the warning have scrolled away: say them again. */}
+      {approval.reminder.length > 0 && <pre className="lines">{approval.reminder.join("\n")}</pre>}
       <footer>
         <button type="button" className="approve" disabled={!armed || sent} onClick={() => answer(true)}>
           {many ? `Approve all ${approval.operations}` : "Approve"}

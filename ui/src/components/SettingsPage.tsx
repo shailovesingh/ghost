@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { Settings } from "../protocol";
 import type { Connection } from "../state";
 import { Icon } from "./Icon";
 
-// The values come from the running Ghost. The page cannot change them (the server has no message
-// for it), so each row says where it is set.
+// The values come from the running Ghost. The page can change one thing only, the folders (the
+// server has no message for anything else), so each other row says where it is set.
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -39,10 +39,109 @@ const RULES: [string, string][] = [
   ["Create, move, rename or type", "Asks you"],
   ["Click on a web page, or anything hard to undo", "Asks you every time"],
   ["Run shell commands, leave the allowed folders or use passwords", "Blocked"],
-  ["No answer within two minutes", "Counts as rejected"],
+  ["No answer within two minutes (ten for a long text)", "Counts as rejected"],
 ];
 
-export function SettingsPage({ settings, conn }: { settings: Settings | null; conn: Connection }) {
+interface FolderActions {
+  add: (path: string) => void;
+  confirm: (id: string) => void;
+  remove: (path: string) => void;
+}
+
+interface Props {
+  settings: Settings | null;
+  conn: Connection;
+  running: boolean;
+  pending: { id: string; path: string } | null;
+  folders: FolderActions;
+  onCancel: () => void;
+}
+
+/** The only thing this page can change. Adding takes two steps: the server answers with the real
+ * folder, and nothing changes until that is confirmed. */
+function Folders({ settings: s, conn, running, pending, folders, onCancel }: Props & { settings: Settings }) {
+  const [path, setPath] = useState("");
+  const off = running || conn !== "open";
+  return (
+    <section className="group folders" aria-label="Folders">
+      <h2>Allowed folders</h2>
+      <p className="hint">
+        Ghost cannot use files anywhere else. It can list these folders without asking; reading and changing files is
+        asked.{running && " They can be changed when the task has ended."}
+      </p>
+      {s.folders.length ? (
+        <ul className="paths">
+          {s.folders.map((f) => (
+            <li key={f.path}>
+              <Icon name="folder" />
+              <code>{f.path}</code>
+              {f.source === "env" ? (
+                <span className="badge">from .env</span>
+              ) : (
+                <button type="button" className="text-button" disabled={off} onClick={() => folders.remove(f.path)}>
+                  Remove
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>None</p>
+      )}
+      {s.folder_notes.map((note) => (
+        <p className="hint" key={note}>
+          {note}
+        </p>
+      ))}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (path.trim()) folders.add(path.trim());
+        }}
+      >
+        {s.quick_folders.map((name) => (
+          <button type="button" className="quiet" key={name} disabled={off} onClick={() => folders.add(name)}>
+            {name[0].toUpperCase() + name.slice(1)}
+          </button>
+        ))}
+        <input
+          aria-label="Folder path"
+          placeholder="Full path of a folder"
+          value={path}
+          maxLength={1024}
+          onChange={(e) => setPath(e.target.value)}
+        />
+        <button type="submit" className="quiet" disabled={off || !path.trim()}>
+          Add folder
+        </button>
+      </form>
+      {pending && (
+        <div className="confirm" role="group" aria-label="Confirm the folder">
+          <p>
+            Let Ghost use this folder? <code>{pending.path}</code>
+          </p>
+          <button
+            type="button"
+            className="quiet"
+            disabled={off}
+            onClick={() => {
+              folders.confirm(pending.id);
+              setPath("");
+            }}
+          >
+            Yes, add it
+          </button>
+          <button type="button" className="quiet" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function SettingsPage(props: Props) {
+  const { settings, conn } = props;
   if (!settings) {
     return (
       <div className="settings">
@@ -57,8 +156,11 @@ export function SettingsPage({ settings, conn }: { settings: Settings | null; co
     <div className="settings">
       <h1>Settings</h1>
       <p className="lead">
-        Read-only here. Change them in Ghost's <code>.env</code> file, then restart <code>ghost ui</code>.
+        You can add and remove folders here. Everything else is read-only: change it in Ghost's <code>.env</code>{" "}
+        file, then restart <code>ghost ui</code>.
       </p>
+
+      <Folders {...props} settings={s} />
 
       <Group title="AI model">
         <Setting name="Model" help="Decides the steps. Text only.">
@@ -73,20 +175,6 @@ export function SettingsPage({ settings, conn }: { settings: Settings | null; co
       </Group>
 
       <Group title="Workspace">
-        <Setting name="Allowed folders" help="Ghost cannot use files anywhere else.">
-          {s.allowed_roots.length ? (
-            <ul className="paths">
-              {s.allowed_roots.map((r) => (
-                <li key={r}>
-                  <Icon name="folder" />
-                  <code>{r}</code>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            "None"
-          )}
-        </Setting>
         <Setting name="Ghost version">{s.version}</Setting>
       </Group>
 
