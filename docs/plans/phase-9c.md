@@ -1,6 +1,6 @@
 # Phase 9c plan: connected services (MCP)
 
-**Status:** draft, waiting for the owner's approval (D66, D71, D72, D73)
+**Status:** approved by the owner 2026-12-24, including D66, D71, D72 and D73. Part A is being built; Part B starts after Part A is merged
 **Branch:** `phase-9c`, from `main` at `43b1995`
 **New dependency:** none (see D71: this changes the overall Phase 9 plan)
 **Where this fits:** the third of six parts of Phase 9 (`phase-9a.md`, section 8). Only 9c may be built from this file.
