@@ -1,6 +1,6 @@
 # Phase 8a owner acceptance (manual)
 
-> **Status: waiting for the owner.**
+> **Status: waiting for the owner.** Merged into `main` on 2026-12-24 at the owner's request before this test; CI is green (step 1 done by the orchestrator), and the 8b decision is made (step 5). Steps 2 to 4 are still to do.
 
 **What already passed automatically, on Windows:**
 - the default suite, including the red-team matrix (2622 passed);

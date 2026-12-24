@@ -1,6 +1,6 @@
 # Phase 8b owner acceptance (manual)
 
-> **Status: waiting for the owner** (steps 3 to 6 need the Groq quota).
+> **Status: waiting for the owner.** Merged into `main` on 2026-12-24 at the owner's request before this test; CI green.
 
 **What already passed automatically, on Windows:**
 - the default suite, including the red-team matrix and the new "compromised box" channel (2786 passed, 1 skipped);
