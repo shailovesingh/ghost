@@ -629,3 +629,61 @@ def test_a_large_request_asks_for_a_shorter_answer():  # A171: the cap is used, 
     server = Server()
     make(server).chat([{"role": "user", "content": "x" * 20_000}], [TOOL])
     assert 2048 <= server.body["max_completion_tokens"] < 4096
+
+
+FINISH_TOOL = {"type": "function", "function": {"name": "finish", "parameters": {}}}
+CLOSING = {"outcome": "done", "summary": "Made notes.txt.", "evidence": [1]}
+
+
+def _refused(generation):
+    body = {"message": "no such tool", "code": "tool_use_failed", "failed_generation": generation}
+    return httpx2.Response(400, json={"error": body})
+
+
+@pytest.mark.parametrize(
+    "arguments", [CLOSING, json.dumps(CLOSING)], ids=["an object", "JSON text"]
+)
+def test_a_refused_call_with_the_arguments_of_finish_is_the_finish_call(arguments):  # A185
+    server = Server(_refused(json.dumps({"name": "json", "arguments": arguments})))
+    r = make(server).chat([], [TOOL, FINISH_TOOL])
+    (c,) = r.tool_calls
+    assert c.name == "finish" and json.loads(c.arguments) == CLOSING
+    assert r.refused and r.usage.total_tokens == 0 and len(server.requests) == 1
+
+
+@pytest.mark.parametrize("wrap", ["{}", "```json\n{}\n```", "  {}\n"])
+def test_a_text_answer_that_is_exactly_the_finish_arguments_is_the_finish_call(wrap):  # A185
+    text = wrap.replace("{}", json.dumps(CLOSING))
+    r = make(Server(httpx2.Response(200, json=completion(text)))).chat([], [FINISH_TOOL])
+    assert [c.name for c in r.tool_calls] == ["finish"] and r.text == "" and not r.refused
+    assert r.usage.total_tokens == 15
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {**CLOSING, "extra": 1},
+        {**CLOSING, "evidence": ["1"]},
+        {**CLOSING, "outcome": "ok"},
+        {"name": "fs__move", "arguments": {"src": "a", "dst": "b"}},
+        {"name": "json", "arguments": CLOSING, "more": 1},
+        [CLOSING],
+        "done",
+    ],
+)
+def test_anything_else_is_not_taken_for_finish(value):  # A185
+    text = json.dumps(value)
+    r = make(Server(httpx2.Response(200, json=completion(text)))).chat([], [FINISH_TOOL])
+    assert not r.tool_calls and r.text == text
+    with pytest.raises(LLMError) as e:
+        make(Server(_refused(text))).chat([], [FINISH_TOOL])
+    assert e.value.kind == "tool_rejected"
+
+
+def test_a_finish_shape_counts_only_when_finish_was_offered_and_the_answer_was_whole():  # A185
+    text = json.dumps(CLOSING)
+    assert not make(Server(httpx2.Response(200, json=completion(text)))).chat([], [TOOL]).tool_calls
+    cut = httpx2.Response(200, json=completion(text, finish="length"))
+    assert not make(Server(cut)).chat([], [FINISH_TOOL]).tool_calls
+    with pytest.raises(LLMError):
+        make(Server(_refused(text))).chat([], [TOOL])

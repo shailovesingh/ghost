@@ -668,6 +668,8 @@ class BoxHost:
             raise HostError("internal", f"the model request failed ({type(value).__name__})")
         reply: Reply = value
         self.model_calls += 1
+        if reply.refused:  # no usage came back (A36)
+            self.est_tokens += estimate_tokens(messages, self._tools)
         self.tokens += reply.usage.total_tokens
         self.prompt_tokens += reply.usage.prompt_tokens
         self.completion_tokens += reply.usage.completion_tokens

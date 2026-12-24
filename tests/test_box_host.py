@@ -103,6 +103,12 @@ SCENARIOS = {
         ),
         {},
     ),
+    "a_refused_finish": (  # A185: both sides count the request as an estimate
+        lambda e: FakeLLM(
+            reply(finish("done", "x"), tokens=0).model_copy(update={"refused": True})
+        ),
+        {},
+    ),
     "the_model_fails": (lambda e: FakeLLM(api_error("auth", "HTTP 401: bad key")), {}),
     "the_model_limit": (
         lambda e: FakeLLM(

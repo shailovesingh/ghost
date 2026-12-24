@@ -57,7 +57,14 @@ jobs:
       - run: uv sync --frozen
       # The default suite: `addopts` in pyproject.toml deselects every opt-in mark, and the
       # tests block sockets. No GROQ_API_KEY or GHOST_* variable is set here.
-      - run: uv run pytest -q
+      # The names of failed tests become public notes of the run (the full log needs a sign-in).
+      - shell: bash
+        run: |
+          set -o pipefail
+          uv run pytest -q -rfE | tee "$RUNNER_TEMP/pytest.txt" || {
+            grep -aE '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.txt" | head -9 | cut -c1-500 | sed 's/^/::error::/'
+            exit 1
+          }
 
   audit:
     runs-on: ubuntu-latest

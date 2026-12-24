@@ -397,6 +397,8 @@ class _Run:
             return self.dump(w)
 
         s.model_calls += 1
+        if reply.refused:  # no usage came back (A36)
+            s.est_tokens += estimate_tokens(w.history.messages, self.tools)
         s.tokens += reply.usage.total_tokens
         s.prompt_tokens += reply.usage.prompt_tokens
         s.completion_tokens += reply.usage.completion_tokens

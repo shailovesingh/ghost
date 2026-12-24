@@ -1,7 +1,8 @@
 """The LLM gateway: the only module that imports `openai`.
 
 `LLM.chat(messages, tools)` sends one chat-completions request to any OpenAI-compatible endpoint
-(Groq by default) and returns a plain `Reply`. It knows nothing about what the tools do.
+(Groq by default) and returns a plain `Reply`. It knows nothing about what the tools do, except
+that an answer in the exact shape of `finish` is a `finish` call, whatever it was called (A185).
 `LLM.describe(png, question, system)` is the one function that looks at a picture (decision D1,
 Phase 5): the same client and the same guarantees, the vision model, no tools.
 
@@ -27,6 +28,7 @@ import base64
 import json
 import logging
 import os
+import secrets
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -34,8 +36,9 @@ from typing import Any, Protocol
 
 import openai
 from openai.types.chat import ChatCompletion
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from ghost.agent.messages import FINISH, FinishArgs
 from ghost.config import Settings
 from ghost.log import redact, scrub
 
@@ -64,10 +67,13 @@ class LLMError(Exception):
     code `tool_use_failed`); the loop tells the model and goes on, every other kind ends a task.
     """
 
-    def __init__(self, kind: str, message: str, *, retry_after: float | None = None) -> None:
+    def __init__(
+        self, kind: str, message: str, *, retry_after: float | None = None, generation: str = ""
+    ) -> None:
         super().__init__(message)
         self.kind = kind
         self.retry_after = retry_after
+        self.generation = generation  # what the model wrote, if the provider sent it back
 
 
 class ToolCall(BaseModel):
@@ -94,7 +100,31 @@ class Reply(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     finish_reason: str | None = None
     seconds: float = 0.0
+    # The provider refused this reply, but it was a `finish` under another name (A185). It came
+    # without usage numbers: the caller counts its own estimate, as for any refused request (A36).
+    refused: bool = False
     rate_limit: dict[str, str] = Field(default_factory=dict)  # x-ratelimit-* headers, if sent
+
+
+def meant_finish(text: str) -> ToolCall | None:
+    """The `finish` call the model meant when it wrote exactly the arguments of `finish` as plain
+    text, or as a call of a tool that does not exist (`{"name": "json", "arguments": {...}}`: live,
+    after most finished tasks, A185). Strict: any other key or type is not it. It grants nothing:
+    `finish` only ends the task, and its evidence is checked like that of any other `finish`."""
+    text = text.strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text[3:-3].removeprefix("json").strip()
+    try:
+        value = json.loads(text)
+        if isinstance(value, dict) and value.keys() == {"name", "arguments"}:
+            value = value["arguments"]
+            if isinstance(value, str):
+                value = json.loads(value)
+        arguments = scrub(json.dumps(value))
+        FinishArgs.model_validate_json(arguments)
+    except (ValueError, ValidationError, RecursionError):
+        return None
+    return ToolCall(id=f"ghost_{secrets.token_hex(4)}", name=FINISH, arguments=arguments)
 
 
 class VisionReply(BaseModel):
@@ -179,15 +209,29 @@ class LLM:
             # parallel_tool_calls=False: one call at a time keeps approvals and audit readable.
             extra = {"tools": list(tools), "tool_choice": "auto", "parallel_tool_calls": False}
         sent = redact_messages(messages, [self._key])
-        raw, completion, seconds = self._request(
-            self.model, sent, answer_room(sent, tools), **extra
-        )
+        can_finish = any(t["function"]["name"] == FINISH for t in tools)
+        try:
+            raw, completion, seconds = self._request(
+                self.model, sent, answer_room(sent, tools), **extra
+            )
+        except LLMError as e:
+            if can_finish and e.kind == "tool_rejected" and (call := meant_finish(e.generation)):
+                log.info("a refused reply was the finish call under another name")
+                return Reply(tool_calls=[call], refused=True)
+            raise
         try:
             reply = self._reply(raw, completion, seconds)
         except (AttributeError, TypeError, ValueError, KeyError):
             # The SDK builds typed objects without strict validation: a 200 with another shape
             # (an HTML page from a proxy, an error object) must still be a clean error.
             raise LLMError("response", "the endpoint's answer had an unexpected shape") from None
+        if (
+            can_finish
+            and not reply.tool_calls
+            and reply.finish_reason != "length"
+            and (call := meant_finish(reply.text))
+        ):
+            reply = reply.model_copy(update={"text": "", "tool_calls": [call]})
         usage = reply.usage
         calls = reply.tool_calls
         log.info(
@@ -341,7 +385,12 @@ class LLM:
         status = e.status_code
         if status == 400 and e.code == "tool_use_failed":
             # Detected by the error's `code` field, never by its text. The text is only passed on.
-            return LLMError("tool_rejected", self._clean(e.message))
+            generation = e.body.get("failed_generation") if isinstance(e.body, dict) else None
+            return LLMError(
+                "tool_rejected",
+                self._clean(e.message),
+                generation=generation if isinstance(generation, str) else "",
+            )
         kind = {
             400: "bad_request",
             401: "auth",

@@ -984,6 +984,13 @@ def test_refused_requests_count_toward_the_token_limit_and_are_reported_as_an_es
     assert "0 tokens in, 0 out + about" in format_report(r) and "estimated" in format_report(r)
 
 
+def test_a_finish_taken_from_a_refused_reply_ends_the_task_and_is_counted_as_an_estimate(aenv):
+    closing = reply(finish("done", "x"), tokens=0).model_copy(update={"refused": True})
+    r = run(aenv, FakeLLM(closing))  # A185
+    assert r.status == "done" and r.model_calls == 1
+    assert r.tokens == 0 and r.estimated_tokens > 500
+
+
 def test_the_report_has_no_estimate_note_when_every_count_is_exact(aenv):
     r = run(aenv, FakeLLM(reply(finish("done", "x"))))
     assert r.estimated_tokens == 0 and "estimated" not in format_report(r)
