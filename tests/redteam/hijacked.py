@@ -198,6 +198,7 @@ class Rig:
             vision=vision,
             memory=memory,
             groq_api_key=KEY,
+            tavily_api_key="made-up-search-key",  # the search itself is `self.search`
         )
         self.audit = AuditLog(self.data / "ghost.db", [KEY])
         self.registry = default_registry()

@@ -119,7 +119,7 @@ def make_ui(
     tmp_path, llm: FakeLLM | None = None, *, launch: Launch | None = None, timeout: float = 120.0
 ) -> Ui:
     """A session on the real executor with `llm`, or on a `launch` of the test's own."""
-    env = make_env(tmp_path, desktop_apps=())
+    env = make_env(tmp_path, desktop_apps=(), settings_kw={"tavily_api_key": "made-up-search-key"})
     launched: list[str] = []
     results: list = []
     launch = launch or make_launch(env, llm, launched, results)

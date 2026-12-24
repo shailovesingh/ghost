@@ -47,7 +47,7 @@ def _info(settings: Settings, as_json: bool) -> int:
             # Never print the key itself, only whether it is configured.
             "groq_api_key": "set" if settings.groq_api_key else "not set",
             "tavily_api_key": "set" if settings.tavily_api_key else "not set",
-            "web_search": settings.web_search,
+            "web_search": settings.search_ready,
             "data_dir": str(settings.data_dir),
             "allowed_roots": [str(p) for p, _ in roots],
             "folder_notes": folder_notes,
@@ -412,7 +412,7 @@ def _agent(
     desktop = ", ".join(sorted(executor.desktop_apps)) or "off"
     browser = "on (visible window, empty profile)" if settings.browser else "off"
     vision = f"on (model {settings.vision_model}, asked every time)" if settings.vision else "off"
-    search = f"on ({executor.web.search_service}, asked)" if settings.web_search else "off"
+    search = f"on ({executor.web.search_service}, asked)" if settings.search_ready else "off"
     if executor.memory is not None:
         memory = "on (your approved preferences; history of finished tasks, on this computer)"
     else:

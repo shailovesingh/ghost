@@ -1,6 +1,7 @@
 # Phase 9b plan: search the web, and follow-up chat
 
 **Status:** approved by the owner 2026-12-24, including D65, D68 and D69
+**Amended 2026-12-24 by the owner, after the review:** the DuckDuckGo fallback and `ddgs` were removed. Everything below about them no longer applies: search needs a Tavily key.
 **Branch:** `phase-9b`, from `main` at `3e0dd3e`
 **New dependency:** `ddgs` (brings `primp`, `lxml`, `click`), see section 4
 **Where this fits:** the second of six parts of Phase 9 (`phase-9a.md`, section 8). Only 9b may be built from this file.

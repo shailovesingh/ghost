@@ -127,15 +127,12 @@ class FilterProxy:
         resolver: Resolver = system_resolver,
         connector: Connector = tcp_connector,
         max_connections: int = MAX_CONNECTIONS,
-        allowed_hosts: frozenset[str] | None = None,  # None: any public host (the browser)
     ) -> None:
-        self._allowed = allowed_hosts
         self._resolver = resolver
         self._connector = connector
         self._slots = threading.BoundedSemaphore(max_connections)
         self._lock = threading.Lock()
         self._open: set[socket.socket] = set()
-        self._stopped = threading.Event()  # nothing is connected or relayed after stop() (A188)
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None
         self.refusals: list[str] = []  # what was refused and why (for the log and the tests)
@@ -146,7 +143,6 @@ class FilterProxy:
         return int(self._server.server_address[1])
 
     def start(self) -> int:
-        self._stopped.clear()
         server = self._server = _Server(self)
         self._thread = threading.Thread(
             target=server.serve_forever,
@@ -159,7 +155,6 @@ class FilterProxy:
 
     def stop(self) -> None:
         """Stop accepting, close every open connection. Never raises, never waits for a peer."""
-        self._stopped.set()
         server, thread = self._server, self._thread
         self._server = self._thread = None
         try:
@@ -180,10 +175,7 @@ class FilterProxy:
 
     def _track(self, sock: socket.socket) -> None:
         with self._lock:
-            if not self._stopped.is_set():
-                self._open.add(sock)
-                return
-        _close(sock)  # accepted or connected while stop() ran
+            self._open.add(sock)
 
     def _serve(self, conn: socket.socket) -> None:
         """Handle one client. Never raises."""
@@ -235,9 +227,6 @@ class FilterProxy:
         if port != 443:
             self._refuse(conn, "403 Forbidden", f"port {port} is not allowed (only 443)")
             return None
-        if self._allowed is not None and (v6 or host.lower() not in self._allowed):
-            self._refuse(conn, "403 Forbidden", f"the host {host[:100]!r} is not allowed here")
-            return None
 
         try:
             answers = [v6] if v6 else self._resolver(host)
@@ -263,8 +252,6 @@ class FilterProxy:
 
         upstream = None
         for address in checked[:_MAX_ADDRESSES]:  # the addresses we checked, never the name
-            if self._stopped.is_set():  # stopped while the name was resolved
-                return None
             try:
                 upstream = self._connector(address, 443, CONNECT_SECONDS)
                 break
@@ -275,8 +262,6 @@ class FilterProxy:
             return None
         made.append(upstream)
         self._track(upstream)
-        if self._stopped.is_set():  # stopped while it connected: closed by the caller, unused
-            return None
         conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         if rest:  # the client spoke early: pass it on
             upstream.sendall(rest)

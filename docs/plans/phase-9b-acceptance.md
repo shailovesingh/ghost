@@ -2,7 +2,7 @@
 
 > **Status: ready.**
 
-**Checked before you:** all automatic suites on Windows, the architect's review (approved in round 2), two real Tavily searches, and one real task with a reply (made-up files). DuckDuckGo refused Ghost's search with a robot check, so these steps need your Tavily key in `.env`.
+**Checked before you:** all automatic suites on Windows, the architect's review (approved in round 2), two real Tavily searches, and one real task with a reply (made-up files). These steps need your Tavily key in `.env`.
 
 **Quota:** about 30 of the 100 Groq requests a day.
 

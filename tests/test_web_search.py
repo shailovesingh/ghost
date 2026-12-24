@@ -1,4 +1,4 @@
-"""`web.search` (D65): the two services against local fakes, the policy, the key and the prompt.
+"""`web.search` (D65): the service against a local fake, the policy, the key and the prompt.
 Nothing here reaches the internet."""
 
 import contextlib
@@ -7,22 +7,17 @@ import json
 import select
 import socket
 import ssl
-import subprocess
-import sys
 import threading
 import time
-from functools import partial
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import ddgs
 import pytest
 from box_support import ScriptedBox
 from conftest import FakeApprover, make_env
-from ddgs.engines import ENGINES
 from fake_llm import FakeLLM, call, finish, reply
-from fake_search import HIT, FakeSearch
+from fake_search import FakeSearch
 from pydantic import ValidationError
 
 from ghost.__main__ import main
@@ -54,7 +49,6 @@ from ghost.storage import AuditLog
 from ghost.tools import default_registry
 from ghost.tools import web as web_mod
 from ghost.tools.base import CancelToken, Interrupted, Observation, ToolError
-from ghost.tools.browser.proxy import FilterProxy
 
 # Not shaped like any known key: only redaction by value can hide it.
 KEY = "made-up-search-key-0123456789"
@@ -115,17 +109,11 @@ def test_asked_once_then_allowed_with_a_row_before_every_search(tmp_path):
     assert seen == [("started", "ask"), ("started", "allow")]  # written before it left
     (request,) = env.approver.requests
     assert request.ops[0] == "search the web for: one"
-    assert request.ops[1] == "service: DuckDuckGo (html.duckduckgo.com)"
+    assert request.ops[1] == "service: Tavily (api.tavily.com)"
     assert "not asked again (at most 5 in all)" in request.ops[2]
     assert "Their words are shown in the steps" in request.ops[2]
     assert request.ops[3] == "the search results will be sent to api.groq.com (the LLM provider)"
     assert not env.executor.web.private_read  # public results set no D29 mark
-
-
-def test_the_question_names_tavily_when_there_is_a_key(tmp_path):
-    env, _ = searching(tmp_path, settings_kw={"tavily_api_key": KEY})
-    search(env)
-    assert env.approver.requests[0].ops[1] == "service: Tavily (api.tavily.com)"
 
 
 def test_a_person_at_the_console_is_asked_too(tmp_path):
@@ -216,12 +204,22 @@ def test_a_search_does_not_run_without_an_audit_row(tmp_path, monkeypatch):
 
 
 def test_switched_off_it_is_not_offered_and_the_policy_refuses_it(tmp_path):
-    env, fake = searching(tmp_path, settings_kw={"web_search": False})
+    env, fake = searching(tmp_path, settings_kw={"tavily_api_key": KEY, "web_search": False})
     obs = search(env, caller="cli")
     assert obs.denied_by == "policy" and "GHOST_WEB_SEARCH" in obs.error and fake.queries == []
     registry = default_registry()
     assert "web.search" not in agent_tool_names(registry, env.settings)
-    assert "web.search" in agent_tool_names(registry, Settings())  # on by default
+    assert "web.search" in agent_tool_names(registry, Settings(tavily_api_key=KEY))  # by default
+
+
+@pytest.mark.parametrize("key", [None, "", "  "])
+def test_without_a_key_there_is_no_search_and_the_reason_is_given(tmp_path, key):
+    env = make_env(tmp_path, desktop_apps=(), settings_kw={"tavily_api_key": key})
+    assert env.executor.web.searcher is None
+    assert "web.search" not in agent_tool_names(env.registry, env.settings)
+    obs = search(env, caller="cli")
+    assert obs.denied_by == "policy" and "GHOST_TAVILY_API_KEY" in obs.error
+    assert env.approver.requests == []
 
 
 # --- the mark and the count in the audit log ----------------------------------------------------
@@ -396,14 +394,14 @@ def test_the_key_is_not_in_what_is_sent_to_the_model(tmp_path):
 def test_info_says_only_whether_there_is_a_key(monkeypatch, capsys):
     assert main(["info", "--json"]) == 0
     config = json.loads(capsys.readouterr().out)["config"]
-    assert config["tavily_api_key"] == "not set" and config["web_search"] is True
+    assert config["tavily_api_key"] == "not set" and config["web_search"] is False
     monkeypatch.setenv("GHOST_TAVILY_API_KEY", KEY)
     from ghost.config import get_settings
 
     get_settings.cache_clear()
     assert main(["info"]) == 0
     out, err = capsys.readouterr()
-    assert "Tavily key set" in out and KEY not in out + err
+    assert "on (asked); Tavily key set" in out and KEY not in out + err
 
 
 # --- Tavily against a local fake ----------------------------------------------------------------
@@ -540,152 +538,13 @@ def test_stop_during_a_tavily_search(tmp_path, tavily):
     assert env.rows()[-1]["status"] == "cancelled"
 
 
-def test_an_error_does_not_fall_back_to_the_other_service(tmp_path, tavily, monkeypatch):
-    monkeypatch.setattr(web_mod, "_duckduckgo", lambda *a: pytest.fail("the other service"))
+def test_a_refused_key_is_a_plain_error(tmp_path, tavily):
     with tavily(status=401):
         env = make_env(
             tmp_path, desktop_apps=(), agent_tools=AGENT_TOOLS, settings_kw={"tavily_api_key": KEY}
         )
         obs = search(env)
     assert obs.status == "error" and KEY not in obs.error + json.dumps(env.rows())
-
-
-# --- DuckDuckGo through ddgs ---------------------------------------------------------------------
-
-
-@pytest.fixture
-def wire(monkeypatch):
-    """The real `FilterProxy` with Ghost's own host list, but with a fake resolver and a
-    connector that reaches nothing: what was looked up and dialled is recorded."""
-    seen: dict = {"hosts": [], "dialled": [], "proxies": []}
-
-    def resolver(host):
-        seen["hosts"].append(host)
-        return ["93.184.216.34"]
-
-    def connector(address, port, timeout):
-        seen["dialled"].append(address)
-        raise OSError("no network in tests")
-
-    make = partial(FilterProxy, resolver=resolver, connector=connector)
-
-    def proxy(**kw):
-        seen["proxies"].append(make(**kw))
-        return seen["proxies"][-1]
-
-    monkeypatch.setattr(web_mod, "FilterProxy", proxy)
-    return seen
-
-
-def test_ddgs_reaches_only_the_one_host_and_the_proxy_is_stopped(wire):
-    with pytest.raises(ToolError, match="DuckDuckGo gave no results"):
-        web_mod.search("", "agentic commerce", never)
-    assert set(wire["hosts"]) == {"html.duckduckgo.com"} and wire["dialled"]
-    (proxy,) = wire["proxies"]
-    assert proxy._server is None  # stopped, although the search failed
-
-
-def test_with_the_engine_missing_no_other_host_is_reached(wire, monkeypatch):
-    """`ddgs` then uses every engine it has. The proxy is what stops it."""
-    monkeypatch.delitem(ENGINES["text"], "duckduckgo")
-    with pytest.raises(ToolError):
-        web_mod.search("", "agentic commerce", never)
-    assert wire["hosts"] == [] and wire["dialled"] == []
-    refused = wire["proxies"][0].refusals
-    assert refused and all("is not allowed here" in why for why in refused)
-
-
-def test_the_proxy_variables_have_no_effect(wire, monkeypatch):
-    with socket.socket() as trap:
-        trap.bind(("127.0.0.1", 0))
-        trap.listen()
-        trap.settimeout(0.2)
-        for name in ("DDGS_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
-            monkeypatch.setenv(name, f"http://127.0.0.1:{trap.getsockname()[1]}")
-        monkeypatch.setenv("NO_PROXY", "*")
-        with pytest.raises(ToolError):
-            web_mod.search("", "agentic commerce", never)
-        with pytest.raises(TimeoutError):
-            trap.accept()
-    assert wire["hosts"]  # it went through Ghost's proxy
-
-
-def test_what_ddgs_returns_is_mapped_and_it_is_asked_for_one_engine(monkeypatch):
-    asked = []
-
-    class Fake:
-        def __init__(self, proxy=None, timeout=None):
-            asked.append(proxy)
-
-        def text(self, query, **kw):
-            asked.append((query, kw))
-            return [{"title": HIT["title"], "href": HIT["url"], "body": HIT["extract"]}]
-
-    monkeypatch.setattr(ddgs, "DDGS", Fake)
-    assert web_mod.search("", "agents", never) == [HIT]
-    assert asked[0].startswith("http://127.0.0.1:")
-    assert asked[1] == ("agents", {"backend": "duckduckgo", "max_results": 5})
-
-
-def test_stop_during_a_duckduckgo_search(monkeypatch):
-    release = threading.Event()
-
-    class Slow:
-        def __init__(self, **kw):
-            pass
-
-        def text(self, query, **kw):
-            release.wait(30)
-            return []
-
-    def stopped():
-        raise Interrupted("cancelled")
-
-    monkeypatch.setattr(ddgs, "DDGS", Slow)
-    try:
-        with pytest.raises(Interrupted):
-            web_mod.search("", "agents", stopped)
-    finally:
-        release.set()
-
-
-def test_ddgs_is_not_imported_by_info_or_by_a_tavily_search(tmp_path):
-    code = """
-import sys
-from http.client import HTTPConnection
-from ghost.__main__ import main
-from ghost.tools import default_registry, web
-default_registry()
-assert main(["info"]) == 0
-web._tavily_connection = lambda: HTTPConnection("127.0.0.1", 1, timeout=1)
-try:
-    web.search("made-up-key", "x", lambda: None)
-except Exception as e:
-    print(type(e).__name__)
-assert not [m for m in sys.modules if m.split(".")[0] in ("ddgs", "primp", "lxml")]
-"""
-    done = subprocess.run(
-        [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=60
-    )
-    assert done.returncode == 0, done.stderr
-    assert "ToolError" in done.stdout
-
-
-@pytest.mark.usefixtures("loopback")
-def test_the_proxy_takes_only_its_host_list(wire):
-    proxy = web_mod._proxy()
-    port = proxy.start()
-    try:
-        for target in ("evil.example:443", "html.duckduckgo.com.evil.example:443",
-                       "duckduckgo.com:443", "[::1]:443", "html.duckduckgo.com:80"):  # fmt: skip
-            with socket.socket() as client:
-                client.settimeout(10)
-                client.connect(("127.0.0.1", port))
-                client.sendall(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
-                assert client.recv(100).split()[1] == b"403", target
-    finally:
-        proxy.stop()
-    assert wire["hosts"] == []
 
 
 def test_a_denial_is_not_taken_as_an_unattended_no(tmp_path):
@@ -738,52 +597,11 @@ def test_a_search_stopped_before_it_is_sent_is_never_sent(tavily, monkeypatch, h
     assert server.requests == []
 
 
-@pytest.mark.parametrize("held", ["resolver", "connector"])
-def test_a_stopped_proxy_connects_and_relays_nothing(held, loopback):
-    ours, theirs = socket.socketpair()
-    reached, release, dialled = threading.Event(), threading.Event(), []
-    far, near = socket.socketpair()
-
-    def wait(name):
-        if held == name:
-            reached.set()
-            release.wait(10)
-
-    def resolver(host):
-        wait("resolver")
-        return ["93.184.216.34"]
-
-    def connector(address, port, timeout):
-        dialled.append(address)
-        wait("connector")
-        return near
-
-    proxy = FilterProxy(resolver=resolver, connector=connector)
-    theirs.sendall(b"CONNECT html.duckduckgo.com:443 HTTP/1.1\r\n\r\nsecret bytes")
-    # served directly: a connection the server accepted but `stop()` did not see yet
-    proxy._track = lambda sock: None
-    thread = threading.Thread(target=proxy._serve, args=(ours,), daemon=True)
-    thread.start()
-    assert reached.wait(10)
-    proxy.stop()
-    release.set()
-    thread.join(10)
-    theirs.settimeout(5)
-    assert theirs.recv(100) == b""  # no "200 Connection Established"
-    if held == "resolver":
-        assert dialled == []
-    else:
-        far.settimeout(5)
-        assert far.recv(100) == b""  # closed, and the early bytes never reached it
-    for sock in (theirs, far, near):
-        sock.close()
-
-
 # --- A189: a search no prompt showed is printed whole by the host -----------------------------
 
 LONG = "agentic commerce " * 11 + "ENDS-HERE!!!!"  # 200 characters
 ESCAPED = '{"query": "' + "".join(f"\\u{ord(c):04x}" for c in "hidden words") + '"}'
-NOTICE = "web search, not asked again, sending to DuckDuckGo (html.duckduckgo.com): "
+NOTICE = "web search, not asked again, sending to Tavily (api.tavily.com): "
 
 
 def _check_shown(out: str, result) -> None:
@@ -857,7 +675,11 @@ def test_other_scripts_and_quotes_are_accepted(query):
 
 @pytest.mark.parametrize(
     ("kw", "shown"),
-    [({}, "DuckDuckGo"), ({"tavily_api_key": KEY}, "Tavily"), ({"web_search": False}, "off")],
+    [
+        ({}, "off"),
+        ({"tavily_api_key": KEY}, "Tavily"),
+        ({"tavily_api_key": KEY, "web_search": False}, "off"),
+    ],
 )
 def test_the_page_is_told_which_search_service_never_the_key(tmp_path, kw, shown):
     summary = summarize(Settings(data_dir=tmp_path, **kw))
@@ -1001,7 +823,9 @@ def test_a_connection_made_after_stop_is_closed_at_once(monkeypatch, loopback):
 def test_two_of_the_largest_results_fit_one_request_with_everything_on(tmp_path, address, kept):
     """Titles, extracts and queries of the largest size. With ordinary addresses every one stays;
     with the longest, the newest result keeps all five and the older one as many as fit."""
-    settings = Settings(data_dir=tmp_path, browser=True, vision=True, desktop_apps=["notepad"])
+    settings = Settings(
+        data_dir=tmp_path, browser=True, vision=True, desktop_apps=["notepad"], tavily_api_key=KEY
+    )
     registry = default_registry()
     names = agent_tool_names(registry, settings)
     tools, _ = build_tools([registry.get(n) for n in sorted(names)])
@@ -1015,7 +839,7 @@ def test_two_of_the_largest_results_fit_one_request_with_everything_on(tmp_path,
         history.add(assistant_message("", [(f"c{n}", "web__search", json.dumps({"q": query}))]))
         urls = [f"https://s{n}.example/{i}/".ljust(address, "u") for i in range(5)]
         hits = [{"title": "T" * 150, "url": url, "extract": "x" * 700} for url in urls]
-        data = {"query": query, "service": "DuckDuckGo (html.duckduckgo.com)", "results": hits}
+        data = {"query": query, "service": "Tavily (api.tavily.com)", "results": hits}
         result = Observation(ok=True, tool="web.search", status="ok", data=data, audit_id=n + 1)
         history.answer_observation(f"c{n}", "web__search", result)
         assert history.fit(tools, LIMITS.input_tokens), n

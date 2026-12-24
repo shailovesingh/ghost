@@ -35,8 +35,8 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("GROQ_API_KEY", "GHOST_GROQ_API_KEY"),
     )
-    # Web search (D65). On by default: nothing is sent without a yes. With a Tavily key it is
-    # used; without one (or with an empty value) DuckDuckGo.
+    # Web search (D65). On by default: nothing is sent without a yes. Without a Tavily key (or
+    # with an empty value) there is no search: see `search_ready`.
     web_search: bool = True
     tavily_api_key: SecretStr | None = None
     agent_model: str = "openai/gpt-oss-120b"
@@ -78,6 +78,11 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.strip() or None
         return v
+
+    @property
+    def search_ready(self) -> bool:
+        """Web search is offered only when it is on and there is a key to search with (D65)."""
+        return self.web_search and self.tavily_api_key is not None
 
     def secret_values(self) -> list[str]:
         """Every configured secret, for redaction: the log, the audit log, memory and what is

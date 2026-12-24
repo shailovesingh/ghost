@@ -101,8 +101,8 @@ def agent_tool_names(registry: ToolRegistry, settings: Settings) -> frozenset[st
     A tool family not named here is not offered (a new family must opt in). The desktop tools
     are offered only if the owner listed at least one app in GHOST_DESKTOP_APPS (D22), the browser
     tools only if GHOST_BROWSER is on (D31), and the two that send a picture only if GHOST_VISION
-    is on as well (D42). Of the memory tools only `remember` and `search` are offered, and only
-    with GHOST_MEMORY on (D50).
+    is on as well (D42), web search only with a Tavily key (D65). Of the memory tools only
+    `remember` and `search` are offered, and only with GHOST_MEMORY on (D50).
     """
     names = set()
     for tool in registry.all():
@@ -114,7 +114,7 @@ def agent_tool_names(registry: ToolRegistry, settings: Settings) -> frozenset[st
             continue
         if tool.uploads_image and not settings.vision:
             continue
-        if tool.name.startswith("web.") and not settings.web_search:
+        if tool.name.startswith("web.") and not settings.search_ready:
             continue
         if tool.name.startswith("memory.") and (
             not settings.memory or tool.name not in _MEMORY_OFFERED

@@ -1,13 +1,8 @@
 """`web.search`: the words leave this computer, the results come back as untrusted data (D65).
 
-Runs in the host (the box has no network). One of two services, never switched on its own:
-
-- **Tavily** if `GHOST_TAVILY_API_KEY` is set: one HTTPS POST with the stdlib to a host fixed
-  here, no redirects (`http.client` follows none) and no proxy from the environment.
-- **DuckDuckGo** through `ddgs` otherwise. `ddgs` silently uses *every* engine it has if the one
-  asked for is missing, so the barrier is Ghost's own `FilterProxy`, limited to one host: whatever
-  the package does, a request to anywhere else fails. The proxy is passed explicitly, so
-  `DDGS_PROXY` and the other proxy variables have no effect.
+Runs in the host (the box has no network). The service is Tavily, and without
+`GHOST_TAVILY_API_KEY` there is no search: one HTTPS POST with the stdlib to a host fixed here, no
+redirects (`http.client` follows none) and no proxy from the environment.
 
 Error messages are fixed text: an exception from a library can quote the request, and the
 request holds the key.
@@ -18,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
-import logging
 import socket
 import threading
 import time
@@ -40,21 +34,15 @@ from ghost.tools.base import (
     ToolRegistry,
 )
 from ghost.tools.browser import MAX_SEARCHES
-from ghost.tools.browser.proxy import FilterProxy
 
 TAVILY = "Tavily (api.tavily.com)"
-DUCKDUCKGO = "DuckDuckGo (html.duckduckgo.com)"
 TAVILY_HOST = "api.tavily.com"
-DUCKDUCKGO_HOST = "html.duckduckgo.com"
 
 RESULTS = 5
 TITLE_CHARS, URL_CHARS, EXTRACT_CHARS = 150, 300, 700
 TIMEOUT_S = 15.0  # for the whole search
 MAX_ANSWER = 1 << 20  # bytes
 _SLICE = 0.1
-
-for _name in ("ddgs", "primp"):  # their INFO lines quote requests
-    logging.getLogger(_name).setLevel(logging.WARNING)
 
 # `check` raises when the task is stopped or out of time; a search calls it while it waits.
 Check = Callable[[], None]
@@ -84,7 +72,7 @@ class SearchArgs(ToolArgs):
         return v
 
 
-# --- the two services ------------------------------------------------------------------------
+# --- the service -----------------------------------------------------------------------------
 
 
 def _wait(work: Callable[[], Any], abort: Callable[[], None], check: Check) -> Any:
@@ -134,7 +122,7 @@ def _tavily_connection() -> http.client.HTTPConnection:  # tests point this at a
     return http.client.HTTPSConnection(TAVILY_HOST, timeout=TIMEOUT_S)
 
 
-def _tavily(query: str, key: str, check: Check) -> list[dict[str, str]]:
+def search(key: str, query: str, check: Check) -> list[dict[str, str]]:
     body = json.dumps(
         {"query": query, "search_depth": "basic", "auto_parameters": False, "max_results": RESULTS}
     )
@@ -188,50 +176,6 @@ def _tavily(query: str, key: str, check: Check) -> list[dict[str, str]]:
     except ValidationError:
         raise ToolError("Tavily's answer had an unexpected shape") from None
     return [{"title": h.title, "url": h.url, "extract": h.content} for h in answer.results]
-
-
-def _proxy() -> FilterProxy:  # tests give it a fake resolver and connector
-    return FilterProxy(allowed_hosts=frozenset({DUCKDUCKGO_HOST}))
-
-
-def _duckduckgo(query: str, check: Check) -> list[dict[str, str]]:
-    from ddgs import DDGS  # only here: not for a Tavily search, not for `ghost info`
-
-    proxy = _proxy()
-    port = proxy.start()
-    try:
-
-        def work() -> list[dict[str, Any]]:
-            client = DDGS(proxy=f"http://127.0.0.1:{port}", timeout=int(TIMEOUT_S))
-            return client.text(query, backend="duckduckgo", max_results=RESULTS)
-
-        found = _wait(work, proxy.stop, check)
-        return [
-            {
-                "title": str(r.get("title", "")),
-                "url": str(r.get("href", "")),
-                "extract": str(r.get("body", "")),
-            }
-            for r in found
-        ]
-    except ToolError:
-        raise
-    except Exception as e:
-        raise ToolError(
-            f"DuckDuckGo gave no results ({type(e).__name__}): nothing matched, there is no "
-            "network, or it blocked the request"
-        ) from None
-    finally:
-        proxy.stop()
-
-
-def service_of(key: str) -> str:
-    return TAVILY if key else DUCKDUCKGO
-
-
-def search(key: str, query: str, check: Check) -> list[dict[str, str]]:
-    """The one service the question named: Tavily with a key, DuckDuckGo without."""
-    return _tavily(query, key, check) if key else _duckduckgo(query, check)
 
 
 # --- the tool --------------------------------------------------------------------------------

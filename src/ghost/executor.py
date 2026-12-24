@@ -184,15 +184,14 @@ class Executor:
         # it never is. `browser` replaces the factory (tests only: a constructor parameter).
         self.web = WebState(enabled=settings.browser, factory=browser or self._default_browser)
         # Web search (D65): the key stays in this closure, in this process. `search` replaces the
-        # real services (tests only).
+        # real service (tests only).
         # Where the words of a search that no prompt showed are printed, before it is sent (A189).
         # The host that runs the agent sets it; nothing the box sends reaches it.
         self.announce: Callable[[str], None] = log.warning
-        if settings.web_search:
-            key = settings.tavily_api_key
-            value = key.get_secret_value() if key else ""
-            self.web.search_service = web_tools.service_of(value)
-            self.web.searcher = search or partial(web_tools.search, value)
+        key = settings.tavily_api_key
+        if settings.web_search and (search or key):
+            self.web.search_service = web_tools.TAVILY
+            self.web.searcher = search or partial(web_tools.search, key.get_secret_value())
         # `LLM.describe` of the real model, only if GHOST_VISION is on (D42): without it the policy
         # refuses every tool that uploads a picture and no vision request can be built.
         self.vision_calls = 0  # pictures sent and the tokens they cost, for the task report

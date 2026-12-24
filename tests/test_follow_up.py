@@ -175,7 +175,7 @@ def test_a_task_that_starts_like_the_header_is_not_cut():
 @pytest.mark.usefixtures("loopback")
 def test_no_approval_is_carried_over_to_a_reply(tmp_path):
     fake = FakeSearch()
-    env = make_env(tmp_path, desktop_apps=())
+    env = make_env(tmp_path, desktop_apps=(), settings_kw={"tavily_api_key": KEY})
     llm = FakeLLM(
         reply(call("web__search", {"query": "one"})),
         done(),

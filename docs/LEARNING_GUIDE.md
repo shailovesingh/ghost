@@ -628,12 +628,12 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - `tests/test_write_files.py`, `tests/test_folders.py` (**new**).
 
 ### Phase 9b: web search and follow-up chat *(built: D65, D68, D69; architect-approved, the owner's acceptance is still to come)*
-- `src/ghost/tools/web.py` (**new**): the `web.search` tool. Why its own module: it is the only code that talks to a search service and the only importer of `ddgs`. How: a strict args model (one line, visible characters); the policy has already decided; the request runs on a worker thread that the tool watches, so Stop and a 15 s limit work even while a library blocks; Tavily is one stdlib HTTPS request with a strict Pydantic answer; DuckDuckGo goes through Ghost's `FilterProxy` limited to one host; results are cut, cleaned and limited to http and https. Trade-offs: an abandoned worker thread may finish on its own; `ddgs` is unofficial and can break.
+- `src/ghost/tools/web.py` (**new**): the `web.search` tool. Why its own module: it is the only code that talks to a search service. How: a strict args model (one line, visible characters); the policy has already decided; the request runs on a worker thread that the tool watches, so Stop and a 15 s limit work even while the request blocks; Tavily is one stdlib HTTPS request with a strict Pydantic answer; results are cut, cleaned and limited to http and https. Trade-offs: an abandoned worker thread may finish on its own; without a Tavily key there is no search (a DuckDuckGo fallback was built and removed: the service refused it, and it added three packages).
 - `security/policy.py`, `executor.py`, `storage.py`, `tools/base.py` (changed): off, private read and the cap of 5 deny; the first search asks; the yes and the count live in `executor.web`; the audit row comes first; one shared rule says which reads are private.
 - `tools/browser/proxy.py` (changed): an optional set of allowed hosts.
 - `api/session.py` (changed): the turns kept in memory and the record built from them. `agent/` (changed): the separate message, its field in `Hello`, the private mark in `index.db` with a migration, no history summary for a reply.
 - `tests/fake_search.py` (**new**): a search service that records what it was asked, so no test can reach a real one.
-- `tests/test_web_search.py` (**new**): the tool against local fakes, the policy, the audit rows, the key in no output, and `ddgs` with its engine removed (the proxy still allows one host).
+- `tests/test_web_search.py` (**new**): the tool against local fakes, the policy, the audit rows, the key in no output, and no search without a key.
 - `tests/test_follow_up.py` (**new**): the record's size and order, no approval carried over, the mark through several turns and a resume, "New chat".
 
 ---

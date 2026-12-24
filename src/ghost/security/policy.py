@@ -60,7 +60,10 @@ def _decide_search(ctx: ToolContext, agent: bool) -> Decision:
     one is asked of every caller, and its yes covers the rest."""
     web = ctx.web
     if web is None or web.searcher is None:
-        return Decision(Verdict.DENY, "web search is off (GHOST_WEB_SEARCH=false)")
+        return Decision(
+            Verdict.DENY,
+            "web search is off: it needs GHOST_TAVILY_API_KEY, and GHOST_WEB_SEARCH not false",
+        )
     if web.private_read:
         return Decision(
             Verdict.DENY,

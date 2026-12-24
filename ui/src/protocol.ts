@@ -11,7 +11,7 @@ export interface Settings {
   desktop_apps: string[];
   browser: boolean;
   vision: boolean;
-  web_search: "off" | "Tavily" | "DuckDuckGo";
+  web_search: "off" | "Tavily";
   folders: Folder[];
   folder_notes: string[];
   quick_folders: string[];
@@ -87,7 +87,7 @@ function isSettings(v: unknown): v is Settings {
     isStrList(v.desktop_apps) &&
     typeof v.browser === "boolean" &&
     typeof v.vision === "boolean" &&
-    (v.web_search === "off" || v.web_search === "Tavily" || v.web_search === "DuckDuckGo") &&
+    (v.web_search === "off" || v.web_search === "Tavily") &&
     Array.isArray(v.folders) &&
     v.folders.every((f) => isObj(f) && isStr(f.path) && isStr(f.source)) &&
     isStrList(v.folder_notes) &&

@@ -22,7 +22,7 @@ flowchart TB
     RUN --> FS[Filesystem tools]
     RUN --> BR[Browser tools<br/>Playwright]
     RUN --> DT[Desktop tools]
-    RUN --> WS["Web search (P9b)<br/>Tavily, or DuckDuckGo via ddgs"]
+    RUN --> WS["Web search (P9b)<br/>Tavily, only with a key"]
     DT --> WIN["Windows adapter (primary, P1b)<br/>UIA + mss + SendInput"]
     DT -.-> GN["GNOME/Wayland adapter (P1c)<br/>xdg-portal + AT-SPI"]
     VER -->|Observation| AG
@@ -284,7 +284,7 @@ flowchart LR
 
 **`web.search(query)`** (D65, `tools/web.py`, R1) runs in the host, because the box has no network. The policy refuses it when search is off, after the task read private data (D29) and after 5 searches; otherwise the first search of a task is asked for every caller, with the exact words and the service, and later ones run. The yes is kept in `executor.web`, set in `commit()` like an approved site and cleared by `end_task()`. An audit row is written before every search leaves. Results (title, address, extract; 5 at most, cut and cleaned, only http and https) are untrusted data; they do not mark the task private, but the history keeps no summary of a task that searched (A130). When the conversation must be shortened, old results keep their titles and addresses.
 
-**Two services, one named in the question.** With `GHOST_TAVILY_API_KEY`: one `http.client` HTTPS request to a fixed host, no redirects, no environment proxy, 1 MiB cap, strict Pydantic answer. Without it: the `ddgs` package, whose requests are forced through Ghost's `FilterProxy` with one allowed host, `html.duckduckgo.com`, because `ddgs` silently uses other engines when the named one is missing. A failure is a plain error; Ghost never switches service on its own.
+**One service, named in the question.** Tavily, with `GHOST_TAVILY_API_KEY`: one `http.client` HTTPS request to a fixed host, no redirects, no environment proxy, 1 MiB cap, strict Pydantic answer. Without a key the tool is not offered and the policy refuses it (`Settings.search_ready`). A failure is a plain error.
 
 **Follow-up** (D68, `ghost ui` only). The page sends only `follow_up: true|false`. `UiSession` keeps the last 5 turns in memory (request, how it ended, Ghost's action lines, the model's answer) and gives a reply a short record of them (2,400 characters at most, newest first) as a separate message before the request; it is the first thing cut when the request is over budget. A reply is a new task with a new executor, so no approval is carried over. The private-data mark is: it is stored by the host in `index.db` when the task is registered, so a resume and a compromised box cannot clear it. The history keeps no summary of a reply.
 

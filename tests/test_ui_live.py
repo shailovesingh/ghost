@@ -36,7 +36,9 @@ class Live:
     """`ghost ui` as a user starts it, in a thread: the real uvicorn on a real socket."""
 
     def __init__(self, tmp_path, llm):
-        self.env = make_env(tmp_path, desktop_apps=())
+        self.env = make_env(
+            tmp_path, desktop_apps=(), settings_kw={"tavily_api_key": "made-up-search-key"}
+        )
         self.llm, self.launched, self.results = llm, [], []
         launch = make_launch(self.env, llm, self.launched, self.results)
         self.server, self.sock, self.session = make_server(self.env.settings, launch, TOKEN)
@@ -267,7 +269,7 @@ def test_the_settings_page_and_the_suggestions_show_what_is_really_on(chromium, 
     s = live.env.settings
     assert s.agent_model in text and s.llm_base_url.host in text and str(live.env.root) in text
     capabilities = page.get_by_role("region", name="Computer capabilities")
-    assert capabilities.locator("dd").all_inner_texts() == ["None", "Off", "Off", "DuckDuckGo"]
+    assert capabilities.locator("dd").all_inner_texts() == ["None", "Off", "Off", "Tavily"]
     page.close()
 
 
@@ -297,7 +299,7 @@ def test_the_widgets_count_what_happened_and_the_theme_can_be_switched(chromium,
         "Off",
         "Off",
         "Off",
-        "DuckDuckGo",
+        "Tavily",
     ]
     colour = "getComputedStyle(document.querySelector('.composer textarea')).color"
     light = page.evaluate(colour)
@@ -461,13 +463,13 @@ def test_the_search_question_a_reply_and_new_chat(chromium, live):
     card = page.locator("section.approval")
     card.wait_for()
     text = card.inner_text()
-    assert "search the web for: agentic commerce" in text and "DuckDuckGo" in text
+    assert "search the web for: agentic commerce" in text and "Tavily" in text
     assert "not asked again" in text
     page.get_by_role("button", name="Approve").click()
     ended("Found one source.")
     # the second search was not asked: the host's own line shows it whole, as a note (A189)
     feed = page.locator(".timeline")
-    assert "sending to DuckDuckGo (html.duckduckgo.com): shops run by agents" in feed.inner_text()
+    assert "sending to Tavily (api.tavily.com): shops run by agents" in feed.inner_text()
     assert box.get_attribute("placeholder") == "Reply to continue"
     assert "research agentic commerce" in page.locator(".reply-hint").inner_text()
 
@@ -493,5 +495,5 @@ def test_the_search_question_a_reply_and_new_chat(chromium, live):
     page.get_by_role("button", name="Settings", exact=True).click()
     capabilities = page.get_by_role("region", name="Computer capabilities")
     capabilities.wait_for()
-    assert "Web search" in capabilities.inner_text() and "DuckDuckGo" in capabilities.inner_text()
+    assert "Web search" in capabilities.inner_text() and "Tavily" in capabilities.inner_text()
     page.close()

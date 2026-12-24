@@ -103,7 +103,7 @@ class Summary(BaseModel):
     desktop_apps: list[str]
     browser: bool
     vision: bool
-    web_search: Literal["off", "Tavily", "DuckDuckGo"]  # which service, never the key
+    web_search: Literal["off", "Tavily"]  # which service, never the key
     folders: list[FolderInfo] = Field(default_factory=list)
     folder_notes: list[str] = Field(default_factory=list)
     quick_folders: list[str] = Field(default_factory=list)  # buttons the page offers
@@ -131,13 +131,7 @@ def summarize(settings: Settings) -> Summary:
         desktop_apps=list(settings.desktop_apps),
         browser=settings.browser,
         vision=settings.vision,
-        web_search=(
-            "off"
-            if not settings.web_search
-            else "Tavily"
-            if settings.tavily_api_key
-            else "DuckDuckGo"
-        ),
+        web_search="Tavily" if settings.search_ready else "off",
     )
 
 

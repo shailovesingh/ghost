@@ -66,9 +66,6 @@ _NOT_COPIED = frozenset(
         "fastapi",
         "starlette",
         "uvicorn",
-        "ddgs",  # web search runs in the host (D65)
-        "primp",
-        "lxml",
         "__pycache__",
     }
 )

@@ -1,4 +1,4 @@
-"""A stand-in for both search services: no network. It keeps every query it was sent."""
+"""A stand-in for the search service: no network. It keeps every query it was sent."""
 
 from __future__ import annotations
 
