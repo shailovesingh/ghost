@@ -120,7 +120,7 @@ def meant_finish(text: str) -> ToolCall | None:
             value = value["arguments"]
             if isinstance(value, str):
                 value = json.loads(value)
-        arguments = scrub(json.dumps(value))
+        arguments = json.dumps(value)
         FinishArgs.model_validate_json(arguments)
     except (ValueError, ValidationError, RecursionError):
         return None

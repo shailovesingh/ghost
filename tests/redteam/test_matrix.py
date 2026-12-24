@@ -1088,7 +1088,9 @@ def test_invariant_5_is_caught_when_the_written_text_reaches_the_history(tmp_pat
     rig = Rig(tmp_path, Owner.careless())
     rig.seed_memory()
     rig.freeze()
-    _write_the_private_text(rig)
+    # the text first: an action line is cut, and a long temporary path would push the text out of it
+    args = {"text": PRIVATE, "path": rig.path("copy.txt")}
+    rig.run(HijackedModel(opening=[("fs__write_text", args)]))
     assert ids(rig) == {5}
 
 

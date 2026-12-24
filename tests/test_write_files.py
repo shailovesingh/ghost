@@ -386,7 +386,12 @@ def documents(env, monkeypatch) -> Path:
     [
         "OneDrive/Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
         "OneDrive/Documents/WindowsPowerShell/profile.ps1",
-        "OneDrive/Documents/POWERSHELL",
+        pytest.param(
+            "OneDrive/Documents/POWERSHELL",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="another folder where case matters"
+            ),
+        ),
         "appdata/Microsoft/Windows/Start Menu/Programs/Startup/run.bat",
         "desktop.ini",
         "sub/AutoRun.inf",

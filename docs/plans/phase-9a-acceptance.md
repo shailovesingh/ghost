@@ -1,10 +1,10 @@
 # Phase 9a owner acceptance (manual)
 
-> **Status: not ready yet.** Do this after the "finish" fix below is in.
+> **Status: ready.** The "finish" fix below is in, but has only been tested with a fake model so far.
 
 **Passed automatically on Windows:** the default suite, `-m ui`, `-m sandbox` (with the network row) and the red-team matrix through the box. The architect approved 9a in round 2.
 
-**With the real model (made-up files, 2026-12-24):** every file was written correctly: a new file, a replaced line, and an 873-word guide in one answer. **Known problem, older than 9a:** the model often ends a task under a wrong tool name ("json", "answer") or in plain text. Groq refuses the wrong name, and the task can end as `UNFINISHED` although the file is right.
+**With the real model (made-up files, 2026-12-24):** every file was written correctly: a new file, a replaced line, and an 873-word guide in one answer. **Known problem, older than 9a:** the model often ends a task under a wrong tool name ("json", "answer") or in plain text. Groq refuses the wrong name, and the task could end as `UNFINISHED` although the file was right. Ghost now accepts such a closing answer (A185). If you still see `UNFINISHED` after a correct write, note the reason it shows and tell the orchestrator.
 
 **Quota:** the free Groq plan allowed 100 requests a day when this was measured. These steps need about 25.
 

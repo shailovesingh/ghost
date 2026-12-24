@@ -188,3 +188,39 @@ The full suites, `-m ui`, `-m sandbox` and the boxed matrix (run by the orchestr
 ## After round 2 (orchestrator, 2026-12-24)
 
 A181-A184 fixed without a further round, as the review allows: the message says order is not compared; the comment gives the measured 2.3 s; two tests added (a large old file with a short text, a text that quotes the approved line); CLAUDE.md corrected.
+
+## A185: the closing answer under another name (commit `7731267`, 2026-12-24)
+
+**Verdict: APPROVED.** Two new findings, 1 MINOR and 1 NIT; neither blocks.
+
+### Verification
+
+- `ruff check .` and `ruff format --check .` clean (183 files). `test_llm`, `test_agent_loop`, `test_box_host`, `test_agent_isolation` and `test_tokens`: 208 passed.
+- Four mutations in copies outside the repository, all caught: the estimate removed in the host, the estimate removed in the loop, the cut-off check, the "was `finish` offered" check.
+- Own scripts for the parser (21 inputs), the imports, a key inside `failed_generation`, and the shell step of the workflow. The full suites are the orchestrator's; the real model was not called.
+
+### The questions
+
+- **Can text of a file, page or tool result get here without the model writing it?** No. The two sources are the content of the reply and `failed_generation`, both the model's own output. A model that is told to repeat a file word for word could repeat an object in this shape, and that would now end the task instead of bringing a reminder. Prompt injection could already do that: a hijacked model calls `finish`.
+- **Does it grant anything?** No. `finish` starts no tool. `judge_finish` still refuses evidence that is not a successful call of this task, the box's host checks the evidence again, and the summary stays labelled as the model's claim. An object without evidence gives an "answer only" result, as the real call does.
+- **How strict is it?** Refused: any extra key, a wrong type (`true` or `1.0` as evidence), text before or after, two levels of wrapping, a list, a number of 5,000 digits, 100,000 brackets, a summary over the limit. With a key given twice the last one counts, and exactly that value is passed on.
+- **Imports.** `ghost.llm` now also loads `agent.messages`, `memory`, `platform`, `security.approval`, `security.paths` and `tools.base` (961 modules before, 973 now). No import cycle: each of eleven modules was imported first in a fresh process. The box already loaded all of these, so nothing new runs in it; the executor and the policy are still not loaded there.
+- **Counting.** One model call and one estimate on each side, and a test compares the two. The estimate covers what was sent, not the answer, as for every refused request (A36).
+- **The wire.** `Reply.refused` has a default and is set by the host only. The box and the host come from the same source (fingerprint), so no old box meets a new host.
+- **A key in `failed_generation`.** It is not in the error's text, its `repr` or the log line of the exception. In the arguments of `finish` it would be passed on unmasked, exactly like the arguments of any normal call; the model is never sent the key.
+- **The workflow.** Every note is one line that starts with `::error::`, so a test name or message cannot begin a command of its own there (tried with `::stop-commands::` and `%0A`). The full pytest output goes to the log as it did before. The job has a read-only token and no secrets, and whoever can change a test can run code there anyway. A failure still fails the job, a success still passes. The names and messages of failed tests are now visible without signing in: fine for made-up test data.
+
+### A186 [MINOR] No document mentions the change
+- Where: `docs/`, `CLAUDE.md`.
+- Evidence: no file there names A185 or says that a misnamed closing answer is accepted. The gateway used to know nothing about the tools; that is a change of its role.
+- Recommendation: one entry in PROJECT_BRAIN (what was measured, what is accepted), one question in the LEARNING_GUIDE ("why is it safe to correct the model's mistake here?"), and half a sentence in CLAUDE.md that `llm.meant_finish` is the only place that reinterprets a reply.
+- Why it matters: a tolerant parser must be documented with its limits, or the next person makes it more tolerant.
+
+### A187 [NIT] `scrub` in `meant_finish` does nothing
+- Where: `src/ghost/llm.py` `meant_finish`: `scrub(json.dumps(value))`.
+- Evidence: `json.dumps` writes a lone surrogate as the plain characters `\ud800`, so `scrub` finds nothing. The validation then refuses the object, so the result is safe (`None`).
+- Recommendation: drop `scrub`, or leave it with a comment.
+
+### Later (not a finding)
+
+- A provider that answers 200 with a call of an unknown tool ("json") instead of refusing it still goes the old way: the call is denied and the model tries again.
