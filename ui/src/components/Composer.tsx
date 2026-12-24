@@ -81,8 +81,7 @@ export function Composer(p: ComposerProps) {
             Stop
           </button>
         ) : (
-          <button type="button" className="primary" disabled={!canStart} onClick={p.onStart}>
-            Start
+          <button type="button" className="send" aria-label="Start" title="Start" disabled={!canStart} onClick={p.onStart}>
             <Icon name="arrowUp" />
           </button>
         )}

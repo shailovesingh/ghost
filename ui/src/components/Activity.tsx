@@ -1,27 +1,31 @@
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { phaseOf, type Item, type Task } from "../state";
 import { argRows, CLOSED_WORDS, clock, duration, PHASES, toolTitle } from "../words";
-import { GhostMark } from "./GhostMark";
 import { Icon, type IconName } from "./Icon";
 
 /** The right-hand panel: what Ghost did in this task, step by step, from Ghost's own lines. */
-export function Activity({ task, open, onClose }: { task: Task | null; open: boolean; onClose: () => void }) {
+export function Activity({ task, open, onClose, overview }: {
+  task: Task | null;
+  open: boolean;
+  onClose: () => void;
+  overview: ReactNode; // shown while there is no task to follow
+}) {
   return (
     <aside className="activity" aria-label="Task activity" inert={!open}>
       <div className="activity-inner">
-        <header className="panel-head">
-          <h2>Activity</h2>
-          <button type="button" className="icon-button" aria-label="Close activity" onClick={onClose}>
-            <Icon name="cross" />
-          </button>
-        </header>
         {task ? (
-          <Feed key={task.id} task={task} />
-        ) : (
-          <div className="activity-empty">
-            <GhostMark />
-            <p>Idle. Each step appears here while Ghost works.</p>
+          <div className="panel feed">
+            <header className="panel-head">
+              <h2>Activity</h2>
+              <button type="button" className="icon-button" aria-label="Close activity" onClick={onClose}>
+                <Icon name="cross" />
+              </button>
+            </header>
+            <Feed key={task.id} task={task} />
           </div>
+        ) : (
+          overview
         )}
       </div>
     </aside>
@@ -87,7 +91,7 @@ function Feed({ task }: { task: Task }) {
   );
 }
 
-function Row(p: { icon: IconName; tone: string; title: string; text?: string; at?: number | null; children?: React.ReactNode }) {
+function Row(p: { icon: IconName; tone: string; title: string; text?: string; at?: number | null; children?: ReactNode }) {
   return (
     <li className={`row tone-${p.tone}`}>
       <span className="row-icon">

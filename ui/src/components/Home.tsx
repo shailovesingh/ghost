@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { Settings } from "../protocol";
 import { baseName } from "../words";
-import { GhostMark } from "./GhostMark";
+import { GhostHero } from "./GhostHero";
 import { Icon, type IconName } from "./Icon";
 
 interface Idea {
@@ -55,35 +55,53 @@ function ideas(s: Settings): Idea[] {
   ];
 }
 
+function IdeaButton({ idea, onPick }: { idea: Idea; onPick: (text: string) => void }) {
+  return (
+    <button type="button" disabled={!!idea.off} onClick={() => onPick(idea.text)}>
+      <Icon name={idea.icon} />
+      <span>
+        {idea.title}
+        {idea.off && <small>{idea.off}</small>}
+      </span>
+    </button>
+  );
+}
+
+const greeting = () => {
+  const h = new Date().getHours();
+  return h < 5 ? "Hello" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+};
+
 export function Home({ settings, onPick, children }: {
   settings: Settings | null;
   onPick: (text: string) => void;
   children: ReactNode; // the composer
 }) {
+  const all = settings ? ideas(settings) : [];
   return (
     <div className="home">
-      <GhostMark size="large" />
-      <h1>What can I help you do today?</h1>
-      <p className="lead">
-        Ghost carries out tasks on this computer, one step at a time. It asks before it reads a file or
-        changes anything.
-      </p>
-      {children}
-      {settings && (
-        <ul className="ideas" aria-label="Suggested tasks">
-          {ideas(settings).map((idea) => (
+      <h1>
+        <span>{greeting()}.</span> What can I help you do today?
+      </h1>
+      <p className="lead">I work on this computer one step at a time, and ask before I read a file or change anything.</p>
+      <div className="stage">
+        <GhostHero />
+        <ul className="bubbles" aria-label="Suggested tasks">
+          {all.slice(0, 4).map((idea) => (
             <li key={idea.icon}>
-              <button type="button" disabled={!!idea.off} onClick={() => onPick(idea.text)}>
-                <Icon name={idea.icon} />
-                <span>
-                  {idea.title}
-                  {idea.off && <small>{idea.off}</small>}
-                </span>
-              </button>
+              <IdeaButton idea={idea} onPick={onPick} />
             </li>
           ))}
         </ul>
-      )}
+      </div>
+      {children}
+      <ul className="pills" aria-label="More tasks">
+        {all.slice(4).map((idea) => (
+          <li key={idea.icon}>
+            <IdeaButton idea={idea} onPick={onPick} />
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

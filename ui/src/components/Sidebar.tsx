@@ -3,16 +3,18 @@ import { PHASES } from "../words";
 import { GhostMark } from "./GhostMark";
 import { Icon } from "./Icon";
 
-export function Sidebar({ state, open, onSelect, onSettings }: {
+export function Sidebar({ state, open, dark, onSelect, onSettings, onDark }: {
   state: State;
   open: boolean;
+  dark: boolean;
   onSelect: (id: number | null) => void;
   onSettings: () => void;
+  onDark: (dark: boolean) => void;
 }) {
   const work = state.view === "work";
   return (
     <nav className="sidebar" aria-label="Ghost" inert={!open}>
-      <div className="sidebar-inner">
+      <div className="sidebar-inner panel">
         <p className="brand">
           <GhostMark />
           Ghost
@@ -58,6 +60,11 @@ export function Sidebar({ state, open, onSelect, onSettings }: {
           <button type="button" className="nav" aria-current={work ? undefined : "page"} onClick={onSettings}>
             <Icon name="gear" />
             Settings
+          </button>
+          <button type="button" role="switch" aria-checked={dark} className="nav" onClick={() => onDark(!dark)}>
+            <Icon name="moon" />
+            Dark mode
+            <span className="switch" />
           </button>
           <p className="link-state">
             <span className={`state-dot tone-${state.conn === "open" ? "good" : state.conn === "closed" ? "bad" : "live"}`} />

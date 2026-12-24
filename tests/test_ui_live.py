@@ -282,6 +282,26 @@ def test_the_question_and_its_buttons_fit_the_window(chromium, live, width):
     page.close()
 
 
+def test_the_widgets_count_what_happened_and_the_theme_can_be_switched(chromium, live):
+    page = chromium.new_page(viewport={"width": 1500, "height": 800}, color_scheme="light")
+    page.goto(live.url)
+    session = page.get_by_role("region", name="This session")
+    session.wait_for()
+    assert session.locator("dd").all_inner_texts() == ["0 of 0", "0", "0"]
+    tools = page.get_by_role("region", name="What Ghost can use")
+    assert tools.locator("small").all_inner_texts() == ["1 folder", "Off", "Off", "Off"]
+    colour = "getComputedStyle(document.querySelector('.composer textarea')).color"
+    light = page.evaluate(colour)
+    page.get_by_role("switch", name="Dark mode").click()
+    assert page.evaluate(colour) != light
+    start_task(page)
+    page.get_by_role("button", name="Approve").click()
+    page.locator("pre.report").wait_for(state="attached")
+    page.get_by_role("button", name="New task").click()
+    assert session.locator("dd").all_inner_texts() == ["1 of 1", "1", "1"]
+    page.close()
+
+
 class Evil(BaseHTTPRequestHandler):
     """Another website, on another local port, that even knows the token."""
 

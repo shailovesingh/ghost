@@ -4,15 +4,15 @@ import { Composer } from "./components/Composer";
 import { Conversation } from "./components/Conversation";
 import { Home } from "./components/Home";
 import { Icon } from "./components/Icon";
+import { Overview } from "./components/Overview";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
 import { activeTask, phaseOf } from "./state";
 import { useGhost } from "./useGhost";
 import { PHASES } from "./words";
 
-/** Whether the window is at least this wide, kept up to date. */
-function useWide(px: number): boolean {
-  const query = `(min-width: ${px}px)`;
+/** Whether a media query matches, kept up to date. */
+function useMedia(query: string): boolean {
   const [wide, setWide] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
     const m = window.matchMedia(query);
@@ -29,20 +29,28 @@ export function App({ token }: { token: string | null }) {
   // null: not chosen by the owner, so it follows the window's width
   const [sidebarChoice, setSidebar] = useState<boolean | null>(null);
   const [activityChoice, setActivity] = useState<boolean | null>(null);
-  const roomForSidebar = useWide(860);
-  const roomForBoth = useWide(1160);
+  const roomForSidebar = useMedia("(min-width: 860px)");
+  const roomForBoth = useMedia("(min-width: 1160px)");
+  // the system's theme until the owner picks one (kept until the page closes)
+  const systemDark = useMedia("(prefers-color-scheme: dark)");
+  const [darkChoice, setDark] = useState<boolean | null>(null);
+  const dark = darkChoice ?? systemDark;
 
   const active = activeTask(state);
   const task = state.tasks.find((t) => t.id === state.selected) ?? null;
   const shown = task ?? active;
   const sidebar = sidebarChoice ?? roomForSidebar;
-  const activity = activityChoice ?? (roomForBoth && state.view === "work" && task !== null);
+  const activity = activityChoice ?? (roomForBoth && state.view === "work");
   const phase = phaseOf(active);
   const status = PHASES[phaseOf(state.view === "settings" ? active : shown)];
 
   useEffect(() => {
     document.title = phase === "waiting" ? "Approval needed - Ghost" : active ? "Working - Ghost" : "Ghost";
   }, [phase, active]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  }, [dark]);
 
   /** On a small window the sidebar lies over the page: close it once something was chosen. */
   const leaveSidebar = () => {
@@ -100,8 +108,8 @@ export function App({ token }: { token: string | null }) {
 
   return (
     <div className={`app${sidebar ? " with-sidebar" : ""}${activity ? " with-activity" : ""}`}>
-      <Sidebar state={state} open={sidebar} onSelect={select} onSettings={openSettings} />
-      <div className="main">
+      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} />
+      <div className="main panel">
         <header className="topbar">
           <button
             type="button"
@@ -167,7 +175,12 @@ export function App({ token }: { token: string | null }) {
           </div>
         )}
       </div>
-      <Activity task={shown} open={activity} onClose={() => setActivity(false)} />
+      <Activity
+        task={shown}
+        open={activity}
+        onClose={() => setActivity(false)}
+        overview={<Overview settings={state.settings} tasks={state.tasks} onSettings={openSettings} />}
+      />
       <button
         type="button"
         className="scrim"
