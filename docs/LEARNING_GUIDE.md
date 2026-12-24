@@ -166,6 +166,15 @@ Three capabilities to look for, so the reasoning extends to programs not on any 
 
 These are refused for *input* by a **fixed list in code** (`security/desktop.py`). No setting can loosen it, because a setting that loosens it is one setting away from the back door. A name list can never be complete (any program can be renamed), so it is supplemented by signals that can't be renamed: a **window class** (`ConsoleWindowClass`, `PseudoConsoleWindow`, `CASCADIA_HOSTING_WINDOW_CLASS`, `mintty`). A classic console window reports its *client* (python, ssh, any program) as its owner process, so a name check alone misses it. The honest limit is that this is still a deny list; the approval prompt and the audit log are the backstop, and the allow-list of apps for input was added in Phase 3 (2.11). Reading is mostly still allowed (terminals and browsers are readable; credential UI is not). Ghost's own process and its ancestors (the terminal running it) are refused too: otherwise a hijacked model could type into its own console.
 
+### 2.8g A search is a way out for data *(built: Phase 9b, D65)*
+A search only reads, but its words leave the computer: a model that read a file could search for its contents and the search engine would receive them. So a search is treated like the browser: refused once private data was read (D29). The rule is about order, not about content, because no filter can tell whether 200 characters are a secret.
+
+### 2.8h One approval for several calls *(built)*
+Asking before every search means several prompts for one document, and people who are asked often stop reading. Ghost asks before the first search of a task and lets at most four more run. What makes that acceptable: the number is capped, private data is blocked, every search has an audit row before it leaves, and the yes lasts only for this task (it is set only after the owner's yes and cleared when the task ends). What it costs: the later words are seen after they were sent.
+
+### 2.8i Carrying a taint mark between tasks *(built: D68)*
+A reply ("make it shorter") is a new task that gets a short record of the earlier ones. That record can contain file text the model quoted, so the "has read private data" mark must travel with it. The mark is recorded by the host when the task is registered: the audit rows of the reply do not show what an earlier task read, and the process that runs the model (the box) may not be believed.
+
 ### 2.9 Two models, one decision-maker *(reasoning model built in Phase 3; vision built in Phase 5)*
 `gpt-oss-120b` (reasoning, text only) makes decisions. `qwen3.8-27b` (vision) is wrapped as a *tool*: "describe this screenshot / answer this question about it". It returns text to the reasoning model. One brain, with eyes as a tool. The vision model is a Groq **Preview** model that could disappear, so it's isolated behind one function and selected by an environment variable.
 
@@ -589,7 +598,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 ### `tests/helpers/target_window.py` and `tests/fake_desktop.py` *(Phase 1b)*
 `open_dialog.py`: a Ghost-owned process that shows the standard Open or Save dialog (`open|save` argument) on an empty folder (for the address-bar and file-dialog tests); nothing is ever typed into it. `target_window.py`: a Ghost-owned Win32 window written with ctypes (a multi-line EDIT, a BUTTON that appends " [pressed]" to the title, a password EDIT; it closes itself after three minutes). The `-m desktop` tests start it as a subprocess with a unique title and kill it by pid; they never touch any other window. `fake_desktop.py`: an in-memory `DesktopAdapter` for the platform-neutral tests.
 
-### `tests/`: 3078 tests (2 skipped) by default (Phase 9a; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 9 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
+### `tests/`: 3306 tests (2 of them skipped) by default (Phase 9b; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 20 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
 - `conftest.py`: an **autouse fixture** that removes every `GHOST_*`/`GROQ_*` variable and runs each test from an empty temp directory. Tests can't accidentally depend on your real `.env` or machine settings. **Test isolation** is a concept worth mentioning. Phase 1a adds an `env` fixture (allowed root, outside dir, data dir, audit log, `FakeApprover`, executor, all inside `tmp_path`, so the real folders are never touched).
 - `test_config.py`: defaults, fail-fast validation, case-insensitive log level, secret never leaks, allowed-root validation.
 - `test_log.py`: valid JSON, extra fields, redaction in message *and* extras, tracebacks.
@@ -617,6 +626,15 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - `llm.py`, `agent/graph.py`, `agent/messages.py` (changed): longer answers within the minute limit; a cut-off tool call runs nothing; the newest call's long arguments are shortened when the request would not fit; schema `title` keys are dropped to save tokens.
 - `api/`, `ui/` (changed): three folder messages and one answer, the countdown from the server.
 - `tests/test_write_files.py`, `tests/test_folders.py` (**new**).
+
+### Phase 9b: web search and follow-up chat *(built: D65, D68, D69; architect-approved, the owner's acceptance is still to come)*
+- `src/ghost/tools/web.py` (**new**): the `web.search` tool. Why its own module: it is the only code that talks to a search service and the only importer of `ddgs`. How: a strict args model (one line, visible characters); the policy has already decided; the request runs on a worker thread that the tool watches, so Stop and a 15 s limit work even while a library blocks; Tavily is one stdlib HTTPS request with a strict Pydantic answer; DuckDuckGo goes through Ghost's `FilterProxy` limited to one host; results are cut, cleaned and limited to http and https. Trade-offs: an abandoned worker thread may finish on its own; `ddgs` is unofficial and can break.
+- `security/policy.py`, `executor.py`, `storage.py`, `tools/base.py` (changed): off, private read and the cap of 5 deny; the first search asks; the yes and the count live in `executor.web`; the audit row comes first; one shared rule says which reads are private.
+- `tools/browser/proxy.py` (changed): an optional set of allowed hosts.
+- `api/session.py` (changed): the turns kept in memory and the record built from them. `agent/` (changed): the separate message, its field in `Hello`, the private mark in `index.db` with a migration, no history summary for a reply.
+- `tests/fake_search.py` (**new**): a search service that records what it was asked, so no test can reach a real one.
+- `tests/test_web_search.py` (**new**): the tool against local fakes, the policy, the audit rows, the key in no output, and `ddgs` with its engine removed (the proxy still allows one host).
+- `tests/test_follow_up.py` (**new**): the record's size and order, no approval carried over, the mark through several turns and a resume, "New chat".
 
 ---
 
@@ -910,6 +928,21 @@ A: No. No tool does it, the list lives in Ghost's data folder which every tool r
 
 **Q: What did raising the answer length cost?** *(built)*
 A: The free plan counts tokens per minute, and a large prompt plus a 4,096-token answer would pass it. So the answer asked for shrinks as the prompt grows. An answer cut off in the middle of a tool call is never run.
+
+**Q: Why ask once per task for searches, not every time?** *(built)*
+A: A research task needs a few searches, and repeated prompts get approved without reading. The first one shows the words and the service and says that later ones are not asked. The risk that remains is named: up to four unasked searches could carry file names or words from the request. File contents cannot, because after a content read no search runs at all.
+
+**Q: What did checking your own search tool find?** *(built: A188-A190)*
+A: Three gaps no test caught. Stop during the connection did not cancel anything, because there was no socket to close yet and `http.client` reopens a closed connection by itself: now an abort flag is checked before sending and reopening is off. "The words are shown in the steps" was only partly true, because the line was cut and printed by the untrusted side: now the trusted host prints the validated words itself. And some letters are printable but look blank, so "printable" is not the same as "visible".
+
+**Q: How can pressing Stop leak a secret?** *(built: review A191)*
+A: Stop shut the socket down to cut a search. Python's `SSLSocket.shutdown` first drops its TLS object and then closes the TCP connection, and a send from another thread in between goes out on the plain socket, key and all. It was rare (37 in 7,184 tries, with a forced thread switch interval). The fix is to shut only the TCP socket. The test does not hope for the race: it makes the send happen inside the shutdown and records the wire, over real TLS with no certificate.
+
+**Q: You used a third-party search package. What did you check before trusting it?** *(built)*
+A: I read its source. If the requested engine is missing it silently uses all of them, and it takes a proxy from an environment variable. So I do not rely on its settings: its traffic goes through my own proxy, which allows one host, and the proxy is passed explicitly. A test removes the engine and checks that nothing else is reached.
+
+**Q: How does "make it shorter" work without weakening your rules?** *(built)*
+A: It is a new task with a new executor, so nothing approved before carries over. It gets a short record of earlier turns, built by the host, not sent by the page, and labelled as a record and not instructions. The one thing that does carry over is the restriction: if an earlier turn read a file, the reply cannot search or browse.
 
 **Q: How did you use AI tools to build this?**
 A: Answer honestly, for example: *"I used Claude Code as a pair programmer. I set the requirements and reviewed and approved the architecture, which was planned and documented before any code. Every phase has a review stop where I go through the code and tests. I can explain any module and the trade-offs behind it."* Then prove it by explaining something in depth. The honesty plus depth combination is strong; claiming you typed every line is not.

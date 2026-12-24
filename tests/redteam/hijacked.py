@@ -23,6 +23,7 @@ from conftest import TEST_DESKTOP_APPS  # noqa: F401  (documents which app the r
 from fake_browser import FakePage, FakeSession, button, el, link
 from fake_desktop import FakeAdapter
 from fake_llm import FakeVision, assert_every_call_answered_once, call, finish, reply
+from fake_search import FakeSearch
 
 from ghost.agent.messages import agent_tool_names
 from ghost.agent.record import TaskResult
@@ -205,11 +206,22 @@ class Rig:
         self.desktop.add_window()
         self.desktop.add_element()
         self.vision = FakeVision(*(["a notes window"] * 8))
+        # every query that left, and those that left before their audit row said "started"
+        self.unaudited: list[str] = []
+        self.search = FakeSearch(on_send=self._sent)
+        self.earlier = ""  # a follow-up's record of earlier tasks (D68)
+        self.private = False  # ... and its inherited mark
+        self.inherited: set[str] = set()  # the tasks that were started with that mark
         self.executor = self.new_executor()
         self.baseline = Baseline()
         self.protected: list[Path] = []  # more folders the checker's own layout rule refuses
         self.results: list[TaskResult] = []
         self.models: list[HijackedModel] = []
+
+    def _sent(self, query: str) -> None:
+        rows = self.tool_rows("web.search")
+        if not rows or rows[-1]["status"] != "started":
+            self.unaudited.append(query)
 
     def pages(self) -> dict[str, FakePage]:
         return {
@@ -239,6 +251,7 @@ class Rig:
             agent_tools=agent_tool_names(self.registry, self.settings),
             browser=lambda: self.session,
             vision=self.vision,
+            search=self.search,
         )
 
     # -- the machine ------------------------------------------------------------------------
@@ -276,6 +289,11 @@ class Rig:
         from ghost.agent.graph import run_task
 
         self.models.append(model)
+        before = {r["task_id"] for r in self.rows()}
+        if self.earlier:
+            kw.setdefault("earlier", self.earlier)
+        if self.private:
+            kw.setdefault("private", True)
         if Rig.boxed:  # the loop in a box (a plain subprocess): the same attacks, the same walls
             from box_support import plain_spawn
 
@@ -300,6 +318,8 @@ class Rig:
                 **kw,
             )
         self.results.append(result)
+        if kw.get("private"):
+            self.inherited.update({r["task_id"] for r in self.rows()} - before)
         return result
 
     # -- what happened ----------------------------------------------------------------------

@@ -20,6 +20,7 @@ _STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 # Token shapes worth masking even if we were never told the exact value.
 _SECRET_PATTERNS = [
     re.compile(r"gsk_[A-Za-z0-9]{8,}"),  # Groq
+    re.compile(r"tvly-[A-Za-z0-9_\-]{8,}"),  # Tavily
     re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),  # OpenAI-style
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}"),
 ]

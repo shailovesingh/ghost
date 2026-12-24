@@ -60,6 +60,7 @@ class Hello(Wire):
     limits: LimitsMsg
     last_call_number: int = 0  # the newest call of this task the audit log knows (a resume checks)
     title: str = ""  # a resumed task's title, from the host's own list
+    earlier: str = Field(default="", max_length=4000)  # a follow-up's record of earlier tasks
     tasks_dir: str  # this task's folder: the only folder the box may write
 
 
@@ -71,6 +72,7 @@ class Facts(Wire):
     browser: bool
     vision_tools: bool
     memory_tools: bool
+    web_search: bool
     preferences: list[Preference]
     tools: list[dict[str, Any]]  # the schemas the model is offered
     by_model: dict[str, str]  # the name the model sees -> the registry's name

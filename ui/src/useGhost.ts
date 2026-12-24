@@ -44,9 +44,9 @@ export function useGhost(token: string | null) {
   }, []);
 
   const start = useCallback(
-    (task: string) => {
+    (task: string, followUp: boolean) => {
       dispatch({ type: "start", text: task, now: Date.now() });
-      send({ type: "start", task });
+      send({ type: "start", task, follow_up: followUp });
     },
     [send],
   );

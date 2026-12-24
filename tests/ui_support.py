@@ -11,6 +11,7 @@ from typing import Any
 import anyio
 from conftest import Env, make_env
 from fake_llm import FakeLLM
+from fake_search import FakeSearch
 from starlette.testclient import TestClient
 
 from ghost.agent.graph import run_task
@@ -92,11 +93,12 @@ class Socket:
         return [m for m in self.seen if m["type"] == kind]
 
 
-def make_launch(env: Env, llm: FakeLLM, launched: list, results: list) -> Launch:
+def make_launch(env: Env, llm: FakeLLM, launched: list, results: list, search=None) -> Launch:
     """What `ghost ui` does for a task, with the fake model: the real executor around the
-    session's approver and cancel token, and the real `run_task`."""
+    session's approver and cancel token, and the real `run_task`. Web searches go to `search` or
+    a new fake, never to a real service."""
 
-    def launch(task, cancel, approver, out):
+    def launch(task, cancel, approver, out, **follow_up):
         launched.append(task)
         executor = Executor(
             env.registry,
@@ -105,8 +107,9 @@ def make_launch(env: Env, llm: FakeLLM, launched: list, results: list) -> Launch
             approver,
             cancel=cancel,
             agent_tools=agent_tool_names(env.registry, env.settings),
+            search=search or FakeSearch(),
         )
-        results.append(run_task(task, llm, executor, env.registry, out=out))
+        results.append(run_task(task, llm, executor, env.registry, out=out, **follow_up))
         return results[-1]
 
     return launch

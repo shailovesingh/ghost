@@ -84,6 +84,11 @@ export function App({ token }: { token: string | null }) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  // A reply continues the newest task, and only while that one is on screen: the server's record
+  // is of the latest tasks. Anything else is a new chat.
+  const replyTo =
+    state.view === "work" && task !== null && task === state.tasks.at(-1) && task.result !== null ? task : null;
+
   const composer = (
     <Composer
       draft={draft}
@@ -92,8 +97,9 @@ export function App({ token }: { token: string | null }) {
       running={state.running}
       phase={phase}
       settings={state.settings}
+      replyTo={replyTo?.text ?? null}
       onStart={() => {
-        start(draft);
+        start(draft, replyTo !== null);
         setDraft("");
       }}
       onStop={stop}
@@ -182,7 +188,20 @@ export function App({ token }: { token: string | null }) {
         {(state.view === "work" ? task !== null : state.running) && (
           <div className="dock">
             {composer}
-            <p className="hint">Each task starts fresh, without the one before it.</p>
+            {replyTo ? (
+              <p className="hint reply-hint">
+                <span>
+                  Continues: <q>{replyTo.text.length > 80 ? `${replyTo.text.slice(0, 80)}...` : replyTo.text}</q>
+                  {replyTo.result?.private &&
+                    " This chat has read files or windows, so a reply cannot search or browse."}
+                </span>
+                <button type="button" className="link" onClick={() => select(null)}>
+                  New chat
+                </button>
+              </p>
+            ) : (
+              <p className="hint">This starts a new chat, without the tasks before it.</p>
+            )}
           </div>
         )}
       </div>

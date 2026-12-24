@@ -11,6 +11,7 @@ export interface Settings {
   desktop_apps: string[];
   browser: boolean;
   vision: boolean;
+  web_search: "off" | "Tavily" | "DuckDuckGo";
   folders: Folder[];
   folder_notes: string[];
   quick_folders: string[];
@@ -54,13 +55,14 @@ export type ServerMessage =
       reason: string;
       resumable: boolean;
       task_id: string | null;
+      private: boolean; // this chat read files or windows: a reply cannot search or browse
       actions: ActionLine[];
     }
   | { type: "notice"; text: string };
 
 export type ClientMessage =
   | { type: "hello"; token: string }
-  | { type: "start"; task: string }
+  | { type: "start"; task: string; follow_up: boolean }
   | { type: "answer"; id: string; ops_hash: string; approve: boolean }
   | { type: "stop" }
   | { type: "folder_add"; path: string }
@@ -85,6 +87,7 @@ function isSettings(v: unknown): v is Settings {
     isStrList(v.desktop_apps) &&
     typeof v.browser === "boolean" &&
     typeof v.vision === "boolean" &&
+    (v.web_search === "off" || v.web_search === "Tavily" || v.web_search === "DuckDuckGo") &&
     Array.isArray(v.folders) &&
     v.folders.every((f) => isObj(f) && isStr(f.path) && isStr(f.source)) &&
     isStrList(v.folder_notes) &&
@@ -149,6 +152,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         isNum(v.exit_code) &&
         isStr(v.reason) &&
         typeof v.resumable === "boolean" &&
+        typeof v.private === "boolean" &&
         (v.task_id === null || isStr(v.task_id)) &&
         Array.isArray(v.actions) &&
         v.actions.every(isAction)
@@ -160,6 +164,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
             reason: v.reason,
             resumable: v.resumable,
             task_id: v.task_id as string | null,
+            private: v.private,
             actions: v.actions as ActionLine[],
           }
         : null;

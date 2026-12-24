@@ -52,9 +52,13 @@ CREATE TABLE IF NOT EXISTS ghost_tasks (
     title TEXT NOT NULL,
     state TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
-    task TEXT NOT NULL DEFAULT ''
+    task TEXT NOT NULL DEFAULT '',
+    private INTEGER NOT NULL DEFAULT 0,
+    follow_up INTEGER NOT NULL DEFAULT 0
 )
 """
+# Added in Phase 9b (D68): an index.db made before gets them.
+_NEW_COLUMNS = ("private", "follow_up")
 _TASK_TABLES = frozenset({"checkpoints", "writes"})  # LangGraph's, the only tables of a task's db
 _OLD_TABLES = _TASK_TABLES | {"ghost_tasks"}  # before Phase 8b / in round 1: one shared file
 _CREATE = re.compile(r"CREATE TABLE (IF NOT EXISTS )?\"?(checkpoints|writes)\"? \(", re.IGNORECASE)
@@ -70,19 +74,30 @@ class TaskRow:
     state: str  # "running" (or crashed: nobody holds its lock) or "resumable"
     reason: str
     task: str = ""  # what the owner asked, as the host recorded it ('' for an older task)
+    private: bool = False  # it inherited the D29 mark from an earlier task of its chat (D68)
+    follow_up: bool = False  # it was a reply: its summary is not kept in the history
 
 
 class Store(Protocol):
     """What the loop (`graph.py`) needs of the place it saves to. The host's `TaskStore` does all of
     it; in the box `BoxStore` opens the one database and leaves the rest to the host."""
 
-    def register(self, task_id: str, task: str) -> None: ...
+    def register(
+        self, task_id: str, task: str, *, private: bool = False, follow_up: bool = False
+    ) -> None: ...
 
     def set_state(self, task_id: str, state: str, reason: str = "") -> None: ...
 
     def connection(self, task_id: str) -> sqlite3.Connection: ...
 
     def remove(self, task_id: str) -> None: ...
+
+
+_COLUMNS = "task_id, created, updated, title, state, reason, task, private, follow_up"
+
+
+def _row(values: tuple) -> TaskRow:
+    return TaskRow(*values[:7], private=bool(values[7]), follow_up=bool(values[8]))
 
 
 def _now() -> str:
@@ -191,6 +206,13 @@ class TaskStore:
         self.dir.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.execute(_SCHEMA)
+            if self._missing_columns(conn):  # only then is the write lock needed (A200)
+                # two Ghosts started together: the second waits here, then sees the columns (A194)
+                conn.execute("BEGIN IMMEDIATE")
+                for column in self._missing_columns(conn):
+                    conn.execute(
+                        f"ALTER TABLE ghost_tasks ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                    )
         for old in (data_dir / "tasks.db", self.dir / DB_NAME):
             if old.is_file():
                 self._split_old_file(old)
@@ -233,15 +255,32 @@ class TaskStore:
 
     # -- the index ------------------------------------------------------------------------------
 
-    def register(self, task_id: str, task: str) -> None:
+    @staticmethod
+    def _missing_columns(conn: sqlite3.Connection) -> list[str]:
+        have = {row[1] for row in conn.execute("PRAGMA table_info(ghost_tasks)")}
+        return [c for c in _NEW_COLUMNS if c not in have]
+
+    def register(
+        self, task_id: str, task: str, *, private: bool = False, follow_up: bool = False
+    ) -> None:
         """A new task: its folder, and its row (the title is the start of `task`; the whole text is
-        kept here, in the host's own file, for the history entry of a resumed task)."""
+        kept here, in the host's own file, for the history entry of a resumed task). `private` and
+        `follow_up` are what a resume cannot learn from the task's own audit rows (D68)."""
         self.task_dir(task_id).mkdir(exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO ghost_tasks "
-                "(task_id, created, updated, title, state, task) VALUES (?, ?, ?, ?, 'running', ?)",
-                (task_id, _now(), _now(), task[:TITLE_CHARS], task[:TASK_CHARS]),
+                "(task_id, created, updated, title, state, task, private, follow_up) "
+                "VALUES (?, ?, ?, ?, 'running', ?, ?, ?)",
+                (
+                    task_id,
+                    _now(),
+                    _now(),
+                    task[:TITLE_CHARS],
+                    task[:TASK_CHARS],
+                    private,
+                    follow_up,
+                ),
             )
 
     def set_state(self, task_id: str, state: str, reason: str = "") -> None:
@@ -254,19 +293,17 @@ class TaskStore:
     def get(self, task_id: str) -> TaskRow | None:
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT task_id, created, updated, title, state, reason, task FROM ghost_tasks "
-                "WHERE task_id = ?",
-                (task_id,),
+                f"SELECT {_COLUMNS} FROM ghost_tasks WHERE task_id = ?",
+                (task_id,),  # noqa: S608
             ).fetchone()
-        return TaskRow(*row) if row else None
+        return _row(row) if row else None
 
     def all(self) -> list[TaskRow]:
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT task_id, created, updated, title, state, reason, task FROM ghost_tasks "
-                "ORDER BY updated DESC"
+                f"SELECT {_COLUMNS} FROM ghost_tasks ORDER BY updated DESC"  # noqa: S608
             ).fetchall()
-        return [row for row in (TaskRow(*r) for r in rows) if valid_id(row.task_id)]
+        return [row for row in map(_row, rows) if valid_id(row.task_id)]
 
     def expired(self, now: datetime | None = None) -> list[str]:
         """Ids of tasks not touched for `RETENTION_DAYS` days."""
@@ -406,7 +443,9 @@ class BoxStore:
     def __init__(self, folder: Path) -> None:
         self.dir = folder
 
-    def register(self, task_id: str, title: str) -> None:
+    def register(
+        self, task_id: str, title: str, *, private: bool = False, follow_up: bool = False
+    ) -> None:
         """The host made the folder and the index row before it started the box."""
 
     def set_state(self, task_id: str, state: str, reason: str = "") -> None:

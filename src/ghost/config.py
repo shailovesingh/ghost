@@ -35,6 +35,10 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("GROQ_API_KEY", "GHOST_GROQ_API_KEY"),
     )
+    # Web search (D65). On by default: nothing is sent without a yes. With a Tavily key it is
+    # used; without one (or with an empty value) DuckDuckGo.
+    web_search: bool = True
+    tavily_api_key: SecretStr | None = None
     agent_model: str = "openai/gpt-oss-120b"
     vision_model: str = "qwen/qwen3.8-27b"
 
@@ -65,6 +69,22 @@ class Settings(BaseSettings):
     # by default, and a box that cannot start means the task does not run (fail closed). False
     # runs the loop in this process, as before. Ignored on Linux (no box there yet).
     sandbox: bool = True
+
+    @field_validator("tavily_api_key", mode="before")
+    @classmethod
+    def _empty_key_is_none(cls, v: object) -> object:
+        if isinstance(v, SecretStr):
+            v = v.get_secret_value()
+        if isinstance(v, str):
+            return v.strip() or None
+        return v
+
+    def secret_values(self) -> list[str]:
+        """Every configured secret, for redaction: the log, the audit log, memory and what is
+        sent to the model. A new secret is added here and nowhere else."""
+        keys = (self.groq_api_key, self.tavily_api_key)
+        values = [k.get_secret_value().strip() for k in keys if k is not None]
+        return [v for v in values if v]
 
     @field_validator("log_level", mode="before")
     @classmethod

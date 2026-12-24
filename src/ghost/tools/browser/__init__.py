@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ghost.tools.base import ToolError
 
 TEXT_CAP = 200  # longest label / field name / value we hand out
+MAX_SEARCHES = 5  # web searches in one task (D65)
 
 
 class PageState(BaseModel):
@@ -162,7 +163,7 @@ class BrowserSession(Protocol):
 
 @dataclass
 class WebState:
-    """Everything the browser rules remember during one task. It lives in the executor, so it
+    """Everything the web rules remember during one task. It lives in the executor, so it
     holds for every caller (CLI, tests, the agent); the loop only starts and ends a task.
 
     `approved` holds site keys (host without a leading `www.`) the owner approved by approving an
@@ -180,6 +181,16 @@ class WebState:
     # sites may be gone to while that click runs, and not a moment longer: the executor sets this
     # right before the click and clears it right after, whatever happens (D39, A99).
     click_urls: tuple[str, ...] = ()
+    # Web search (D65). `searcher(query, check)` sends the words to `search_service`, the line the
+    # question names (None: GHOST_WEB_SEARCH is off). `search_approved` is set by the executor
+    # after a yes; `searches` counts what was sent in this task.
+    searcher: Callable[[str, Callable[[], None]], list[dict[str, str]]] | None = field(
+        default=None,
+        repr=False,  # it holds the key
+    )
+    search_service: str = ""
+    search_approved: bool = False
+    searches: int = 0
 
     @property
     def click_sites(self) -> frozenset[str]:
@@ -213,6 +224,7 @@ class WebState:
         self.approved = set()
         self.click_urls = ()
         self.private_read = False
+        self.search_approved, self.searches = False, 0
         session, self.session = self.session, None
         if session is not None:
             try:

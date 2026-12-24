@@ -267,7 +267,7 @@ def test_the_settings_page_and_the_suggestions_show_what_is_really_on(chromium, 
     s = live.env.settings
     assert s.agent_model in text and s.llm_base_url.host in text and str(live.env.root) in text
     capabilities = page.get_by_role("region", name="Computer capabilities")
-    assert capabilities.locator("dd").all_inner_texts() == ["None", "Off", "Off"]
+    assert capabilities.locator("dd").all_inner_texts() == ["None", "Off", "Off", "DuckDuckGo"]
     page.close()
 
 
@@ -292,7 +292,13 @@ def test_the_widgets_count_what_happened_and_the_theme_can_be_switched(chromium,
     session.wait_for()
     assert session.locator("dd").all_inner_texts() == ["0 of 0", "0", "0"]
     tools = page.get_by_role("region", name="What Ghost can use")
-    assert tools.locator("small").all_inner_texts() == ["1 folder", "Off", "Off", "Off"]
+    assert tools.locator("small").all_inner_texts() == [
+        "1 folder",
+        "Off",
+        "Off",
+        "Off",
+        "DuckDuckGo",
+    ]
     colour = "getComputedStyle(document.querySelector('.composer textarea')).color"
     light = page.evaluate(colour)
     page.get_by_role("switch", name="Dark mode").click()
@@ -423,4 +429,69 @@ def test_adding_and_removing_a_folder_in_settings(chromium, live, monkeypatch, t
     folders_box.get_by_role("button", name="Remove").click()
     folders_box.get_by_role("button", name="Remove").wait_for(state="detached")
     assert str(extra) not in folders_box.inner_text()
+    page.close()
+
+
+def test_the_search_question_a_reply_and_new_chat(chromium, live):
+    """D65, D68: the words and the service are shown; a reply continues the task on screen and
+    says what it cannot do; "New chat" starts fresh. The search is a fake."""
+    live.llm.script = [
+        reply(call("web__search", {"query": "agentic commerce"})),
+        reply(call("web__search", '{"query": "\\u0073hops run by agents"}')),
+        reply(finish("done", "Found one source.")),
+        reply(finish("done", "Shorter.")),
+        reply(call("fs__read_text", {"path": str(live.env.root / "a.txt")})),
+        reply(finish("done", "Read it.")),
+        reply(call("web__search", {"query": "again"})),
+        reply(finish("done", "Could not search.")),
+        reply(finish("done", "Fresh.")),
+    ]
+    page = chromium.new_page()
+    page.goto(live.url)
+    box = page.get_by_label("What should Ghost do?")
+
+    def send(text):
+        box.fill(text)
+        page.get_by_role("button", name="Start").click()
+
+    def ended(words):
+        page.locator(".claim", has_text=words).wait_for()
+
+    send("research agentic commerce")
+    card = page.locator("section.approval")
+    card.wait_for()
+    text = card.inner_text()
+    assert "search the web for: agentic commerce" in text and "DuckDuckGo" in text
+    assert "not asked again" in text
+    page.get_by_role("button", name="Approve").click()
+    ended("Found one source.")
+    # the second search was not asked: the host's own line shows it whole, as a note (A189)
+    feed = page.locator(".timeline")
+    assert "sending to DuckDuckGo (html.duckduckgo.com): shops run by agents" in feed.inner_text()
+    assert box.get_attribute("placeholder") == "Reply to continue"
+    assert "research agentic commerce" in page.locator(".reply-hint").inner_text()
+
+    send("make it shorter")
+    ended("Shorter.")
+    assert "research agentic commerce" in live.llm.seen[-1][1]["content"]
+
+    send("read a.txt")
+    card.wait_for()
+    page.get_by_role("button", name="Approve").click()
+    ended("Read it.")
+    assert "cannot search or browse" in page.locator(".reply-hint").inner_text()
+
+    send("search for it")
+    ended("Could not search.")
+    assert card.count() == 0  # refused without a question
+    page.get_by_role("button", name="New chat").click()
+    assert box.get_attribute("placeholder") == "Tell Ghost what to do..."
+
+    send("start over")
+    ended("Fresh.")
+    assert [m["role"] for m in live.llm.seen[-1]] == ["system", "user"]
+    page.get_by_role("button", name="Settings", exact=True).click()
+    capabilities = page.get_by_role("region", name="Computer capabilities")
+    capabilities.wait_for()
+    assert "Web search" in capabilities.inner_text() and "DuckDuckGo" in capabilities.inner_text()
     page.close()

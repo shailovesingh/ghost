@@ -5,7 +5,9 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
+import pytest
 from fake_llm import FakeLLM, call, finish, reply
 from test_cli import _configure
 
@@ -197,3 +199,29 @@ def test_prepare_takes_the_profiles_grant_off_the_tasks_folder_if_there_is_one(
     (tmp_path / "tasks").mkdir()
     sandbox.prepare(tmp_path)
     assert revoked == [(tmp_path / "tasks", "S-1-15-2-made-up")]
+
+
+@pytest.mark.parametrize("refusals", [2, 99])
+def test_the_new_runtime_copy_is_renamed_again_when_windows_refuses(
+    monkeypatch, tmp_path, refusals
+):
+    """A scanner holding a just written file refuses the rename for a moment."""
+    waits, tries = [], []
+    monkeypatch.setattr(sandbox.time, "sleep", waits.append)
+    rename = Path.rename
+
+    def busy(self, target):
+        tries.append(self)
+        if len(tries) <= refusals:
+            raise PermissionError(5, "Access is denied")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", busy)
+    (tmp_path / "new").mkdir()
+    if refusals == 2:
+        sandbox._rename(tmp_path / "new", tmp_path / "runtime")
+        assert (tmp_path / "runtime").is_dir() and len(tries) == 3
+    else:
+        with pytest.raises(PermissionError):
+            sandbox._rename(tmp_path / "new", tmp_path / "runtime")
+        assert len(tries) == 6 and sum(waits) <= 3.0 + 1e-9

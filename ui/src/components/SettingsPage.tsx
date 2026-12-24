@@ -189,6 +189,9 @@ export function SettingsPage(props: Props) {
           <Badge on={s.vision}>{s.vision ? "On" : "Off"}</Badge>
           {s.vision && <code>{s.vision_model}</code>}
         </Setting>
+        <Setting name="Web search" help={<>Asked once per task, at most 5 searches: <code>GHOST_WEB_SEARCH</code></>}>
+          <Badge on={s.web_search !== "off"}>{s.web_search === "off" ? "Off" : s.web_search}</Badge>
+        </Setting>
       </Group>
 
       <Group title="Privacy and permissions">

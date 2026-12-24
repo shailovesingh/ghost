@@ -13,6 +13,7 @@ export interface ComposerProps {
   running: boolean;
   phase: Phase; // of the running task
   settings: Settings | null;
+  replyTo: string | null; // the task a reply would continue
   onStart: () => void;
   onStop: () => void;
   onReview: () => void; // show the open question
@@ -45,7 +46,7 @@ export function Composer(p: ComposerProps) {
         rows={2}
         maxLength={MAX_TASK}
         value={p.draft}
-        placeholder="Tell Ghost what to do..."
+        placeholder={p.replyTo === null ? "Tell Ghost what to do..." : "Reply to continue"}
         aria-describedby="task-keys"
         onChange={(e) => p.setDraft(e.target.value)}
         onKeyDown={(e) => {

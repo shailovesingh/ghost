@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ghost.log import redact, scrub
+from ghost.tools.base import WEB_SEARCH, reads_private_data
 
 _COLUMNS = (
     "caller",
@@ -133,15 +134,27 @@ class AuditLog:
         return n or 0
 
     def read_private(self, task_id: str) -> bool:
-        """True if a call of this task read file text or window contents (an R1 call that is not a
-        browser tool and was not refused): the D29 mark, rebuilt from the audit log."""
+        """True if a call of this task read file text or window contents (`reads_private_data`,
+        and not refused): the D29 mark, rebuilt from the audit log."""
         with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT 1 FROM audit WHERE task_id = ? AND risk = 1 AND tool NOT LIKE 'browser.%' "
-                "AND status IN ('started', 'ok', 'error', 'cancelled') LIMIT 1",
+            rows = conn.execute(
+                "SELECT tool, risk FROM audit WHERE task_id = ? "
+                "AND status IN ('started', 'ok', 'error', 'cancelled')",
                 (task_id,),
+            ).fetchall()
+        return any(reads_private_data(tool, risk) for tool, risk in rows)
+
+    def searches_sent(self, task_id: str) -> int:
+        """How many web searches of this task were let through (D65), so the count holds on a
+        resume: a row written before the search left, not one the owner or the policy refused."""
+        with closing(self._connect()) as conn:
+            (n,) = conn.execute(
+                "SELECT COUNT(*) FROM audit WHERE task_id = ? AND tool = ? "
+                "AND status IN ('started', 'ok', 'error', 'cancelled') "
+                "AND (approved = 1 OR decision = 'allow')",
+                (task_id, WEB_SEARCH),
             ).fetchone()
-        return row is not None
+        return n
 
     def latest(self, limit: int = 20) -> list[dict[str, Any]]:
         with closing(self._connect()) as conn:

@@ -48,7 +48,7 @@ BOX_MODULE = "ghost.box"
 _META = "meta.json"
 
 # Packages of the project's environment that the box never imports (Pillow, the browser, the
-# desktop and the UI server belong to the host). They are not copied: less to
+# desktop, web search and the UI server belong to the host). They are not copied: less to
 # read, less to build. `tests/sandbox/test_gonogo.py` shows that what the box needs is still there.
 _NOT_COPIED = frozenset(
     {
@@ -66,6 +66,9 @@ _NOT_COPIED = frozenset(
         "fastapi",
         "starlette",
         "uvicorn",
+        "ddgs",  # web search runs in the host (D65)
+        "primp",
+        "lxml",
         "__pycache__",
     }
 )
@@ -217,6 +220,21 @@ def current_fingerprint(layout: BoxLayout) -> str | None:
         return None
 
 
+_RENAME_WAITS = (0.1, 0.2, 0.4, 0.8, 1.5)  # seconds: 3 in all
+
+
+def _rename(fresh: Path, to: Path) -> None:
+    """Windows refuses to rename a folder while something (a virus scanner) holds a file just
+    written in it, which is over in a moment. Only that error is tried again."""
+    for wait in _RENAME_WAITS:
+        try:
+            fresh.rename(to)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    fresh.rename(to)
+
+
 def build_runtime(layout: BoxLayout, sid: str, *, force: bool = False) -> RuntimeInfo:
     """Make `data/box/runtime/` if it is missing or out of date, and let only the box SID read it.
 
@@ -256,7 +274,7 @@ def build_runtime(layout: BoxLayout, sid: str, *, force: bool = False) -> Runtim
         (fresh / _META).write_text(json.dumps({"fingerprint": wanted}), encoding="utf-8")
         if layout.runtime.exists():
             remove_tree(layout.runtime)
-        fresh.rename(layout.runtime)
+        _rename(fresh, layout.runtime)
     except BaseException:
         shutil.rmtree(fresh, ignore_errors=True)
         raise

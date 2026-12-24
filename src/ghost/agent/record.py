@@ -6,6 +6,9 @@ The graph (`graph.py`) does the work and uses these. Nothing here grants anythin
 
 from __future__ import annotations
 
+import contextlib
+import json
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -13,8 +16,15 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ghost.agent.messages import FinishArgs
 from ghost.security.approval import printable
+from ghost.tools.base import WEB_SEARCH
 
 _SHOWN_ARGS = 160  # characters of a call's arguments shown on the terminal and in the record
+_SHOWN_SEARCH = 500  # a whole query of 200 characters, quoted
+_SHOWN_PATH = 2000  # a written file's path is kept whole up to this (A192)
+# Tools whose arguments hold the text of a file, which may come from a private one (A168)
+TEXT_TOOLS = ("fs.write_text", "fs.overwrite_text")
+# only a path that comes first counts: anchored, so nothing inside the text can pass for it
+FIRST_PATH = re.compile(r'\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")')
 _SHOWN_TOOL_NAME = 100
 
 
@@ -53,6 +63,8 @@ def audit_kind(row: dict[str, Any] | None) -> str:
     """What the audit log says about a call: `again` (it never began, or it only reads: prepare
     and ask afresh), `denied` (the owner said no) or `ran` (it began: never repeated, D34). The
     The loop uses it to catch up with the log; the host, to refuse a call number already used."""
+    if row is not None and row["tool"] == WEB_SEARCH and row["decision"] == "allow":
+        return "ran"  # its words left this computer: never sent again by itself
     if row is None or (row["decision"] == "allow" and (row["risk"] or 0) <= 1):
         return "again"
     if row["approved"] == 1 or row["status"] == "started":
@@ -108,6 +120,9 @@ class TaskResult(BaseModel):
     # (Ctrl+C, the Stop key, an unanswered prompt, a provider problem; never a limit)
     resumable: bool = False
     task_id: str | None = None
+    # The D29 mark at the end of the task, set by the host (never by the box): a reply to this
+    # task starts with it (D68)
+    private: bool = False
     # Things the owner should know that are not part of how the task went, written by Ghost (for
     # example: the history entry could not be saved). Printed in the report.
     notes: list[str] = Field(default_factory=list)
@@ -120,6 +135,27 @@ class TaskResult(BaseModel):
 def shown(text: str, limit: int = _SHOWN_ARGS) -> str:
     text = printable(text)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def shown_args(tool: str, raw: str) -> str:
+    """A call's arguments for the screen and the report: cut, except the words of a search, which
+    are shown whole and readable however the model wrote them (D65, A189), and the path of a
+    written file, which a reply and the history must be able to name (A192)."""
+    if tool in TEXT_TOOLS:
+        with contextlib.suppress(ValueError, RecursionError):  # not JSON: long text was cut
+            args = json.loads(raw)
+            if isinstance(args, dict) and "path" in args:  # first, if the model put it later
+                raw = json.dumps({"path": args.pop("path"), **args}, ensure_ascii=False)
+        text = printable(raw)
+        path = FIRST_PATH.match(text)
+        keep = min(path.end(), _SHOWN_PATH) + 40 if path else 0
+        return shown(raw, max(_SHOWN_ARGS, keep))
+    if tool == WEB_SEARCH:
+        with contextlib.suppress(ValueError, RecursionError):
+            args = json.loads(raw)
+            if isinstance(args, dict) and args.keys() == {"query"}:
+                return shown(json.dumps(args, ensure_ascii=False), _SHOWN_SEARCH)
+    return shown(raw)
 
 
 def stop(status: Status, reason: str, *, resumable: bool = False) -> TaskResult:

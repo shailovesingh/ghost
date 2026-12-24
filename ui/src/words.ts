@@ -17,6 +17,7 @@ const TOOLS: Record<string, string> = {
   "memory.remember": "Remember a preference",
   "memory.search": "Search earlier tasks",
   "sys.info": "Check this computer",
+  "web.search": "Search the web",
   "browser.open": "Open a web page",
   "browser.follow_link": "Follow a link",
   "browser.read": "Read a web page",
@@ -42,6 +43,7 @@ const TOOL_ICONS: Record<string, IconName> = {
   desktop: "window",
   memory: "bookmark",
   sys: "computer",
+  web: "globe",
 };
 export const toolIcon = (tool: string): IconName => {
   const family = tool.split(".")[0];

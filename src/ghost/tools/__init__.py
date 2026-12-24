@@ -5,7 +5,7 @@ from ghost.tools.base import ToolRegistry
 
 def default_registry() -> ToolRegistry:
     """All built-in tools."""
-    from ghost.tools import filesystem, system
+    from ghost.tools import filesystem, system, web
     from ghost.tools import memory as memory_tools
     from ghost.tools.browser import tools as browser
     from ghost.tools.desktop import tools as desktop
@@ -16,4 +16,5 @@ def default_registry() -> ToolRegistry:
     desktop.register(registry)
     browser.register(registry)
     memory_tools.register(registry)
+    web.register(registry)
     return registry

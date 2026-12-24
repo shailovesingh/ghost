@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from collections.abc import Callable
 
-from ghost.agent.record import TASK_END, ActionRecord, TaskResult, format_actions
+from ghost.agent.record import (
+    FIRST_PATH,
+    TASK_END,
+    TEXT_TOOLS,
+    ActionRecord,
+    TaskResult,
+    format_actions,
+    shown,
+)
 from ghost.memory import MemoryStore
 from ghost.storage import AuditLog
 from ghost.tools.base import RiskTier, ToolRegistry
@@ -24,10 +31,7 @@ _NOT_KEPT = "(the text is not kept in the history)"
 SUMMARY_NOT_KEPT = (
     "(not kept: this task read file, page or window content or proposed a preference)"
 )
-# Tools whose arguments hold the text of a file, which may come from a private one (A168)
-_TEXT_TOOLS = ("fs.write_text", "fs.overwrite_text")
-# only a path that comes first is kept: anchored, so nothing inside the text can pass for it
-_FIRST_PATH = re.compile(r'\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")')
+FOLLOW_UP_NOT_KEPT = "(not kept: a reply can repeat what an earlier task read)"
 # These never returned data to the model: the call was refused or not run.
 _NO_DATA = frozenset({"denied", "invalid", "skipped"})
 
@@ -86,15 +90,15 @@ def _for_history(registry: ToolRegistry, a: ActionRecord) -> ActionRecord:
     """The action line as the history may keep it. The text of a `memory.remember` call is left
     out: it is a preference only if the owner said yes, and a denied or refused proposal must leave
     no trace (D50). Of a call that writes a file, or of a tool Ghost does not know, only the path
-    is kept (A168): the arguments may be cut or not JSON, so what cannot be read is dropped."""
+    is kept (A168): the arguments may be cut or not JSON, so what cannot be read is dropped. The
+    path is whole only if the call ran well: otherwise it need not be a path at all (A199)."""
     if a.tool == "memory.remember":
         return a.model_copy(update={"args": _NOT_KEPT})
-    if a.tool not in _TEXT_TOOLS and registry.get(a.tool) is not None:
+    if a.tool not in TEXT_TOOLS and registry.get(a.tool) is not None:
         return a
-    path = _FIRST_PATH.match(a.args)
-    update: dict[str, object] = {
-        "args": f'{{"path": {path[1]}}} {_NOT_KEPT}' if path else _NOT_KEPT
-    }
+    found = FIRST_PATH.match(a.args)
+    path = found and (found[1] if a.status == "ok" else shown(found[1]))
+    update: dict[str, object] = {"args": f'{{"path": {path}}} {_NOT_KEPT}' if path else _NOT_KEPT}
     if a.status == "invalid":  # the message names the keys, which the model chose
         update["error"] = "invalid arguments"
     return a.model_copy(update=update)
@@ -109,6 +113,7 @@ def remember(
     result: TaskResult,
     *,
     seen: list[ActionRecord] | None = None,
+    follow_up: bool = False,
 ) -> TaskResult:
     """Write the task's history entry (D52) when it ended for good: its text, how it ended, Ghost's
     own action lines and the model's summary (kept apart: it is a claim), which is kept only when no
@@ -118,15 +123,19 @@ def remember(
     if memory is None or result.resumable:  # off, or the task can still be continued
         return result
     actions = [_for_history(registry, a) for a in result.actions]
+    if follow_up:  # D68
+        summary = FOLLOW_UP_NOT_KEPT
+    elif may_hold_content(registry, seen if seen is not None else result.actions):
+        summary = SUMMARY_NOT_KEPT
+    else:
+        summary = result.summary
     try:
         memory.add_history(
             task_id=task_id,
             task=task,
             status=result.status,
             record="\n".join(format_actions(actions)),
-            summary=SUMMARY_NOT_KEPT
-            if may_hold_content(registry, seen if seen is not None else result.actions)
-            else result.summary,
+            summary=summary,
             resumed=resumed,
         )
     except (Exception, KeyboardInterrupt) as e:

@@ -20,7 +20,7 @@ from ghost.__main__ import _forget_expired
 from ghost.agent.ending import _NOT_KEPT, _for_history
 from ghost.agent.graph import run_task
 from ghost.agent.messages import History, agent_tool_names, assistant_message
-from ghost.agent.record import ActionRecord, format_actions, shown
+from ghost.agent.record import ActionRecord, format_actions, shown, shown_args
 from ghost.agent.store import TaskStore, forget_tasks
 from ghost.api.approver import WebApprover
 from ghost.llm import MAX_COMPLETION_TOKENS, REQUEST_TOKENS, answer_room
@@ -672,6 +672,18 @@ def test_the_history_keeps_the_path_and_not_the_text(tool, status, raw, kept):
     line = _for_history(default_registry(), action)
     assert "SECRET" not in "\n".join(format_actions([line]))
     assert line.args == (f"{kept} {_NOT_KEPT}" if kept else _NOT_KEPT)
+
+
+@pytest.mark.parametrize("status", ["denied", "invalid", "error", "ok"])
+def test_text_given_as_a_path_is_cut_in_the_history_unless_the_file_was_written(status):  # A199
+    words = " ".join(f"word{i}" for i in range(110))
+    raw = json.dumps({"path": f"C:/r/{words}", "text": "x"})
+    action = ActionRecord(
+        n=1, tool="fs.write_text", args=shown_args("fs.write_text", raw), status=status
+    )
+    line = _for_history(default_registry(), action)
+    assert ("word109" in line.args) == (status == "ok") and "word1" in line.args
+    assert status == "ok" or len(line.args) < 250
 
 
 # --- A169: an ordinary mistake is an error, not a denial --------------------------------------

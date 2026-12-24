@@ -62,6 +62,8 @@ uv run ghost do "Find all PDF files in my Downloads folder"
 - The desktop tools are offered only for the apps in `GHOST_DESKTOP_APPS` (a JSON list of process names, empty by default). For everyone, input into an app that is not listed is denied; for the agent, so is reading it.
 - `ghost do` shows each step, then the model's summary **and Ghost's own record of what happened**. Exit codes: `0` done, `1` failed or unfinished, `2` configuration, `3` stopped by a denial or an unanswered prompt, `130` cancelled. Limits: 15 model calls, 3 failures in a row, 3 denials, 10 minutes (checked between model calls), 60,000 tokens. Ghost does not compare the summary with its record: read the record.
 - The Groq free plan for `gpt-oss-120b` is 10 requests a minute and 100 a day.
+- **Web search** (Phase 9b, on by default; implemented, awaiting review): the agent asks once per task before it searches, at most 5 searches per task, and none after it has read file text or window contents. **The words of a search leave your computer:** to Tavily if `GHOST_TAVILY_API_KEY` is set, otherwise to DuckDuckGo (through the `ddgs` package, which has no official interface and can break). `GHOST_WEB_SEARCH=false` removes the tool.
+- **Replies** (`ghost ui` only): you can answer a finished task ("make it shorter"). The reply is a new task that is told briefly about up to 5 earlier ones; nothing approved before carries over, and "New chat" starts fresh.
 
 ## Stop, resume and forget (Phase 4)
 
@@ -133,6 +135,8 @@ All settings come from environment variables or `.env` (see [.env.example](.env.
 | `GHOST_AGENT_MODEL` / `GHOST_VISION_MODEL` | Model IDs | `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` |
 | `GHOST_BROWSER` | `true` offers the agent the browser tools (visible Chromium, empty profile) | `false` |
 | `GHOST_ALLOWED_ROOTS` | JSON list of folders the agent may touch | `[]` (none) |
+| `GHOST_WEB_SEARCH` | `false` removes the web search tool | `true` |
+| `GHOST_TAVILY_API_KEY` | Search with Tavily; empty = DuckDuckGo | unset |
 | `GHOST_MEMORY` | `false` turns off preferences and task history (nothing is opened, written or offered) | `true` |
 
 ## Documentation

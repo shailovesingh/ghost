@@ -34,6 +34,9 @@ class Hello(_FromPage):
 class Start(_FromPage):
     type: Literal["start"]
     task: str = Field(min_length=1, max_length=MAX_TASK_CHARS)
+    # A reply to the task before (D68). The page sends only this flag, never earlier content:
+    # the server has its own record. False starts a new chat.
+    follow_up: bool = False
 
     @field_validator("task")
     @classmethod
@@ -100,6 +103,7 @@ class Summary(BaseModel):
     desktop_apps: list[str]
     browser: bool
     vision: bool
+    web_search: Literal["off", "Tavily", "DuckDuckGo"]  # which service, never the key
     folders: list[FolderInfo] = Field(default_factory=list)
     folder_notes: list[str] = Field(default_factory=list)
     quick_folders: list[str] = Field(default_factory=list)  # buttons the page offers
@@ -127,6 +131,13 @@ def summarize(settings: Settings) -> Summary:
         desktop_apps=list(settings.desktop_apps),
         browser=settings.browser,
         vision=settings.vision,
+        web_search=(
+            "off"
+            if not settings.web_search
+            else "Tavily"
+            if settings.tavily_api_key
+            else "DuckDuckGo"
+        ),
     )
 
 
@@ -184,6 +195,7 @@ class ResultMsg(BaseModel):
     reason: str
     resumable: bool
     task_id: str | None
+    private: bool  # this chat has read files or windows: a reply cannot search or browse
     actions: list[ActionLine]
 
 

@@ -37,6 +37,16 @@ class RiskTier(IntEnum):
     R4 = 4  # forbidden
 
 
+WEB_SEARCH = "web.search"
+
+
+def reads_private_data(tool_name: str, risk: int | None) -> bool:
+    """D29: did this call read something of the owner's (file text, window contents, memory)? An R1
+    tool does, unless what it reads is public: a page of the browser, or web search results. The
+    one rule for the executor and for the audit log, which rebuilds the mark on a resume."""
+    return risk == RiskTier.R1 and not tool_name.startswith(("browser.", "web."))
+
+
 # --- path-typed arguments -----------------------------------------------------------------
 
 

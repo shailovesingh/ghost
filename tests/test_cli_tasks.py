@@ -1,6 +1,7 @@
 """`ghost tasks`, `ghost resume` and `ghost forget` (plan section 5), with a scripted model."""
 
 import re
+import sqlite3
 
 from conftest import make_env  # noqa: F401  (settings come from the environment here)
 from fake_llm import FakeLLM, api_error, call, finish, reply
@@ -126,6 +127,27 @@ def test_a_damaged_tasks_file_is_a_message_not_a_traceback(monkeypatch, tmp_path
     for argv in (["tasks"], ["forget", "--all"], ["do", "x"], ["resume", "deadbeef"]):
         assert main(argv) == 2
         assert "is damaged" in capsys.readouterr().err
+
+
+def test_a_tasks_file_in_use_is_not_called_damaged(monkeypatch, tmp_path, capsys):  # A200
+    from ghost.agent.store import TaskStore
+
+    _configure(monkeypatch, tmp_path)
+    store = TaskStore(tmp_path / "data")
+    monkeypatch.setattr(TaskStore, "_connect", lambda self: sqlite3.connect(self.path, timeout=0.1))
+    holder = sqlite3.connect(store.path)
+    try:
+        holder.execute("BEGIN IMMEDIATE")  # another program is writing: opening needs no lock
+        assert main(["tasks"]) == 0
+        capsys.readouterr()
+        holder.execute("ALTER TABLE ghost_tasks DROP COLUMN private")
+        holder.commit()
+        holder.execute("BEGIN IMMEDIATE")  # now the column must be added, and it cannot be
+        assert main(["tasks"]) == 2
+        err = capsys.readouterr().err
+        assert "is in use" in err and "damaged" not in err and "Delete" not in err
+    finally:
+        holder.close()
 
 
 def _forge_rows(tmp_path, *rows):

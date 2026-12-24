@@ -47,6 +47,7 @@ from ghost.agent.record import (
     TaskResult,
     audit_kind,
     shown,
+    shown_args,
     stop,
 )
 from ghost.agent.store import TaskStore, lock_task, new_task_id, valid_id
@@ -146,6 +147,7 @@ def build_facts(executor: Executor, registry: ToolRegistry) -> Facts:
         browser=executor.web.enabled,
         vision_tools="desktop.describe" in executor.agent_tools,
         memory_tools="memory.remember" in executor.agent_tools,
+        web_search="web.search" in executor.agent_tools,
         preferences=_preferences(executor, notes),
         tools=tools,
         by_model=by_model,
@@ -155,6 +157,17 @@ def build_facts(executor: Executor, registry: ToolRegistry) -> Facts:
         vision_tokens=executor.vision_tokens,
         private_read=executor.web.private_read,
     )
+
+
+def _start_task(executor: Executor, task_id: str, resumed: bool, private: bool) -> None:
+    """A task's state in the executor: no approvals and a clear mark, except what was inherited
+    from an earlier task of its chat (D68) and, on a resume, what this task itself read and how
+    many searches it sent (from the audit log)."""
+    executor.end_task()
+    executor.web.private_read = private
+    if resumed:
+        executor.web.private_read = private or executor.audit.read_private(task_id)
+        executor.web.searches = executor.audit.searches_sent(task_id)
 
 
 def _counters(executor: Executor) -> Counters:
@@ -179,9 +192,15 @@ class LocalHost:
         llm: ChatModel,
         task_id: str,
         out: TextIO,
+        *,
+        private: bool = False,
+        follow_up: bool = False,
     ) -> None:
         self.executor, self.registry, self.llm = executor, registry, llm
         self.task_id, self.out = task_id, out
+        self.inherited, self.follow_up = private, follow_up
+        executor.announce = self.say
+        self._private = private  # the mark as it stood when the task ended
 
     @property
     def cancelled(self) -> bool:
@@ -199,11 +218,9 @@ class LocalHost:
         return self.executor.audit.last_call_number(self.task_id)
 
     def begin(self, *, resumed: bool, private_read: bool) -> Facts:
-        self.executor.end_task()  # a new task: no approved sites, a clear private-data flag
-        if resumed:  # nothing is remembered, except what the task itself says it read
-            self.executor.web.private_read = private_read or self.executor.audit.read_private(
-                self.task_id
-            )
+        # nothing is remembered, except what the task itself says it read
+        inherited = self.inherited or (resumed and private_read)
+        _start_task(self.executor, self.task_id, resumed, inherited)
         return build_facts(self.executor, self.registry)
 
     def chat(self, messages: Sequence[dict[str, Any]], tools: Sequence[dict[str, Any]]) -> Reply:
@@ -259,15 +276,18 @@ class LocalHost:
         print(line, file=self.out, flush=True)
 
     def end_task(self) -> None:
+        self._private = self.inherited or self.executor.web.private_read
         self.executor.end_task()
 
     def finish(self, result: TaskResult, *, task: str, resumed: bool) -> TaskResult:
+        result = result.model_copy(update={"private": self._private})
         quietly(audit_end, self.executor.audit, self.task_id, result)
         # `seen`: Ghost's own rows, as for a box: the saved state is not trusted for this (A163)
         seen = every_row(self.executor.audit, self.task_id)
         return remember(
-            self.executor.memory, self.registry, self.task_id, task, resumed, result, seen=seen
-        )
+            self.executor.memory, self.registry, self.task_id, task, resumed, result, seen=seen,
+            follow_up=self.follow_up,
+        )  # fmt: skip
 
 
 # --- the box's host -------------------------------------------------------------------------------
@@ -303,7 +323,7 @@ def _action_from_row(row: dict[str, Any]) -> ActionRecord | None:
     return ActionRecord(
         n=int(call_id),
         tool=str(row["tool"])[:100],
-        args=shown(row["args_json"] or ""),
+        args=shown_args(str(row["tool"]), row["args_json"] or ""),
         status=status,
         denied_by=denied_by,
         verified=None if verified is None else bool(verified),
@@ -338,7 +358,11 @@ class BoxHost:
         *,
         silence: float = BOX_SILENCE_S,
         grace: float = CANCEL_GRACE_S,
+        private: bool = False,
+        follow_up: bool = False,
     ) -> None:
+        self.inherited, self.follow_up = private, follow_up  # the host's own record (D68)
+        self.private = private  # the mark as it stood when the box ended
         self.executor, self.registry, self.llm = executor, registry, llm
         self.task_id, self.out, self.limits, self.clock = task_id, out, limits, clock
         self.store = store
@@ -351,6 +375,8 @@ class BoxHost:
         self.denials = 0
         self.prepared = 0
         self.said = 0
+        # the host's own line, not the box's `say`: it cannot be faked away or used up (A189)
+        executor.announce = lambda line: print(line, file=self.out, flush=True)
         self.started = clock()
         self.waited = 0.0
         self._begun = False
@@ -594,13 +620,11 @@ class BoxHost:
             raise HostError("refused", "`begin` does not say what the host's first line said")
         self._begun = True
         self.resumed = self._mode == "resume"
-        self.executor.end_task()  # a new task: no approved sites, a clear private-data flag
-        if self.resumed:  # the box's flag can only make the host stricter
-            self.executor.web.private_read = req.private_read or self.executor.audit.read_private(
-                self.task_id
-            )
-            if self.store is not None:
-                quietly(self.store.set_state, self.task_id, "running")
+        # the box's flag can only make the host stricter; the inherited mark is the host's own
+        inherited = self.inherited or (self.resumed and req.private_read)
+        _start_task(self.executor, self.task_id, self.resumed, inherited)
+        if self.resumed and self.store is not None:
+            quietly(self.store.set_state, self.task_id, "running")
         facts = build_facts(self.executor, self.registry)
         self._tools = facts.tools
         self._vision_base = (self.executor.vision_calls, self.executor.vision_tokens)
@@ -841,6 +865,7 @@ class BoxHost:
         calls, tokens = self.executor.vision_calls, self.executor.vision_tokens
         return base.model_copy(
             update={
+                "private": self.private,
                 "actions": actions,
                 "model_calls": self.model_calls,
                 "tokens": self.tokens,
@@ -886,6 +911,7 @@ def _hello(
     llm_url: str,
     llm_model: str,
     last_call: int,
+    earlier: str = "",
 ) -> Hello:
     lim = host.limits
     return Hello(
@@ -893,6 +919,7 @@ def _hello(
         mode=mode,  # type: ignore[arg-type]
         task=task,
         title=title,
+        earlier=earlier,
         llm_url=llm_url,
         llm_model=llm_model,
         limits=LimitsMsg(
@@ -931,6 +958,7 @@ def _run(host: BoxHost, spawn: Spawn, hello: Hello, task: str, resumed: bool) ->
         interrupted = True
     finally:
         _close(process)
+        host.private = host.inherited or host.executor.web.private_read
         quietly(host.executor.end_task)  # close the browser, delete its profile
     if host._refusal is not None:
         if host.refusal_deletes and host.store is not None:
@@ -951,7 +979,7 @@ def _run(host: BoxHost, spawn: Spawn, hello: Hello, task: str, resumed: bool) ->
     quietly(audit_end, host.executor.audit, host.task_id, result)
     return remember(
         host.executor.memory, host.registry, host.task_id, task or NO_TEXT, resumed, result,
-        seen=host.every_row(),
+        seen=host.every_row(), follow_up=host.follow_up,
     )  # fmt: skip
 
 
@@ -970,6 +998,8 @@ def run_task_boxed(
     llm_model: str = "",
     silence: float = BOX_SILENCE_S,
     grace: float = CANCEL_GRACE_S,
+    earlier: str = "",
+    private: bool = False,
 ) -> TaskResult:
     """`graph.run_task`, with the loop in a box. `spawn(task_id)` starts the box for this one task
     (a process whose stdin and stdout are the pipe). If it cannot be started the exception reaches
@@ -990,9 +1020,11 @@ def run_task_boxed(
             store,
             silence=silence,
             grace=grace,
+            private=private,
+            follow_up=bool(earlier),
         )
-        if store is not None:
-            store.register(task_id, task)  # its folder and its row: before the box exists
+        if store is not None:  # its folder and its row: before the box exists
+            store.register(task_id, task, private=private, follow_up=bool(earlier))
         hello = _hello(
             host,
             store,
@@ -1002,6 +1034,7 @@ def run_task_boxed(
             llm_url=llm_url,
             llm_model=llm_model,
             last_call=0,
+            earlier=earlier,
         )
         result = _run(host, spawn, hello, task, resumed=False)
         if result is None:  # only a resume can be refused (`BoxHost._cannot` ends the box else)
@@ -1047,6 +1080,8 @@ def resume_task_boxed(
             store,
             silence=silence,
             grace=grace,
+            private=row.private,
+            follow_up=row.follow_up,
         )
         host._load_prior(executor.audit.task_rows(task_id))
         hello = _hello(

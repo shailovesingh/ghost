@@ -15,12 +15,20 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable
-from typing import TextIO
 
 from pydantic import BaseModel
 
 from ghost import folders
-from ghost.agent.record import ActionRecord, TaskResult, describe, format_report
+from ghost.agent.ending import _for_history
+from ghost.agent.messages import EARLIER_CHARS, EARLIER_HEADER
+from ghost.agent.record import (
+    TEXT_TOOLS,
+    ActionRecord,
+    TaskResult,
+    describe,
+    format_report,
+    shown,
+)
 from ghost.api.approver import TIMEOUT, WebApprover
 from ghost.api.messages import (
     ActionLine,
@@ -42,18 +50,56 @@ from ghost.api.messages import (
     summarize,
 )
 from ghost.config import Settings
-from ghost.security.approval import ApprovalRequest, Approver, printable, reminder
+from ghost.security.approval import ApprovalRequest, printable, reminder
 from ghost.storage import AuditLog
-from ghost.tools.base import CancelToken
+from ghost.tools import default_registry
+from ghost.tools.base import CancelToken, ToolRegistry
 
 log = logging.getLogger("ghost.ui")
 
 REPLACED = 4001  # WebSocket close code: another page took over
+MAX_TURNS = 5  # earlier tasks a reply is told about (D68)
 
 # Runs one task to its end: (task text, its cancel token, the approver to use, where the step
-# lines go) -> the result, or None if the task could not even start (the reason is on the
-# console). `ghost ui` builds the model and the executor in here, like `ghost do` does.
-Launch = Callable[[str, CancelToken, Approver, TextIO], TaskResult | None]
+# lines go; for a reply also `earlier=` and `private=`) -> the result, or None if the task could
+# not even start (the reason is on the console). `ghost ui` builds the model and the executor in
+# here, like `ghost do` does.
+Launch = Callable[..., TaskResult | None]
+
+
+def turn_text(registry: ToolRegistry, task: str, result: TaskResult) -> str:
+    """What a later reply is told about one task: the request, how it ended, Ghost's own action
+    lines (no written text, like the history) and the model's answer."""
+
+    def line(a: ActionRecord) -> str:
+        kept = _for_history(registry, a)
+        args = kept.args if kept.tool in TEXT_TOOLS else shown(kept.args)  # a path stays whole
+        return f"  ran: {printable(kept.tool)} {args} -> {kept.status}"
+
+    lines = [f"- request: {shown(task, 300)}", f"  ended: {result.status}"]
+    # The written files first (done ones before refused ones, newest first): `earlier_record` cuts
+    # from the end, and a reply must be able to name them. Then the last other actions (A192).
+    written = [a for a in reversed(result.actions) if a.tool in TEXT_TOOLS]
+    written.sort(key=lambda a: a.status != "ok")
+    lines += [line(a) for a in written]
+    lines += [line(a) for a in [a for a in result.actions if a.tool not in TEXT_TOOLS][-8:]]
+    if result.reason:
+        lines.append(f"  reason: {shown(result.reason, 200)}")
+    if result.summary:
+        lines.append("  answer: " + printable(result.summary[:1200]))
+    return "\n".join(lines)
+
+
+def earlier_record(turns: list[str]) -> str:
+    """The message of at most `EARLIER_CHARS` characters: newest first, older ones left out."""
+    text = EARLIER_HEADER
+    for i, turn in enumerate(reversed(turns)):
+        if len(text) + len(turn) + 1 > EARLIER_CHARS:
+            if i == 0:  # the newest is always there, cut if it must be
+                text += "\n" + turn[: EARLIER_CHARS - len(text) - 1]
+            break
+        text += "\n" + turn
+    return text
 
 
 class Page:
@@ -124,6 +170,11 @@ class UiSession:
         self._cancel: CancelToken | None = None
         self._approver: WebApprover | None = None
         self._thread: threading.Thread | None = None
+        # The chat (D68): the last `MAX_TURNS` tasks, in memory only, and whether one of them
+        # read private data (a reply then starts with the D29 mark).
+        self._turns: list[str] = []
+        self._private = False
+        self._registry = default_registry()
 
     # -- the page ----------------------------------------------------------------------
 
@@ -168,7 +219,7 @@ class UiSession:
         if page is not self.page:
             return
         if isinstance(msg, Start):
-            self._start(msg.task)
+            self._start(msg.task, msg.follow_up)
         elif isinstance(msg, Answer):
             approver = self._approver
             if approver is None or not approver.answer(msg.id, msg.ops_hash, msg.approve):
@@ -196,8 +247,7 @@ class UiSession:
                     self._pending = (secrets.token_hex(8), real)
                     self.emit(FolderPendingMsg(id=self._pending[0], path=real))
                     return
-                key = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
-                audit = AuditLog(settings.data_dir / "ghost.db", [key])
+                audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
                 if isinstance(msg, FolderConfirm):
                     if pending is None or msg.id != pending[0]:
                         self.emit(NoticeMsg(text="There is no such folder waiting. Add it again."))
@@ -220,28 +270,38 @@ class UiSession:
 
     # -- the task ----------------------------------------------------------------------
 
-    def _start(self, task: str) -> None:
+    def _start(self, task: str, follow_up: bool) -> None:
         with self._lock:
             if self._running:
                 self.emit(NoticeMsg(text="A task is already running."))
                 return
             cancel = CancelToken()
             self._pending = None
+            if not follow_up:  # a new chat: nothing earlier, no mark
+                self._turns, self._private = [], False
+            extra = {}
+            if self._turns:
+                extra = {"earlier": earlier_record(self._turns), "private": self._private}
             approver = WebApprover(
                 cancel, self._approval_open, self._approval_closed, timeout=self._timeout
             )
             self._running, self._cancel, self._approver = True, cancel, approver
             self.emit(self.status())
             self._thread = threading.Thread(
-                target=self._work, args=(task, cancel, approver), name="ghost-ui-task", daemon=True
+                target=self._work,
+                args=(task, cancel, approver, extra),
+                name="ghost-ui-task",
+                daemon=True,
             )
             self._thread.start()
 
-    def _work(self, task: str, cancel: CancelToken, approver: WebApprover) -> None:
+    def _work(
+        self, task: str, cancel: CancelToken, approver: WebApprover, extra: dict[str, object]
+    ) -> None:
         lines = _Lines(lambda line: self.emit(StepMsg(line=line)))
         result: TaskResult | None = None
         try:
-            result = self._launch(task, cancel, approver, lines)
+            result = self._launch(task, cancel, approver, lines, **extra)
         except Exception:
             log.exception("ui task failed")
         finally:
@@ -250,7 +310,10 @@ class UiSession:
             # starts again at once cannot see its new steps before this result.
             with self._lock:
                 if result is not None:
-                    self.emit(_result_message(result))
+                    turn = turn_text(self._registry, task, result)
+                    self._turns = [*self._turns, turn][-MAX_TURNS:]
+                    self._private = self._private or result.private
+                    self.emit(_result_message(result, self._private))
                 else:
                     self.emit(NoticeMsg(text="The task could not run. The console says why."))
                 self._running, self._cancel, self._approver = False, None, None
@@ -296,7 +359,7 @@ class UiSession:
             self.emit(ApprovalClosedMsg(id=request_id, reason=reason))
 
 
-def _result_message(r: TaskResult) -> ResultMsg:
+def _result_message(r: TaskResult, private: bool) -> ResultMsg:
     def line(a: ActionRecord) -> ActionLine:
         status = describe(a) if a.status != "skipped" else "not run: " + (a.error or "")
         return ActionLine(n=a.n, tool=printable(a.tool), args=a.args, status=status)
@@ -308,5 +371,6 @@ def _result_message(r: TaskResult) -> ResultMsg:
         reason=printable(r.reason),
         resumable=r.resumable,
         task_id=r.task_id,
+        private=private,
         actions=[line(a) for a in r.actions],
     )

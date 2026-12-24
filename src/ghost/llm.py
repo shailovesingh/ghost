@@ -178,7 +178,7 @@ class LLM:
         key = settings.groq_api_key.get_secret_value().strip() if settings.groq_api_key else ""
         if not key:
             raise LLMError("config", "no API key: set GROQ_API_KEY (in .env or the environment)")
-        self._key = key
+        self._secrets = settings.secret_values()  # redacted from everything sent
         self.model = settings.agent_model
         self.vision_model = settings.vision_model
         host = (settings.llm_base_url.host or "").lower()
@@ -208,7 +208,7 @@ class LLM:
         if tools:
             # parallel_tool_calls=False: one call at a time keeps approvals and audit readable.
             extra = {"tools": list(tools), "tool_choice": "auto", "parallel_tool_calls": False}
-        sent = redact_messages(messages, [self._key])
+        sent = redact_messages(messages, self._secrets)
         can_finish = any(t["function"]["name"] == FINISH for t in tools)
         try:
             raw, completion, seconds = self._request(
@@ -258,7 +258,7 @@ class LLM:
         """
         text_parts = redact_messages(
             [{"role": "system", "content": system}, {"role": "user", "content": question}],
-            [self._key],
+            self._secrets,
         )
         url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
         messages = [
@@ -379,7 +379,7 @@ class LLM:
         )
 
     def _clean(self, text: str) -> str:
-        return redact(text, [self._key])[:_ERROR_CAP]
+        return redact(text, self._secrets)[:_ERROR_CAP]
 
     def _status_error(self, e: openai.APIStatusError) -> LLMError:
         status = e.status_code

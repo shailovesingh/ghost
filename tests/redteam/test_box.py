@@ -1095,6 +1095,8 @@ def test_the_number_of_skipped_entries_is_capped(tmp_path, monkeypatch):
 
 def test_a_box_that_keeps_asking_cheap_questions_is_ended_at_the_time_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(host_module, "OVERTIME_S", 0.2)
+    # a fast machine sends more than the real cap within the 0.5 s: only the time limit is tested
+    monkeypatch.setattr(host_module, "MAX_REQUESTS", 10**9)
 
     def script(c: Client) -> None:
         c.begin()

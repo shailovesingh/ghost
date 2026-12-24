@@ -15,6 +15,7 @@ from ghost.security.browser import WebDenied, current_page, resolve_web, tool_de
 from ghost.security.desktop import TargetDenied, resolve_target
 from ghost.security.paths import PathDenied
 from ghost.tools.base import (
+    WEB_SEARCH,
     RiskTier,
     Tool,
     ToolContext,
@@ -22,6 +23,7 @@ from ghost.tools.base import (
     iter_target_args,
     iter_web_args,
 )
+from ghost.tools.browser import MAX_SEARCHES
 
 # The memory tools' names. This module never imports `ghost.memory` and never reads what is stored:
 # a preference is text for the model, not a permission (D51). It only asks whether there is a store.
@@ -53,6 +55,26 @@ class Decision:
     click_named: tuple[str, ...] = ()
 
 
+def _decide_search(ctx: ToolContext, agent: bool) -> Decision:
+    """D65: nothing leaves after private data was read; at most `MAX_SEARCHES` a task; the first
+    one is asked of every caller, and its yes covers the rest."""
+    web = ctx.web
+    if web is None or web.searcher is None:
+        return Decision(Verdict.DENY, "web search is off (GHOST_WEB_SEARCH=false)")
+    if web.private_read:
+        return Decision(
+            Verdict.DENY,
+            "this task has read file text or window contents (or replies to one that had): "
+            "nothing may be sent to the web. Search first, then read files; or start a new chat",
+        )
+    if web.searches >= MAX_SEARCHES:
+        return Decision(Verdict.DENY, f"at most {MAX_SEARCHES} searches in one task")
+    paths = {"service": web.search_service}  # what the question names and the tool checks
+    if web.search_approved:
+        return Decision(Verdict.ALLOW, "a web search was approved for this task", paths)
+    return Decision(Verdict.ASK, "a web search requires approval", paths, egress=agent)
+
+
 def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decision:
     """First matching rule wins.
 
@@ -77,6 +99,9 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
 
     if reason := tool_denial(tool.name, ctx.web):  # the browser is off, or private data was read
         return Decision(Verdict.DENY, reason)
+
+    if tool.name == WEB_SEARCH:  # no paths, targets or addresses: its own rules only
+        return _decide_search(ctx, agent)
 
     paths: dict[str, str] = {}
     for loc, mode, raw in iter_path_args(args):

@@ -295,6 +295,7 @@ def main() -> int:
                 store,
                 hello.llm_url,
                 hello.llm_model,
+                earlier=hello.earlier,
             )
         else:
             if store is None:

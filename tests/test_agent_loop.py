@@ -462,7 +462,7 @@ def test_old_results_are_replaced_by_one_line_and_the_newest_are_kept(aenv):
         reply(call("fs__read_text", {"path": str(aenv.root / f"f{i}.txt")})) for i in range(6)
     ]
     llm = FakeLLM(*script, reply(finish("failed", "enough")))
-    r = run(aenv, llm, Limits(input_tokens=3500, model_calls=15))
+    r = run(aenv, llm, Limits(input_tokens=3800, model_calls=15))  # fixed part and two results
     assert r.status == "failed", r.reason
     last = llm.seen[-1]
     contents = [m["content"] for m in last if m["role"] == "tool"]

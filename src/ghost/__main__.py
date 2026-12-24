@@ -46,6 +46,8 @@ def _info(settings: Settings, as_json: bool) -> int:
             "vision_model": settings.vision_model,
             # Never print the key itself, only whether it is configured.
             "groq_api_key": "set" if settings.groq_api_key else "not set",
+            "tavily_api_key": "set" if settings.tavily_api_key else "not set",
+            "web_search": settings.web_search,
             "data_dir": str(settings.data_dir),
             "allowed_roots": [str(p) for p, _ in roots],
             "folder_notes": folder_notes,
@@ -84,6 +86,8 @@ def _info(settings: Settings, as_json: bool) -> int:
         print(f"  Note:      {printable(note)}")
     print(f"  Desktop apps: {', '.join(c['desktop_apps']) or '(none: no desktop input)'}")
     print(f"  Browser:   {'on (GHOST_BROWSER)' if c['browser'] else 'off'}")
+    search = "on (asked)" if c["web_search"] else "off"
+    print(f"  Search:    {search}; Tavily key {c['tavily_api_key']}")
     vision = f"on (GHOST_VISION, model {c['vision_model']})" if c["vision"] else "off"
     print(f"  Vision:    {vision}")
     memory = "on (GHOST_MEMORY; a preference is stored only after your y)" if c["memory"] else "off"
@@ -149,8 +153,8 @@ def _tools() -> int:
     return 0
 
 
-def _audit(settings: Settings, secret: str, limit: int) -> int:
-    for row in AuditLog(settings.data_dir / "ghost.db", [secret]).latest(limit):
+def _audit(settings: Settings, secrets: list[str], limit: int) -> int:
+    for row in AuditLog(settings.data_dir / "ghost.db", secrets).latest(limit):
         verified = {None: "-", 0: "no", 1: "yes"}[row["verified"]]
         print(
             f"#{row['id']} {row['ts']} {row['caller']:<5} {row['tool']:<22} {row['status']:<9}"
@@ -210,13 +214,13 @@ def _lazy_vision(settings: Settings):  # -> a describe function that builds the 
     return describe
 
 
-def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
+def _run_tool(settings: Settings, secrets: list[str], name: str, raw_json: str) -> int:
     """Run one tool through the full executor path, asking for approval on the terminal."""
     cancel = CancelToken()
     executor = Executor(
         default_registry(),
         settings,
-        AuditLog(settings.data_dir / "ghost.db", [secret]),
+        AuditLog(settings.data_dir / "ghost.db", secrets),
         CliApprover(cancel=cancel),
         cancel=cancel,
         vision=_lazy_vision(settings) if settings.vision else None,
@@ -232,14 +236,16 @@ def _run_tool(settings: Settings, secret: str, name: str, raw_json: str) -> int:
     return 3 if obs.status == "denied" else 1
 
 
-def _call(settings: Settings, secret: str, name: str, args: dict) -> tuple[Executor, Observation]:
+def _call(
+    settings: Settings, secrets: list[str], name: str, args: dict
+) -> tuple[Executor, Observation]:
     """One tool through the executor as `cli` (audited; asked where the tool is R2). The memory
     commands are thin wrappers around this: they decide nothing."""
     cancel = CancelToken()
     executor = Executor(
         default_registry(),
         settings,
-        AuditLog(settings.data_dir / "ghost.db", [secret]),
+        AuditLog(settings.data_dir / "ghost.db", secrets),
         CliApprover(cancel=cancel),
         cancel=cancel,
     )
@@ -259,10 +265,10 @@ def _failed(obs: Observation) -> int:
     return 3 if obs.status == "denied" else 1
 
 
-def _memory(settings: Settings, secret: str, args: argparse.Namespace) -> int:
+def _memory(settings: Settings, secrets: list[str], args: argparse.Namespace) -> int:
     action = args.memory_command
     if action == "add":
-        _, obs = _call(settings, secret, "memory.remember", {"text": args.text})
+        _, obs = _call(settings, secrets, "memory.remember", {"text": args.text})
         if not obs.ok:
             return _failed(obs)
         print(f"Saved as preference {obs.data['id']}. It is given to the model in every task.")
@@ -271,13 +277,13 @@ def _memory(settings: Settings, secret: str, args: argparse.Namespace) -> int:
         if (args.id is None) == (not args.all):
             print("Name a preference number, or use --all.", file=sys.stderr)
             return 2
-        _, obs = _call(settings, secret, "memory.forget", {"id": args.id, "all": args.all})
+        _, obs = _call(settings, secrets, "memory.forget", {"id": args.id, "all": args.all})
         if not obs.ok:
             return _failed(obs)
         print(f"Forgot {obs.data['deleted']} preference(s).")
         _report_not_clean(obs)
         return 0
-    _, obs = _call(settings, secret, "memory.list", {})
+    _, obs = _call(settings, secrets, "memory.list", {})
     if not obs.ok:
         return _failed(obs)
     prefs = obs.data["preferences"]
@@ -301,13 +307,13 @@ def _report_damaged(obs: Observation) -> None:
         print(f"{n} damaged row(s) in memory.db were skipped.", file=sys.stderr)
 
 
-def _history(settings: Settings, secret: str, args: argparse.Namespace) -> int:
+def _history(settings: Settings, secrets: list[str], args: argparse.Namespace) -> int:
     action = args.history_command
     if action == "forget":
         if (args.id is None) == (not args.all):
             print("Name an entry number, or use --all.", file=sys.stderr)
             return 2
-        _, obs = _call(settings, secret, "history.forget", {"id": args.id, "all": args.all})
+        _, obs = _call(settings, secrets, "history.forget", {"id": args.id, "all": args.all})
         if not obs.ok:
             return _failed(obs)
         print(f"Forgot {obs.data['deleted']} history entr(y/ies).")
@@ -315,7 +321,7 @@ def _history(settings: Settings, secret: str, args: argparse.Namespace) -> int:
         return 0
     query = args.words if action == "search" else ""
     limit = args.search_limit if action == "search" else args.limit
-    _, obs = _call(settings, secret, "memory.search", {"query": query, "limit": limit})
+    _, obs = _call(settings, secrets, "memory.search", {"query": query, "limit": limit})
     if not obs.ok:
         return _failed(obs)
     entries = obs.data["entries"]
@@ -363,7 +369,7 @@ def _llm_check(settings: Settings) -> int:
 
 def _agent(
     settings: Settings,
-    secret: str,
+    secrets: list[str],
     *,
     cancel: CancelToken | None = None,
     approver: Approver | None = None,
@@ -397,7 +403,7 @@ def _agent(
     executor = Executor(
         registry,
         settings,
-        AuditLog(settings.data_dir / "ghost.db", [secret]),
+        AuditLog(settings.data_dir / "ghost.db", secrets),
         approver if approver is not None else CliApprover(cancel=cancel),
         cancel=cancel,
         agent_tools=agent_tool_names(registry, settings),
@@ -406,6 +412,7 @@ def _agent(
     desktop = ", ".join(sorted(executor.desktop_apps)) or "off"
     browser = "on (visible window, empty profile)" if settings.browser else "off"
     vision = f"on (model {settings.vision_model}, asked every time)" if settings.vision else "off"
+    search = f"on ({executor.web.search_service}, asked)" if settings.web_search else "off"
     if executor.memory is not None:
         memory = "on (your approved preferences; history of finished tasks, on this computer)"
     else:
@@ -413,7 +420,7 @@ def _agent(
     print(
         f"Ghost agent: model {llm.model} at {settings.llm_base_url.host}; "
         f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}; "
-        f"vision: {vision}; memory: {memory}.\n"
+        f"vision: {vision}; web search: {search}; memory: {memory}.\n"
         "File text and window contents are sent to that provider only after you approve each "
         "read. Pages of a site you approved, and file and folder names, are sent without "
         "asking. Ctrl+C stops it; a stopped task can be continued with `ghost resume`.",
@@ -429,12 +436,17 @@ def _task_store(settings: Settings):  # -> TaskStore, or None after printing why
 
     try:
         return TaskStore(settings.data_dir)
-    except sqlite3.DatabaseError:
-        print(
-            f"The file {settings.data_dir / 'tasks' / 'index.db'} is damaged. Delete it (the list "
-            "of saved tasks is lost) and try again.",
-            file=sys.stderr,
-        )
+    except sqlite3.DatabaseError as e:
+        path = settings.data_dir / "tasks" / "index.db"
+        code = getattr(e, "sqlite_errorcode", 0) & 0xFF
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):  # nothing is wrong with it (A200)
+            print(f"The file {path} is in use by another program. Try again.", file=sys.stderr)
+        else:
+            print(
+                f"The file {path} is damaged. Delete it (the list of saved tasks is lost) and try "
+                "again.",
+                file=sys.stderr,
+            )
         return None
 
 
@@ -472,9 +484,9 @@ def _box_failed(e: Exception) -> int:
     return 2
 
 
-def _do(settings: Settings, secret: str, task: str) -> int:
+def _do(settings: Settings, secrets: list[str], task: str) -> int:
     """Run a task with the agent graph. Every tool call still goes through the executor."""
-    setup = _agent(settings, secret)
+    setup = _agent(settings, secrets)
     if setup is None:
         return 2
     llm, registry, executor, cancel = setup
@@ -497,8 +509,8 @@ def _do(settings: Settings, secret: str, task: str) -> int:
     return result.exit_code
 
 
-def _resume(settings: Settings, secret: str, task_id: str) -> int:
-    setup = _agent(settings, secret)
+def _resume(settings: Settings, secrets: list[str], task_id: str) -> int:
+    setup = _agent(settings, secrets)
     if setup is None:
         return 2
     llm, registry, executor, cancel = setup
@@ -533,9 +545,9 @@ def _resume(settings: Settings, secret: str, task_id: str) -> int:
     return result.exit_code
 
 
-def _ui(settings: Settings, secret: str, open_browser: bool) -> int:
+def _ui(settings: Settings, secrets: list[str], open_browser: bool) -> int:
     """`ghost ui`: the same agent, asked and watched in a page on this computer (D46-D48)."""
-    if _agent(settings, secret) is None:  # the same checks and messages as `ghost do`, at once
+    if _agent(settings, secrets) is None:  # the same checks and messages as `ghost do`, at once
         return 2
     from ghost.sandbox import SandboxError
 
@@ -549,15 +561,26 @@ def _ui(settings: Settings, secret: str, open_browser: bool) -> int:
 
     _forget_expired(store)
 
-    def launch(task: str, cancel: CancelToken, approver: Approver, out: TextIO):
-        setup = _agent(settings, secret, cancel=cancel, approver=approver)
+    def launch(
+        task: str,
+        cancel: CancelToken,
+        approver: Approver,
+        out: TextIO,
+        *,
+        earlier: str = "",
+        private: bool = False,
+    ):
+        setup = _agent(settings, secrets, cancel=cancel, approver=approver)
         if setup is None:
             return None
         llm, registry, executor, _ = setup
         _forget_expired(store)
         with _stop_key(cancel):  # Ctrl+Alt+End stops it from any program
             try:
-                return _run_task(spawn, task, llm, executor, registry, settings, store, out=out)
+                return _run_task(
+                    spawn, task, llm, executor, registry, settings, store,
+                    out=out, earlier=earlier, private=private,
+                )  # fmt: skip
             except SandboxError as e:
                 print(f"{e}\nThe task did not run.", file=sys.stderr)
                 return None
@@ -661,9 +684,9 @@ def _tasks(settings: Settings) -> int:
     return 0
 
 
-def _folders(settings: Settings, secret: str, args: argparse.Namespace) -> int:
+def _folders(settings: Settings, secrets: list[str], args: argparse.Namespace) -> int:
     """`ghost folders`: list, add (asked, like a tool call) and remove. No tool does this (D64)."""
-    audit = AuditLog(settings.data_dir / "ghost.db", [secret])
+    audit = AuditLog(settings.data_dir / "ghost.db", secrets)
     try:
         if args.folders_command == "add":
             real = folders.resolve_new(settings, args.path)
@@ -803,8 +826,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Invalid configuration (check your environment / .env):\n{e}", file=sys.stderr)
         return 2
 
-    secret = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
-    setup_logging(settings.log_level, secrets=[secret])
+    secrets = settings.secret_values()
+    setup_logging(settings.log_level, secrets=secrets)
     log.debug("starting", extra={"command": args.command})
 
     if args.command == "info":
@@ -812,29 +835,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "tools":
         return _tools()
     if args.command == "run-tool":
-        return _run_tool(settings, secret, args.name, args.json_args)
+        return _run_tool(settings, secrets, args.name, args.json_args)
     if args.command == "do":
-        return _do(settings, secret, args.task)
+        return _do(settings, secrets, args.task)
     if args.command == "resume":
-        return _resume(settings, secret, args.task_id)
+        return _resume(settings, secrets, args.task_id)
     if args.command == "tasks":
         return _tasks(settings)
     if args.command == "forget":
         return _forget(settings, args.task_ids, args.all)
     if args.command == "ui":
-        return _ui(settings, secret, not args.no_browser)
+        return _ui(settings, secrets, not args.no_browser)
     if args.command == "folders":
-        return _folders(settings, secret, args)
+        return _folders(settings, secrets, args)
     if args.command == "memory":
-        return _memory(settings, secret, args)
+        return _memory(settings, secrets, args)
     if args.command == "history":
-        return _history(settings, secret, args)
+        return _history(settings, secrets, args)
     if args.command == "sandbox-check":
         return _sandbox_check(settings)
     if args.command == "llm-check":
         return _llm_check(settings)
     if args.command == "audit":
-        return _audit(settings, secret, args.limit)
+        return _audit(settings, secrets, args.limit)
     return 1  # unreachable: argparse enforces known commands
 
 

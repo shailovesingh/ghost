@@ -14,6 +14,7 @@ export function Overview({ settings, tasks, onSettings }: { settings: Settings |
         ["window", "Apps", s.desktop_apps.length ? `${s.desktop_apps.length} allowed` : "Off", s.desktop_apps.length > 0],
         ["globe", "Browser", s.browser ? "On" : "Off", s.browser],
         ["eye", "Vision", s.vision ? "On" : "Off", s.vision],
+        ["globe", "Web search", s.web_search === "off" ? "Off" : s.web_search, s.web_search !== "off"],
       ]
     : [];
   return (

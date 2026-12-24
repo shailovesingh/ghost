@@ -27,6 +27,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -46,8 +47,10 @@ from ghost.security.browser import navigation_allowed
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
 from ghost.storage import AuditLog
+from ghost.tools import web as web_tools
 from ghost.tools.base import (
     TRUSTED_CALLERS,
+    WEB_SEARCH,
     CancelToken,
     DeniedBy,
     Interrupted,
@@ -58,6 +61,7 @@ from ghost.tools.base import (
     ToolContext,
     ToolError,
     ToolRegistry,
+    reads_private_data,
 )
 from ghost.tools.browser import BrowserSession, WebState
 from ghost.tools.desktop import DesktopAdapter, get_adapter
@@ -151,6 +155,7 @@ class Executor:
         agent_tools: frozenset[str] = frozenset(),
         browser: Callable[[], BrowserSession] | None = None,
         vision: Callable[[bytes, str, str], VisionReply] | None = None,
+        search: Callable[[str, Callable[[], None]], list[dict[str, str]]] | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
@@ -178,6 +183,16 @@ class Executor:
         # session is built lazily, and `playwright` is imported only then: with GHOST_BROWSER off
         # it never is. `browser` replaces the factory (tests only: a constructor parameter).
         self.web = WebState(enabled=settings.browser, factory=browser or self._default_browser)
+        # Web search (D65): the key stays in this closure, in this process. `search` replaces the
+        # real services (tests only).
+        # Where the words of a search that no prompt showed are printed, before it is sent (A189).
+        # The host that runs the agent sets it; nothing the box sends reaches it.
+        self.announce: Callable[[str], None] = log.warning
+        if settings.web_search:
+            key = settings.tavily_api_key
+            value = key.get_secret_value() if key else ""
+            self.web.search_service = web_tools.service_of(value)
+            self.web.searcher = search or partial(web_tools.search, value)
         # `LLM.describe` of the real model, only if GHOST_VISION is on (D42): without it the policy
         # refuses every tool that uploads a picture and no vision request can be built.
         self.vision_calls = 0  # pictures sent and the tokens they cost, for the task report
@@ -189,9 +204,8 @@ class Executor:
         self.memory: MemoryStore | None = None
         self.memory_error: str | None = None
         if settings.memory:
-            key = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
             try:
-                self.memory = MemoryStore(settings.data_dir, [key])
+                self.memory = MemoryStore(settings.data_dir, settings.secret_values())
             except (sqlite3.Error, OSError) as e:
                 log.exception("memory.db could not be opened: memory is off for this run")
                 self.memory_error = f"{type(e).__name__}: {e}"
@@ -272,6 +286,8 @@ class Executor:
             what = (
                 "the content read" if tool.risk <= RiskTier.R1 else "the text of the resulting page"
             )
+            if tool.name == WEB_SEARCH:
+                what = "the search results"
             ops.append(f"{what} will be sent to {self._llm_host} (the LLM provider)")
         source = "" if call.caller in TRUSTED_CALLERS else "the AI agent"
         return make_request(tool.name, tool.risk, ops, source, operations)
@@ -506,9 +522,10 @@ class Executor:
         if self.cancel.cancelled:
             return self._fail(call, "cancelled", "cancelled")
 
-        # 5. audit before acting: mutating tools, and reads that needed approval, do not run
-        # unaudited (decision D12)
-        if tool.risk >= RiskTier.R2 or decision.verdict is Verdict.ASK:
+        # 5. audit before acting: mutating tools, reads that needed approval and everything that
+        # leaves for a search service (asked or not, D65) do not run unaudited (decision D12)
+        searches = tool.name == WEB_SEARCH
+        if tool.risk >= RiskTier.R2 or decision.verdict is Verdict.ASK or searches:
             try:
                 call.row_id = self.audit.record(**(call.fields() | {"status": "started"}))
             except Exception as e:
@@ -527,6 +544,16 @@ class Executor:
         self.web.approved.update(decision.approves)
         if is_browser:
             self.web.click_urls = decision.click_named
+        if searches:
+            # Only here is the task's one approval set: after a yes to the prompt that was shown
+            # (the hash was checked above). Counted before it is sent.
+            self.web.search_approved = self.web.search_approved or request is not None
+            self.web.searches += 1
+            if request is None:  # no prompt showed these words: the host does, first (A189)
+                self.announce(
+                    f"web search, not asked again, sending to {self.web.search_service}: "
+                    f"{printable(args.query)}"  # type: ignore[attr-defined]
+                )
 
         # 6-7. run and verify
         prepared.ran = True
@@ -550,7 +577,7 @@ class Executor:
     ) -> Observation:
         ctx = self._context(call.caller, decision.paths, call.task_id, approved)
         data: dict[str, Any] = {}
-        if tool.risk == RiskTier.R1 and not tool.name.startswith("browser."):
+        if reads_private_data(tool.name, tool.risk):
             # D29: from here on this task has read private content (file text, window contents).
             # Set before the read runs, so a read that fails halfway but returned data counts too.
             self.web.private_read = True

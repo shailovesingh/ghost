@@ -21,6 +21,7 @@ const UNKNOWN: Settings = {
   desktop_apps: [],
   browser: false,
   vision: false,
+  web_search: "off",
   folders: [],
   folder_notes: [],
   quick_folders: [],

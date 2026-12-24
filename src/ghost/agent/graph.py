@@ -62,6 +62,7 @@ from ghost.agent.record import (
     format_actions,
     judge_finish,
     shown,
+    shown_args,
     skipped,
     stop,
 )
@@ -275,6 +276,7 @@ class _Run:
             facts.vision_tools,
             facts.preferences,
             facts.memory_tools,
+            facts.web_search,
         )
         self.started, self.waited, self.base = clock(), 0.0, base_seconds
         # What the host had counted for pictures before this process's task: only the change
@@ -506,7 +508,7 @@ class _Run:
             w.advance()
             return self.dump(w)
 
-        self.say(f"[{n}] {printable(name)} {shown(raw)}")
+        self.say(f"[{n}] {printable(name)} {shown_args(name, raw)}")
         prepared = self.host.prepare(name, raw, n)
         if prepared.final is not None:  # denied or invalid: already audited
             return self._finished(w, call, name, raw, key, prepared.final, None, n)
@@ -516,7 +518,7 @@ class _Run:
             ActionRecord(
                 n=n,
                 tool=name[:_SHOWN_TOOL_NAME],
-                args=shown(raw),
+                args=shown_args(name, raw),
                 status="interrupted",
                 error="it may have run partly or fully: check what it was acting on",
             )
@@ -646,7 +648,7 @@ class _Run:
         record = ActionRecord(
             n=n,
             tool=name[:_SHOWN_TOOL_NAME],
-            args=shown(raw),
+            args=shown_args(name, raw),
             status=status or obs.status,
             denied_by=obs.denied_by,
             verified=obs.verified,
@@ -874,8 +876,12 @@ def run_new(
     store: Store | None,
     llm_url: str,
     llm_model: str,
+    *,
+    earlier: str = "",
+    private: bool = False,
 ) -> TaskResult:
-    """The loop for a new task (the caller holds the task's lock, if there is one)."""
+    """The loop for a new task (the caller holds the task's lock, if there is one). `earlier` and
+    `private` are a follow-up's record of earlier tasks and its inherited mark (D68)."""
     conn = None
     try:
         facts = host.begin(resumed=False, private_read=False)  # a new task: nothing remembered
@@ -884,11 +890,11 @@ def run_new(
             task=task,
             llm_url=llm_url,
             llm_model=llm_model,
-            messages=History.start(run.system, task).messages,
+            messages=History.start(run.system, task, earlier).messages,
         )
         run.last = initial.model_dump(mode="json")
         if store is not None:
-            store.register(task_id, task)
+            store.register(task_id, task, private=private, follow_up=bool(earlier))
         conn, saver = _open(store, task_id)
         return _go(run, conn, saver, run.last, store)
     finally:
@@ -908,6 +914,8 @@ def run_task(
     store: TaskStore | None = None,
     llm_url: str = "",
     llm_model: str = "",
+    earlier: str = "",
+    private: bool = False,
 ) -> TaskResult:
     """Run one task to the end, in this process. Never raises for a model or tool problem: the
     result says why it stopped. Ctrl+C (the executor's cancel token, or a second one as
@@ -922,8 +930,13 @@ def run_task(
     task_id = new_task_id(store)
     lock = lock_task(store, task_id)
     try:
-        host = LocalHost(executor, registry, llm, task_id, out)
-        return run_new(task, task_id, host, limits, clock, store, llm_url, llm_model)
+        host = LocalHost(
+            executor, registry, llm, task_id, out, private=private, follow_up=bool(earlier)
+        )
+        return run_new(
+            task, task_id, host, limits, clock, store, llm_url, llm_model,
+            earlier=earlier, private=private,
+        )  # fmt: skip
     finally:
         if store is not None:
             _quietly(store.release, lock, task_id)
@@ -1049,7 +1062,9 @@ def resume_task(
     row = saved_task(store, task_id)
     lock = lock_task(store, task_id)
     try:
-        host = LocalHost(executor, registry, llm, task_id, out)
+        host = LocalHost(
+            executor, registry, llm, task_id, out, private=row.private, follow_up=row.follow_up
+        )
         return run_resumed(
             task_id, row.title, host, store, limits, clock, llm_url, llm_model, row.task or NO_TEXT
         )

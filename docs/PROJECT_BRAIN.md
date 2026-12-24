@@ -26,7 +26,9 @@ One user, on their own machine: a personal assistant, not a multi-tenant SaaS. T
 4. **Interruptible.** The user can stop it at any moment.
 5. **Windows-first, Linux-ready.** Windows 11 is the primary platform. Ubuntu GNOME (Wayland) comes later through the same interfaces.
 
-## Current state (updated 2026-12-24, Phases 8a and 8b merged into `main`, the owner's acceptance still to come)
+## Current state (updated 2026-12-24, Phase 9b on branch `phase-9b`, architect-approved, not yet accepted by the owner)
+
+**Phase 9b (web search and follow-up chat) is implemented and approved by the architect in round 2 (A188-A201). Not yet verified by the owner (`docs/plans/phase-9b-acceptance.md`).** `web.search` (Tavily with a key, otherwise DuckDuckGo through `ddgs`) is asked once per task, at most 5 times, and refused after private data was read; in `ghost ui` a reply continues from up to 5 earlier tasks, carrying the private-data mark and no approval (D65, D68, D69). Tested with fakes only.
 
 **Phase 9a (write files, choose folders; D62-D64): implemented on branch `phase-9a` on 2026-12-24, approved by the architect in round 2 (A167-A184), and the closing-answer fix A185 after it. CI green; merged into `main` on 2026-12-24 at the owner's request. The owner reported that all steps matched, but Ghost's audit log holds no such run, so it is not recorded as *manually verified* yet (`docs/plans/phase-9a-acceptance.md`).** Real model, made-up files: every file was written correctly, but the task often ended `UNFINISHED`, because the model closes with a wrong tool name or in plain text instead of `finish` (not caused by 9a). **A185:** such an answer now counts as `finish`, but only if it is exactly the arguments of `finish`, `finish` was offered and the answer was not cut off; its evidence is checked as always. Tested with fakes; the real model has not been run since (daily quota used up). New tools `fs.write_text` (R2) and `fs.overwrite_text` (R3, old version kept in `data/undo/` for 7 days); `ghost folders` and Settings add and remove folders (`data/folders.json`); autorun places are refused for writes and moves; a prompt of more than 40 lines gets 600 s; answers may be up to 4096 tokens.
 
@@ -54,6 +56,7 @@ One user, on their own machine: a personal assistant, not a multi-tenant SaaS. T
 | Package & tooling | `uv` project, Python 3.12, `src/ghost/` layout, ruff, pytest |
 | Configuration | `ghost.config.Settings`: validated env/.env settings; API key stored as `SecretStr`; `ui_port` (0-65535) for `ghost ui`, and no setting for its address; `memory` (bool, default True, Phase 7) |
 | Logging | JSON lines on stderr with secret redaction (`ghost.log`); `add_secret()` adds the UI's launch token (Phase 6) |
+| Web search, follow-up (Phase 9b) | `ghost.tools.web`: `web.search` (Tavily or DuckDuckGo), asked once per task, at most 5, refused after a private read; replies in `ghost ui` carry up to 5 earlier turns and the private mark. Implemented, awaiting review; tested with fakes only |
 | Platform detection | OS, Linux session (Wayland/X11/tty/headless), WSL, monitors with physical pixels + DPI scale (`ghost.platform`) |
 | Tool framework | `ghost.tools.base`: `RiskTier`, `FsPath`-typed path arguments, `WindowRef`/`ElementRef` desktop arguments, `Tool`, `ToolRegistry` (every args model must be a `ToolArgs`), `Observation`, `ToolContext`, cooperative `CancelToken` |
 | Path scope | `ghost.security.paths.resolve_in_roots`: raw-string rejection (ADS, device names, UNC, 8.3, trailing dot), realpath (symlinks + junctions), then root comparison; protected project/data/credential locations |
@@ -81,6 +84,19 @@ Phase 1b was exercised on the dev machine by the automated `-m desktop` suite ag
 
 Verified on the dev machine: `ghost info` reports Windows 11 (build 26300), one monitor at **1920×1080 physical, 125% scale**, and DPI awareness confirmed by `GetSystemMetrics` matching. Phase 1a was exercised through `ghost run-tool` without a terminal (denied, exit 3, audited); the interactive `y/N` prompt was **manually verified** by the owner on a real console (2026-12-17) on a scratch folder: `n`/Enter, Ctrl+C and the 120 s timeout all deny (exit 3); `y` moves and verifies (exit 0); every run appears in `ghost audit`. Piped `y` is refused before any prompt.
 
+### Known limitations (Phase 9b)
+
+- Only the first search of a task is asked. A misled model can put file names, request words, a preference or part of an earlier answer into the next 4 searches (200 characters each). File and window contents stay blocked.
+- Order matters: searching after reading a file is refused; "New chat" is the way out in `ghost ui`.
+- A zero-width non-joiner is refused in a query (Persian uses it).
+- If the model puts the text before the path and the arguments are over 4,096 characters, a boxed task's written file is not named to a later reply (A201).
+- DuckDuckGo has no official interface: `ddgs` can break or be blocked at any time. Ghost does not switch to the other service.
+- Sources are not checked against what the document says; results are extracts.
+- Follow-up exists in `ghost ui` only, for the newest task on screen, and is forgotten when `ghost ui` ends. A reply's summary is not kept in the history.
+- `ghost do` and `ghost ui` still need an allowed folder or the browser to start, even if only web search would be used.
+- **DuckDuckGo refused `ddgs` on 2026-12-24** (orchestrator, three tries through Ghost and one directly: HTTP 202 with a robot check). Ghost reports it and does not try to get around it, so web search needs a Tavily key in practice. The same search opens in Ghost's own browser.
+- The model can change characters in an address it copies (seen once: special hyphens), so a source link may not work.
+
 ### Known limitations (Phase 9a)
 - **`os.replace` on Windows (measured):** the new file gets the folder's permissions (explicit entries on the old file are lost), is not hidden even if the old one was, loses NTFS streams (so also the "downloaded from the internet" mark), and other hard-link names keep the old text (the prompt says so for hidden/system files and hard links). A read-only file, or one another program holds open without sharing, is refused and stays.
 - A replacement of a file over 2,000 lines shows line counts, not a diff (A170).
@@ -95,7 +111,7 @@ Verified on the dev machine: `ghost info` reports Windows 11 (build 26300), one 
 
 ## Next step
 
-Phase 9a is merged; next is the plan for Phase 9b (web search, browser search, follow-up chat) for the owner's approval, and the 9a acceptance run (seven steps) so that the audit log shows it. Phases 8a and 8b are merged into `main` (2026-12-24, at the owner's request, before the owner's acceptance). **Still to do by the owner:** `docs/plans/phase-8a-acceptance.md` (steps 2 to 4; CI is green, the 8b decision is made) and `docs/plans/phase-8b-acceptance.md` (all six steps). Until then both phases are *architect-approved and tested*, not *manually verified*. Phase 1c (GNOME/Wayland) is still open. The Phase 1b Notepad acceptance is still open.
+Phase 9b waits for the owner's acceptance (`docs/plans/phase-9b-acceptance.md`); then the plan for 9c. Phase 9a is merged; still open is its acceptance run (seven steps) so that the audit log shows it. Phases 8a and 8b are merged into `main` (2026-12-24, at the owner's request, before the owner's acceptance). **Still to do by the owner:** `docs/plans/phase-8a-acceptance.md` (steps 2 to 4; CI is green, the 8b decision is made) and `docs/plans/phase-8b-acceptance.md` (all six steps). Until then both phases are *architect-approved and tested*, not *manually verified*. Phase 1c (GNOME/Wayland) is still open. The Phase 1b Notepad acceptance is still open.
 
 ### Known limitations (Phase 8b)
 
@@ -373,3 +389,6 @@ Phase 9a is merged; next is the plan for Phase 9b (web search, browser search, f
 - **2026-12-24**: `ghost ui` restyled after the owner's reference picture: floating panels, a drawn Ghost whose eyes follow the pointer, a muted steel-blue palette, a dark-mode switch (kept until the page closes), and an overview column with real values only (`components/{GhostHero,Overview}.tsx`). Page only.
 - **2026-12-24**: Phase 9a implemented on `phase-9a` (write and replace text files, owner-chosen folders, autorun places, longer approvals and answers; D62-D64); approved by the architect in round 2 (A167-A184).
 - **2026-12-24**: A185: a closing answer under a wrong tool name or as plain text is accepted as `finish` when it is exactly that (`llm.meant_finish`). Asking the model differently (`tool_choice="required"`, hints) had not helped. CI now names failed tests; two tests that depended on the machine were corrected (a long temporary path, folder names on Linux).
+- **2026-12-24**: Phase 9b implemented on `phase-9b` (web search with one question per task; follow-up chat in `ghost ui`; D65, D68, D69); awaiting review. New package `ddgs`. A test of the box's time limit that failed on fast Ubuntu CI runners (the request limit came first) was made independent of speed.
+- **2026-12-24**: Phase 9b, the orchestrator's own check before review, all fixed with tests: **A188** a Tavily search could be sent after Stop (the connection was still being made; the proxy now also connects nothing once stopped); **A189** the steps did not show every later search's words (cut at 160 characters, raw JSON, printed by the box): the host now prints them whole before sending, and the report shows them whole; **A190** letters that look blank passed the visible-text check. The page also says which search service is on.
+- **2026-12-24**: Phase 9b, review round 1 (A191-A198) fixed: Stop can no longer send the Tavily request unencrypted; a reply and the history name every written file; the boxed private mark and summary rule have tests; two starts at once no longer report `index.db` as damaged; two largest search results fit the budget; a late connection is closed; the box's runtime copy is renamed again if Windows refuses for a moment. Approved in round 2; then **A199** (text given as the *path* of a write that did not succeed is cut to 160 characters in the history) and **A200** (a task list held by another program is reported as in use, not as damaged) were fixed by the orchestrator. **Real checks (orchestrator):** two Tavily searches worked, one question asked; with the real model "create a document about the latest on agentic commerce" and the reply "make it shorter" both ended `DONE` with the right file. The model searched for the year 2024, so the prompt now names today's date (**A202**).
