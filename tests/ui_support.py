@@ -11,6 +11,7 @@ from typing import Any
 import anyio
 from conftest import Env, make_env
 from fake_llm import FakeLLM
+from fake_mcp import World
 from fake_search import FakeSearch
 from starlette.testclient import TestClient
 
@@ -116,14 +117,22 @@ def make_launch(env: Env, llm: FakeLLM, launched: list, results: list, search=No
 
 
 def make_ui(
-    tmp_path, llm: FakeLLM | None = None, *, launch: Launch | None = None, timeout: float = 120.0
+    tmp_path,
+    llm: FakeLLM | None = None,
+    *,
+    launch: Launch | None = None,
+    timeout: float = 120.0,
+    world: World | None = None,  # connected services, as `ghost ui` has them
 ) -> Ui:
     """A session on the real executor with `llm`, or on a `launch` of the test's own."""
     env = make_env(tmp_path, desktop_apps=(), settings_kw={"tavily_api_key": "made-up-search-key"})
     launched: list[str] = []
     results: list = []
     launch = launch or make_launch(env, llm, launched, results)
-    session = UiSession(summarize(env.settings), launch, approval_timeout=timeout)
+    connections = {}
+    if world:
+        connections = {"settings": env.settings, "services": world.services(env.data)}
+    session = UiSession(summarize(env.settings), launch, approval_timeout=timeout, **connections)
     client = TestClient(create_app(session, TOKEN, PORT), base_url=ORIGIN)
     return Ui(env, session, client, llm, launched, results)
 

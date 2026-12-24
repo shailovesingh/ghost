@@ -3,12 +3,13 @@ import { PHASES } from "../words";
 import { GhostMark } from "./GhostMark";
 import { Icon } from "./Icon";
 
-export function Sidebar({ state, open, dark, onSelect, onSettings, onDark }: {
+export function Sidebar({ state, open, dark, onSelect, onSettings, onConnections, onDark }: {
   state: State;
   open: boolean;
   dark: boolean;
   onSelect: (id: number | null) => void;
   onSettings: () => void;
+  onConnections: () => void;
   onDark: (dark: boolean) => void;
 }) {
   const work = state.view === "work";
@@ -57,7 +58,16 @@ export function Sidebar({ state, open, dark, onSelect, onSettings, onDark }: {
           <p className="hint">
             Older tasks: run <code>ghost history</code> in the console.
           </p>
-          <button type="button" className="nav" aria-current={work ? undefined : "page"} onClick={onSettings}>
+          <button
+            type="button"
+            className="nav"
+            aria-current={state.view === "connections" ? "page" : undefined}
+            onClick={onConnections}
+          >
+            <Icon name="globe" />
+            Connections
+          </button>
+          <button type="button" className="nav" aria-current={state.view === "settings" ? "page" : undefined} onClick={onSettings}>
             <Icon name="gear" />
             Settings
           </button>

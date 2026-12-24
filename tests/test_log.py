@@ -2,6 +2,8 @@ import json
 import logging
 import sys
 
+import pytest
+
 from ghost.log import JsonFormatter, redact
 
 
@@ -57,3 +59,42 @@ def test_scrub_writes_lone_surrogates_out_and_keeps_different_ones_different():
         scrub("plain \u00e9 \u6587 \U0001f600") == "plain \u00e9 \u6587 \U0001f600"
     )  # not touched
     scrub("x\ud800").encode("utf-8")  # encodable
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://learn.microsoft.com/en-us/azure/virtual-machines/disk-encryption-overview",
+        "risk-management-framework and task-automation-platform",
+        "how does bearer authentication work",
+        "Bearer Authentication explained",
+    ],
+)
+def test_ordinary_words_are_no_keys(text):  # A209
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "before", ["", " ", "=", '"', "(", "_", "key:\\n", "\\t", "\\u00e9", "a%3D", "%20"]
+)
+def test_a_key_is_found_after_an_escape_too(before):  # A209: a log line is JSON
+    for key in ("sk-abcdefghij0123456789", "ghp_" + "a1" * 18):
+        assert key not in redact(before + key)
+    line = JsonFormatter().format(_record("got\nsk-abcdefghij0123456789"))
+    assert "abcdefghij" not in line
+
+
+def test_a_known_secret_is_masked_whatever_it_looks_like():
+    assert redact("Bearer onlyletters", ["onlyletters"]) == "Bearer ***"
+
+
+@pytest.mark.parametrize("token", ["abcdEfghIjklmnop", "ab+cd/ef==~GH", "abc/def+ghi1"])
+def test_a_bearer_token_without_a_digit_is_masked(token):  # A220
+    assert redact(f"Bearer {token}") == "Bearer ***"
+
+
+@pytest.mark.parametrize("before", ["\\x1b", "=3D", "=0A"])
+def test_a_key_after_an_escape_character_or_mail_coding_is_masked(before):  # A220
+    key = "sk-abcdefghij0123456789"
+    assert key not in redact(before + key)
+    assert key not in JsonFormatter().format(_record(before + key))

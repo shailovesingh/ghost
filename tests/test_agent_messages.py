@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from fake_llm import FakeLLM, api_error, call, reply
+from pydantic import ValidationError
 
 from ghost.agent.check import run_check
 from ghost.agent.messages import (
@@ -36,6 +37,13 @@ def test_dots_become_double_underscores_and_names_are_valid_function_names():
     )
     for spec in names:
         assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", spec["function"]["name"])
+
+
+def test_the_schemas_leave_out_what_the_validator_enforces_anyway():
+    specs, _ = build_tools(registry.all())
+    assert "additionalProperties" not in json.dumps(specs)
+    with pytest.raises(ValidationError):  # still refused, by the model class
+        registry.get("fs.move").args_model.model_validate({"src": "a", "dst": "b", "force": True})
 
 
 def test_build_tools_maps_back_and_adds_finish_with_its_schema():

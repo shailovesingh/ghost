@@ -17,6 +17,7 @@ import pytest
 from box_support import ScriptedBox
 from conftest import FakeApprover, make_env
 from fake_llm import FakeLLM, call, finish, reply
+from fake_mcp import World
 from fake_search import FakeSearch
 from pydantic import ValidationError
 
@@ -45,6 +46,7 @@ from ghost.llm import LLM
 from ghost.log import redact, setup_logging
 from ghost.memory import MemoryRefused, MemoryStore
 from ghost.security.approval import ApprovalResult
+from ghost.services.catalogue import CATALOGUE
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
 from ghost.tools import web as web_mod
@@ -826,12 +828,20 @@ def test_two_of_the_largest_results_fit_one_request_with_everything_on(tmp_path,
     settings = Settings(
         data_dir=tmp_path, browser=True, vision=True, desktop_apps=["notepad"], tavily_api_key=KEY
     )
+    # and every service of the catalogue connected (D66): both tools and the rule are sent too
+    store = World().services(tmp_path)
+    for service in CATALOGUE:
+        token = "made-up-token-000000" if CATALOGUE[service].token else ""
+        store.connect(service, token, AuditLog(tmp_path / "ghost.db"), caller="cli")
     registry = default_registry()
     names = agent_tool_names(registry, settings)
+    assert {"mcp.call", "mcp.tools"} <= names
     tools, _ = build_tools([registry.get(n) for n in sorted(names)])
     # a made-up folder of fixed length: the size must not depend on the machine
     folder = Path("C:/Users/someone/Documents")
-    system = system_prompt([folder], settings.desktop_apps, True, False, True, (), True, True)
+    system = system_prompt(
+        [folder], settings.desktop_apps, True, False, True, (), True, True, tuple(CATALOGUE)
+    )
     earlier = earlier_record(["- request: " + "e" * 2000])
     history = History.start(system, "t" * 200, earlier)
     for n in range(2):

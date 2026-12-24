@@ -23,21 +23,26 @@ def ops_hash(tool: str, ops: Sequence[str]) -> str:
 
 # A request with more lines than this is something to read (a document): it gets longer (9a).
 LONG_LINES = 40
+LONG_CHARS = 3000  # or this much text, however few lines it is in (A205)
 LONG_SECONDS = 600.0
+
+
+def _is_long(request: ApprovalRequest) -> bool:
+    return len(request.ops) > LONG_LINES or sum(map(len, request.ops)) > LONG_CHARS
 
 
 def wait_seconds(request: ApprovalRequest, short: float, long: float = LONG_SECONDS) -> float:
     """How long the owner has for this question. No answer still means no."""
-    return long if len(request.ops) > LONG_LINES else short
+    return long if _is_long(request) else short
 
 
-_DOCUMENT_TOOLS = ("fs.write_text", "fs.overwrite_text")
+_DOCUMENT_TOOLS = ("fs.write_text", "fs.overwrite_text", "mcp.call")  # long ones
 
 
 def reminder(request: ApprovalRequest) -> list[str]:
     """For a question so long that its first lines have scrolled away: those lines again (the
     warning, if any, and which file), to be shown next to where the answer is given (A180)."""
-    if request.tool not in _DOCUMENT_TOOLS or len(request.ops) <= LONG_LINES:
+    if request.tool not in _DOCUMENT_TOOLS or not _is_long(request):
         return []
     for i, line in enumerate(request.ops):
         if not line.startswith("WARNING: "):
@@ -52,6 +57,27 @@ def printable(text: str) -> str:
     crafted path can redraw the prompt to show a different operation than the one that runs.
     """
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+# Characters that count as printable but show as nothing: CGJ, the Hangul fillers, the blank
+# Braille pattern and the Khmer inherent vowels (A190). Variation selectors are ranges, below.
+_BLANK = "\u034f\u115f\u1160\u3164\uffa0\u2800\u17b4\u17b5"
+
+
+def shows_nothing(c: str) -> bool:
+    return (
+        "\ufe00" <= c <= "\ufe0f"
+        or "\U000e0100" <= c <= "\U000e01ef"
+        or "\u180b" <= c <= "\u180f"
+        or c in _BLANK
+    )
+
+
+def visible(text: str) -> str:
+    """`printable`, and the characters that show as nothing as codes too: for text the owner
+    must see exactly as it is sent."""
+    # eight digits above U+FFFF: "\\ue0100" would read as U+E010 and "0"
+    return "".join(ascii(c)[1:-1] if shows_nothing(c) else c for c in printable(text))
 
 
 @dataclass(frozen=True)

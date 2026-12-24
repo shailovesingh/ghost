@@ -336,6 +336,10 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
         ],
     ),
     "browser.click": ({"ref": "e1"}, [{"ref": "e2"}]),
+    "mcp.call": (
+        {"service": "github", "tool": "a", "arguments": '{"title": "x"}'},
+        [{"service": "linear"}, {"tool": "b"}, {"arguments": '{"title": "x "}'}],
+    ),
     "desktop.focus_window": ({"window": "w:1"}, [{"window": "w:2"}]),
     "desktop.invoke": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
     "desktop.click": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
@@ -357,6 +361,17 @@ def _paths(args):
     found = [(loc, raw) for loc, _, raw in iter_path_args(args)]
     found += [(loc, raw) for loc, _, raw in iter_target_args(args)]
     paths = {loc: f"<{raw}>" for loc, raw in found}
+    if "arguments" in type(args).model_fields:  # a call to a service: what `resolve_call` gives
+        paths = {
+            "warning": "",
+            "name": args.service,
+            "host": f"{args.service}.test",
+            "signin": "your saved token",
+            "connection": "0a0b0c0d",
+            "version": "f" * 64,
+            "claim": "only reads",
+            "arguments": args.arguments,
+        }
     for loc, marker, raw in iter_web_args(args):  # the shape of a browser identity line
         paths[loc] = {
             "open": raw,

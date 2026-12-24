@@ -13,8 +13,10 @@ from pydantic import BaseModel
 
 from ghost.security.browser import WebDenied, current_page, resolve_web, tool_denial
 from ghost.security.desktop import TargetDenied, resolve_target
+from ghost.security.mcp import McpDenied, resolve_call
 from ghost.security.paths import PathDenied
 from ghost.tools.base import (
+    MCP_CALL,
     WEB_SEARCH,
     RiskTier,
     Tool,
@@ -78,6 +80,18 @@ def _decide_search(ctx: ToolContext, agent: bool) -> Decision:
     return Decision(Verdict.ASK, "a web search requires approval", paths, egress=agent)
 
 
+def _decide_call(args: BaseModel, ctx: ToolContext, agent: bool) -> Decision:
+    """D66: a call to a connected service is always asked, of every caller, also after private
+    data was read; the question then warns."""
+    assert ctx.mcp is not None
+    try:
+        paths = resolve_call(ctx.mcp, args.service, args.tool, args.arguments)  # type: ignore[attr-defined]
+    except McpDenied as e:
+        return Decision(Verdict.DENY, e.reason)
+    paths["warning"] = "1" if ctx.web is None or ctx.web.private_read else ""
+    return Decision(Verdict.ASK, "a call to a service is always asked", paths, egress=agent)
+
+
 def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decision:
     """First matching rule wins.
 
@@ -102,6 +116,12 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
 
     if reason := tool_denial(tool.name, ctx.web):  # the browser is off, or private data was read
         return Decision(Verdict.DENY, reason)
+
+    if tool.name.startswith("mcp."):
+        if ctx.mcp is None:
+            return Decision(Verdict.DENY, "no service is connected")
+        if tool.name == MCP_CALL:
+            return _decide_call(args, ctx, agent)
 
     if tool.name == WEB_SEARCH:  # no paths, targets or addresses: its own rules only
         return _decide_search(ctx, agent)

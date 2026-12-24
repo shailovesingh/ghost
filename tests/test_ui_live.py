@@ -11,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from conftest import make_env
 from fake_llm import FakeLLM, call, finish, reply
+from fake_mcp import TOKEN as SERVICE_TOKEN
+from fake_mcp import World
 from ui_support import TOKEN, make_launch
 
 from ghost.api.server import make_server
@@ -41,7 +43,11 @@ class Live:
         )
         self.llm, self.launched, self.results = llm, [], []
         launch = make_launch(self.env, llm, self.launched, self.results)
-        self.server, self.sock, self.session = make_server(self.env.settings, launch, TOKEN)
+        self.world = World()  # made-up services: no real one is ever asked
+        services = self.world.services(self.env.data)
+        self.server, self.sock, self.session = make_server(
+            self.env.settings, launch, TOKEN, services
+        )
         self.port = self.sock.getsockname()[1]
         self.base = f"http://127.0.0.1:{self.port}/"
         self.url = f"{self.base}#t={TOKEN}"
@@ -507,4 +513,32 @@ def test_the_search_question_a_reply_and_new_chat(chromium, live):
     capabilities = page.get_by_role("region", name="Computer capabilities")
     capabilities.wait_for()
     assert "Web search" in capabilities.inner_text() and "Tavily" in capabilities.inner_text()
+    page.close()
+
+
+def test_connecting_a_service_and_ticking_its_tools(chromium, live):  # D66
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_role("button", name="Connections").click()
+    github = page.get_by_role("region", name="GitHub")
+    field = github.get_by_label("Token for GitHub")
+    assert field.get_attribute("type") == "password"
+    field.fill(SERVICE_TOKEN)
+    github.get_by_role("button", name="Connect").click()
+    box = github.get_by_label("delete_repository")
+    box.wait_for()
+    assert not box.is_checked() and github.get_by_label("issue_write").is_checked()
+    assert SERVICE_TOKEN not in page.content()
+    box.click()
+    page.wait_for_function("() => [...document.querySelectorAll('input:checked')].length === 3")
+    github.get_by_role("button", name="Disconnect").click()
+    field.wait_for()
+    assert "Delete the token at GitHub" in page.get_by_role("alert").first.inner_text()
+
+    own = page.get_by_role("region", name="Your own server")
+    own.get_by_label("Server address").fill("https://mcp.made-up.example/mcp")
+    own.get_by_role("button", name="Add server").click()
+    confirm = own.get_by_role("group", name="Confirm the server")
+    assert "mcp.made-up.example" in confirm.inner_text()
+    assert [host for host, _ in live.world.connected if host == "mcp.made-up.example"] == []
     page.close()

@@ -1208,3 +1208,41 @@ def start_in_appcontainer(
         for cap in cap_sids:
             k32.LocalFree(cap)
         k32.LocalFree(raw_sid)
+
+
+# --- secrets at rest (9c): Windows DPAPI ----------------------------------------------------
+
+
+def _dpapi(data: bytes, *, protect: bool) -> bytes:
+    if sys.platform != "win32":
+        raise NotImplementedError("saving a token needs Windows (Linux: Phase 1c)")
+    import ctypes
+    from ctypes import byref, c_void_p, wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", c_void_p)]
+
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [c_void_p]
+    call = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    call.argtypes = [c_void_p, c_void_p, c_void_p, c_void_p, c_void_p, wintypes.DWORD, c_void_p]
+    buffer = ctypes.create_string_buffer(data, len(data))
+    source, out = Blob(len(data), ctypes.cast(buffer, c_void_p)), Blob()
+    # 1: CRYPTPROTECT_UI_FORBIDDEN. Tied to this Windows account: a copied file is useless
+    if not call(byref(source), None, None, None, None, 1, byref(out)):
+        raise OSError(ctypes.get_last_error(), "DPAPI refused")
+    try:
+        return ctypes.string_at(out.data, out.size)
+    finally:
+        kernel32.LocalFree(out.data)
+
+
+def protect_data(data: bytes) -> bytes:
+    """Encrypt for this Windows account. Another program running as the same user can decrypt it."""
+    return _dpapi(data, protect=True)
+
+
+def unprotect_data(data: bytes) -> bytes:
+    """`OSError` if the data is damaged or was made by another account."""
+    return _dpapi(data, protect=False)

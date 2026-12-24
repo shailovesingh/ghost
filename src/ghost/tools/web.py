@@ -10,20 +10,17 @@ request holds the key.
 
 from __future__ import annotations
 
-import contextlib
 import http.client
 import json
-import socket
-import threading
-import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from ghost.security.approval import printable
+from ghost.security.approval import printable, shows_nothing
+from ghost.stoppable import Check, exchange
 from ghost.tools.base import (
     WEB_SEARCH,
     RiskTier,
@@ -42,15 +39,6 @@ RESULTS = 5
 TITLE_CHARS, URL_CHARS, EXTRACT_CHARS = 150, 300, 700
 TIMEOUT_S = 15.0  # for the whole search
 MAX_ANSWER = 1 << 20  # bytes
-_SLICE = 0.1
-
-# `check` raises when the task is stopped or out of time; a search calls it while it waits.
-Check = Callable[[], None]
-
-
-# Characters that count as printable but show as nothing: CGJ, the Hangul fillers, the blank
-# Braille pattern and the Khmer inherent vowels (A190). Variation selectors are ranges, below.
-_BLANK = "\u034f\u115f\u1160\u3164\uffa0\u2800\u17b4\u17b5"
 
 
 class SearchArgs(ToolArgs):
@@ -60,48 +48,12 @@ class SearchArgs(ToolArgs):
     @classmethod
     def _one_visible_line(cls, v: str) -> str:
         # What the owner reads in the question must be what is sent: nothing invisible.
-        hidden = any(
-            "\ufe00" <= c <= "\ufe0f"
-            or "\U000e0100" <= c <= "\U000e01ef"
-            or "\u180b" <= c <= "\u180f"
-            or c in _BLANK
-            for c in v
-        )
-        if hidden or printable(v) != v or not v.strip():
+        if any(map(shows_nothing, v)) or printable(v) != v or not v.strip():
             raise ValueError("one line of visible text, without control or invisible characters")
         return v
 
 
 # --- the service -----------------------------------------------------------------------------
-
-
-def _wait(work: Callable[[], Any], abort: Callable[[], None], check: Check) -> Any:
-    """Run `work` on a thread; stop waiting on Stop, the deadline or after `TIMEOUT_S`, calling
-    `abort` to cut its connection."""
-    box: list[tuple[bool, Any]] = []
-
-    def run() -> None:
-        try:
-            box.append((True, work()))
-        except BaseException as e:  # handed to the waiting thread
-            box.append((False, e))
-
-    thread = threading.Thread(target=run, daemon=True, name="ghost-web-search")
-    thread.start()
-    end = time.monotonic() + TIMEOUT_S
-    try:
-        while thread.is_alive():
-            check()
-            if time.monotonic() > end:
-                raise ToolError(f"the search did not answer within {TIMEOUT_S:.0f}s")
-            thread.join(_SLICE)
-    except BaseException:
-        abort()
-        raise
-    ok, value = box[0]
-    if not ok:
-        raise value
-    return value
 
 
 class _Hit(BaseModel):
@@ -127,42 +79,22 @@ def search(key: str, query: str, check: Check) -> list[dict[str, str]]:
         {"query": query, "search_depth": "basic", "auto_parameters": False, "max_results": RESULTS}
     )
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    conn = _tavily_connection()
-    conn.auto_open = 0  # a closed connection is never reopened to send (A188)
-    sock: list[socket.socket] = []
-    lock = threading.Lock()  # so an abort either sees the socket or stops the send
-    aborted = False
-
-    def work() -> tuple[int, bytes]:
-        conn.connect()
-        with lock:
-            if aborted:  # Stop or the time limit came while connecting: nothing is sent
-                conn.close()  # opened after `abort` closed, so closed here (A196)
-                raise ToolError("the search was stopped before it was sent")
-            sock.append(conn.sock)
-        conn.request("POST", "/search", body, headers)
-        response = conn.getresponse()
-        return response.status, response.read(MAX_ANSWER + 1)
-
-    def abort() -> None:
-        nonlocal aborted
-        with lock:
-            aborted = True
-            for s in sock:
-                # the plain socket's shutdown: `SSLSocket.shutdown` drops the TLS state first,
-                # and a send in that moment would go out unencrypted, key and all (A191)
-                with contextlib.suppress(OSError):
-                    socket.socket.shutdown(s, socket.SHUT_RDWR)
-        conn.close()
-
     try:
-        status, data = _wait(work, abort, check)
+        status, data = exchange(
+            _tavily_connection(),
+            "/search",
+            body,
+            headers,
+            lambda response: (response.status, response.read(MAX_ANSWER + 1)),
+            check,
+            TIMEOUT_S,
+            late=f"the search did not answer within {TIMEOUT_S:.0f}s",
+            stopped="the search was stopped before it was sent",
+        )
     except ToolError:
         raise
     except Exception as e:  # never its text: a bad header value would quote the key
         raise ToolError(f"Tavily could not be reached ({type(e).__name__})") from None
-    finally:
-        conn.close()
     if status in (401, 403):
         raise ToolError("Tavily refused the key: check GHOST_TAVILY_API_KEY")
     if status in (429, 432, 433):

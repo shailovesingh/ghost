@@ -288,6 +288,14 @@ flowchart LR
 
 **Follow-up** (D68, `ghost ui` only). The page sends only `follow_up: true|false`. `UiSession` keeps the last 5 turns in memory (request, how it ended, Ghost's action lines, the model's answer) and gives a reply a short record of them (2,400 characters at most, newest first) as a separate message before the request; it is the first thing cut when the request is over budget. A reply is a new task with a new executor, so no approval is carried over. The private-data mark is: it is stored by the host in `index.db` when the task is registered, so a resume and a compromised box cannot clear it. The history keeps no summary of a reply.
 
+## Connected services (Phase 9c Part A, built)
+
+**MCP** (D66, D71-D73). `ghost connections` and the Connections page are the only ways to connect, tick or disconnect; no tool can, and nothing changes while a task runs. `services/catalogue.py` holds the five known services; `services/store.py` keeps `data/connections.json` (address, the tools as accepted, ticks, fingerprints, and the token sealed with DPAPI through `platform.py`); `services/client.py` speaks MCP over HTTPS to a checked public address. The box learns only the names of the connected services.
+
+Two tools, offered only if something is connected. `mcp.tools` (R0) reads the saved copy. `mcp.call` (R3, never batched) is refused without a question for an unknown or unticked tool or for arguments that are not exactly one JSON object the schema allows; otherwise the question shows every value, the service's claim about the tool and, after a private read, a warning. The yes is bound to the arguments, the tool's fingerprint and the connection. Just before sending, the tool lists the server's tools again; a changed tool is not called and is switched off. Once a call may have been sent it is never repeated, and the result says it may have been carried out.
+
+`stoppable.py` is the Stop-safe request code shared with web search.
+
 ## Computer interaction by platform
 
 | Capability | Windows 11 (primary, P1b) | Ubuntu GNOME / Wayland (P1c) |

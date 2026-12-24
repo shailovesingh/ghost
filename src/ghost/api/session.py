@@ -35,6 +35,11 @@ from ghost.api.messages import (
     Answer,
     ApprovalClosedMsg,
     ApprovalMsg,
+    ConnectionAdd,
+    ConnectionConfirm,
+    ConnectionMessage,
+    ConnectionPendingMsg,
+    ConnectionTick,
     FolderAdd,
     FolderConfirm,
     FolderPendingMsg,
@@ -50,7 +55,10 @@ from ghost.api.messages import (
     summarize,
 )
 from ghost.config import Settings
+from ghost.log import add_secret
 from ghost.security.approval import ApprovalRequest, printable, reminder
+from ghost.services.catalogue import CATALOGUE
+from ghost.services.store import ServiceError, Services, own_url, token_shaped
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
 from ghost.tools.base import CancelToken, ToolRegistry
@@ -160,9 +168,13 @@ class UiSession:
         *,
         approval_timeout: float = TIMEOUT,
         settings: Settings | None = None,  # with it, the status is current and folders change
+        services: Services | None = None,  # tests: fake servers
     ):
         self._summary, self._launch, self._timeout = summary, launch, approval_timeout
         self._settings = settings
+        self._services = services or (Services(settings.data_dir) if settings else None)
+        self._connecting = False
+        self._pending_server: tuple[str, str] | None = None  # (id, address) awaiting a confirm
         self._pending: tuple[str, str] | None = None  # (id, resolved folder) awaiting a confirm
         self.page: Page | None = None
         self._lock = threading.Lock()
@@ -183,8 +195,13 @@ class UiSession:
         return self._running
 
     def status(self) -> StatusMsg:
-        summary = summarize(self._settings) if self._settings else self._summary
-        return StatusMsg(running=self._running, settings=summary)
+        summary = self._summary
+        if self._settings:
+            try:  # one odd file must not leave the page at "Connecting..." (A219)
+                summary = summarize(self._settings)
+            except Exception as e:
+                log.warning("the settings could not be read: %s", type(e).__name__)
+        return StatusMsg(running=self._running, connecting=self._connecting, settings=summary)
 
     def attach(self, page: Page) -> None:
         """This page is the one page now. The old one is told, and closed.
@@ -195,7 +212,7 @@ class UiSession:
         """
         with self._lock:
             old, self.page = self.page, page
-            self._pending = None  # the new page did not ask for it
+            self._pending = self._pending_server = None  # the new page did not ask for them
             if old is not None:
                 old.send(NoticeMsg(text="Another page took over this Ghost session."))
                 old.close(REPLACED)
@@ -226,6 +243,8 @@ class UiSession:
                 log.warning("ui: an answer was not accepted")
         elif isinstance(msg, FolderAdd | FolderConfirm | FolderRemove):
             self._folders(msg)
+        elif isinstance(msg, ConnectionMessage):
+            self._connections(msg)
         elif isinstance(msg, Stop):
             self.stop()
 
@@ -268,12 +287,89 @@ class UiSession:
                 )
             self.emit(self.status())
 
+    # -- connected services: the owner's, never a tool's -----------------------------------
+
+    def _connections(self, msg: ConnectionMessage) -> None:
+        if isinstance(msg, ConnectionAdd | ConnectionConfirm) and token_shaped(msg.token.strip()):
+            add_secret(msg.token.strip())  # before anything can log or echo it
+        with self._lock:
+            settings, services = self._settings, self._services
+            if settings is None or services is None:
+                self.emit(NoticeMsg(text="Connections cannot be changed here."))
+                return
+            if self._running or self._connecting:
+                self.emit(NoticeMsg(text="Busy: change connections when this has ended."))
+                return
+            pending, self._pending_server = self._pending_server, None  # good for one message
+            try:
+                if isinstance(msg, ConnectionAdd | ConnectionConfirm):
+                    if isinstance(msg, ConnectionConfirm):
+                        if pending is None or msg.id != pending[0]:
+                            text = "There is no such server waiting. Add it again."
+                            self.emit(NoticeMsg(text=text))
+                            return
+                        target = pending[1]
+                    elif msg.target in CATALOGUE:
+                        target = msg.target
+                    else:  # their own server: show the host first
+                        url, host = own_url(msg.target)
+                        self._pending_server = (secrets.token_hex(8), url)
+                        pid = self._pending_server[0]
+                        self.emit(ConnectionPendingMsg(id=pid, host=host, url=url))
+                        return
+                    self._connecting = True
+                    self.emit(self.status())
+                    # the list of tools is fetched over the network: not on the server's loop
+                    threading.Thread(
+                        target=self._connect,
+                        args=(services, settings, target, msg.token),
+                        name="ghost-ui-connect",
+                        daemon=True,
+                    ).start()
+                    return
+                audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
+                if isinstance(msg, ConnectionTick):
+                    services.tick(msg.service, msg.tool, msg.version, msg.on, audit, caller="ui")
+                else:
+                    gone = services.disconnect(msg.service, audit, caller="ui")
+                    if gone.token:
+                        text = f"Disconnected. Delete the token at {gone.name} too."
+                        self.emit(NoticeMsg(text=printable(text)))
+            except ServiceError as e:
+                self.emit(NoticeMsg(text=printable(str(e))))
+            except (sqlite3.Error, OSError) as e:
+                log.warning("the connections could not be changed", exc_info=True)
+                text = f"The connections could not be changed ({type(e).__name__})."
+                self.emit(NoticeMsg(text=text))
+            self.emit(self.status())
+
+    def _connect(self, services: Services, settings: Settings, target: str, token: str) -> None:
+        notice = ""
+        try:
+            audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
+            services.connect(target, token, audit, caller="ui")
+        except ServiceError as e:
+            notice = str(e)
+        except Exception as e:  # never its text: it could quote the token
+            log.warning("connecting failed: %s", type(e).__name__)
+            notice = f"Not connected ({type(e).__name__})."
+        finally:
+            with self._lock:
+                self._connecting = False
+                if notice:
+                    self.emit(NoticeMsg(text=printable(notice)))
+                self.emit(self.status())
+
     # -- the task ----------------------------------------------------------------------
 
     def _start(self, task: str, follow_up: bool) -> None:
         with self._lock:
             if self._running:
                 self.emit(NoticeMsg(text="A task is already running."))
+                return
+            if self._connecting:
+                self.emit(NoticeMsg(text="Not started: a service is being connected. Try again."))
+                self.emit(self.status())
                 return
             cancel = CancelToken()
             self._pending = None

@@ -148,6 +148,9 @@ def build_facts(executor: Executor, registry: ToolRegistry) -> Facts:
         vision_tools="desktop.describe" in executor.agent_tools,
         memory_tools="memory.remember" in executor.agent_tools,
         web_search="web.search" in executor.agent_tools,
+        services=sorted(c.service for c in executor.mcp.all())
+        if "mcp.call" in executor.agent_tools
+        else [],
         preferences=_preferences(executor, notes),
         tools=tools,
         by_model=by_model,

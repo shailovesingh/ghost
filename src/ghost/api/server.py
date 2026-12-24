@@ -30,6 +30,7 @@ from ghost.api.messages import MAX_FRAME_CHARS, Hello, StatusMsg, parse_from_pag
 from ghost.api.session import Launch, Page, UiSession
 from ghost.config import Settings
 from ghost.log import add_secret
+from ghost.services.store import Services
 
 log = logging.getLogger("ghost.ui")
 
@@ -228,12 +229,12 @@ def bind(port: int) -> socket.socket:
 
 
 def make_server(
-    settings: Settings, launch: Launch, token: str
+    settings: Settings, launch: Launch, token: str, services: Services | None = None
 ) -> tuple[uvicorn.Server, socket.socket, UiSession]:
     """Everything but running it: the bound socket (its port is known), the app and the server."""
     sock = bind(settings.ui_port)
     port = sock.getsockname()[1]
-    session = UiSession(summarize(settings), launch, settings=settings)
+    session = UiSession(summarize(settings), launch, settings=settings, services=services)
     config = uvicorn.Config(
         create_app(session, token, port),
         host=LOCAL_HOST,

@@ -63,8 +63,10 @@ export interface State {
   notice: string;
   tasks: Task[];
   selected: number | null; // null: the start screen
-  view: "work" | "settings";
+  view: "work" | "settings" | "connections";
   pendingFolder: { id: string; path: string } | null; // resolved by the server, not yet added
+  pendingServer: { id: string; host: string; url: string } | null; // shown, not yet connected
+  connecting: boolean;
 }
 
 export type Action =
@@ -75,6 +77,8 @@ export type Action =
   | { type: "stopping" }
   | { type: "select"; id: number | null }
   | { type: "settings" }
+  | { type: "connections" }
+  | { type: "forgetServer" }
   | { type: "dismiss" }
   | { type: "forgetFolder" };
 
@@ -91,6 +95,8 @@ export function initialState(token: string | null): State {
     selected: null,
     view: "work",
     pendingFolder: null,
+    pendingServer: null,
+    connecting: false,
   };
 }
 
@@ -174,7 +180,14 @@ function patch(s: State, change: (t: Task) => Task): State {
 function receive(s: State, msg: ServerMessage, now: number): State {
   switch (msg.type) {
     case "status": {
-      const next = { ...s, settings: msg.settings, running: msg.running, pendingFolder: null };
+      const next = {
+        ...s,
+        settings: msg.settings,
+        running: msg.running,
+        connecting: msg.connecting,
+        pendingFolder: null,
+        pendingServer: null,
+      };
       if (msg.running && !activeTask(s)) {
         // this page connected while a task was already running
         const t = newTask(s.tasks.length, "Task started from another window", now);
@@ -209,7 +222,9 @@ function receive(s: State, msg: ServerMessage, now: number): State {
     case "folder_pending":
       return { ...s, pendingFolder: { id: msg.id, path: msg.path }, notice: "" };
     case "notice":
-      return { ...s, notice: msg.text, pendingFolder: null };
+      return { ...s, notice: msg.text, pendingFolder: null, pendingServer: null };
+    case "connection_pending":
+      return { ...s, pendingServer: { id: msg.id, host: msg.host, url: msg.url }, notice: "" };
   }
 }
 
@@ -236,6 +251,10 @@ export function reduce(s: State, a: Action): State {
       return { ...s, selected: a.id, view: "work" };
     case "settings":
       return { ...s, view: "settings" };
+    case "connections":
+      return { ...s, view: "connections" };
+    case "forgetServer":
+      return { ...s, pendingServer: null };
     case "dismiss":
       return { ...s, notice: "" };
     case "forgetFolder":

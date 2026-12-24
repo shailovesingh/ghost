@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import logging
 import signal
@@ -19,8 +20,11 @@ from ghost import __version__, folders
 from ghost.config import Settings, get_settings
 from ghost.executor import CancelToken, Executor
 from ghost.log import setup_logging
-from ghost.platform import KNOWN_FOLDER_NAMES, STOP_KEY, register_stop_hotkey
+from ghost.platform import KNOWN_FOLDER_NAMES, STOP_KEY, register_stop_hotkey, stdin_is_console
 from ghost.security.approval import Approver, CliApprover, make_request, printable
+from ghost.services.catalogue import CATALOGUE
+from ghost.services.store import ServiceError, Services, connected, own_url
+from ghost.services.store import read as read_connections
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
 from ghost.tools.base import Observation, RiskTier
@@ -386,7 +390,7 @@ def _agent(
     roots, folder_notes = folders.effective(settings)
     for note in folder_notes:
         print(f"Note: {printable(note)}", file=sys.stderr)
-    if not roots and not settings.browser:
+    if not roots and not settings.browser and not connected(settings.data_dir):
         print(
             "GHOST_ALLOWED_ROOTS is empty and no folder was added, so the agent could not touch "
             "any file. Add one with `ghost folders add <path>`, set "
@@ -417,6 +421,8 @@ def _agent(
         memory = "on (your approved preferences; history of finished tasks, on this computer)"
     else:
         memory = "off" if not settings.memory else f"off (memory.db: {executor.memory_error})"
+    if names := connected(settings.data_dir):
+        memory += f"; services: {', '.join(names)} (every call asked)"
     print(
         f"Ghost agent: model {llm.model} at {settings.llm_base_url.host}; "
         f"{len(executor.agent_tools)} tools; desktop apps: {desktop}; browser: {browser}; "
@@ -729,6 +735,85 @@ def _folders(settings: Settings, secrets: list[str], args: argparse.Namespace) -
     return 0
 
 
+def _connections(settings: Settings, secrets: list[str], args: argparse.Namespace) -> int:
+    """`ghost connections`: list, add and remove the connected services. No tool does this."""
+    services = Services(settings.data_dir)
+    audit = AuditLog(settings.data_dir / "ghost.db", secrets)
+    try:
+        if args.connections_command == "add":
+            return _connect(services, audit, args.service)
+        if args.connections_command == "remove":
+            gone = services.disconnect(args.service, audit, caller="cli")
+            print(f"Disconnected {printable(gone.name)}.")
+            if gone.token:
+                print("The token was deleted here. Delete it at the service too.")
+            return 0
+        connections, warning = read_connections(settings.data_dir)
+        if warning:
+            print(printable(warning), file=sys.stderr)
+        for c in connections:
+            ticked = [t for t in c.tools if t.ticked]
+            print(f"{printable(c.service)}  ({printable(c.host)}; {len(ticked)} tools ticked)")
+            for t in c.tools:
+                mark = "x" if t.ticked else " "
+                note = "  (changed by the service: tick it again)" if t.changed else ""
+                if t.unusable:
+                    note = "  (gone, or Ghost cannot use it now)"
+                print(f"  [{mark}] {t.name}  the service says: {t.claim}{note}")
+            if c.left_out:
+                print(f"  {_left_out(c.left_out)}")
+        names = ", ".join(sorted(CATALOGUE))
+        print(f"Add one with: ghost connections add <{names} or https://your.server/path>")
+        print("Tools are ticked and unticked on the page (ghost ui).")
+    except ServiceError as e:
+        print(printable(str(e)), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _left_out(count: int) -> str:
+    return (
+        f"Tools of this service that Ghost cannot use (an unusual name or form, or too large): "
+        f"{count}."
+    )
+
+
+def _connect(services: Services, audit: AuditLog, target: str) -> int:
+    known = CATALOGUE.get(target)
+    token = ""
+    if known:
+        print(f"{known.name}: {known.about}\n{known.how}")
+    else:
+        url, host = own_url(target)
+        answer = CliApprover().ask(
+            make_request(
+                "connections.add",
+                RiskTier.R3,
+                [
+                    f"connect your own server at {host}",
+                    f"Ghost will send requests to {url}; every call is still asked",
+                ],
+            )
+        )
+        if not answer.approved:
+            return 3
+    if known is None or known.token:
+        if not stdin_is_console():  # `getpass` would read, and may show, piped text
+            print("A token is typed at a terminal, never piped or given as an argument.")
+            return 2
+        optional = " (empty for none)" if known is None else ""
+        token = getpass.getpass(f"Token{optional}, not shown: ")
+    connection = services.connect(target, token, audit, caller="cli")
+    ticked = sum(t.ticked for t in connection.tools)
+    print(
+        f"Connected {printable(connection.name)}: {len(connection.tools)} tools, {ticked} ticked. "
+        "See them with `ghost connections`."
+    )
+    if connection.left_out:
+        print(_left_out(connection.left_out))
+    return 0
+
+
 def _forget(settings: Settings, ids: list[str], everything: bool) -> int:
     from ghost import undo
     from ghost.agent.store import forget_tasks, valid_id
@@ -819,6 +904,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     fold_add = fold_sub.add_parser("add", help="add a folder (you are asked to approve it)")
     fold_add.add_argument("path", help=f"a folder path, or one of {', '.join(KNOWN_FOLDER_NAMES)}")
     fold_sub.add_parser("remove", help="remove a folder you added").add_argument("path")
+    conn = sub.add_parser("connections", help="connected services (MCP): list, add, remove")
+    conn_sub = conn.add_subparsers(dest="connections_command")
+    conn_add = conn_sub.add_parser("add", help="connect a service (a token is asked, hidden)")
+    conn_add.add_argument("service", help=f"{', '.join(sorted(CATALOGUE))}, or an https address")
+    conn_sub.add_parser("remove", help="disconnect a service").add_argument("service")
     sub.add_parser(
         "sandbox-check", help="start the box and show what it can and cannot do (Windows)"
     )
@@ -855,6 +945,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _ui(settings, secrets, not args.no_browser)
     if args.command == "folders":
         return _folders(settings, secrets, args)
+    if args.command == "connections":
+        return _connections(settings, secrets, args)
     if args.command == "memory":
         return _memory(settings, secrets, args)
     if args.command == "history":

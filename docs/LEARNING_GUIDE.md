@@ -370,6 +370,21 @@ To test the host's side, the test *is* the box: a thread on the far end of three
 
 ---
 
+### 2.66 MCP: one connector for many services *(built: 9c Part A, D71)*
+The Model Context Protocol is how a service offers tools to an AI program. The server has one HTTPS address and answers JSON-RPC: `initialize`, then `tools/list` ("what can you do?") and `tools/call` ("do this with these arguments"). The answer is plain JSON or an event stream. The newest version (2026-07-28) drops `initialize` and sessions and puts the version in every request. MCP is only transport: it gives no safety, so every word of a tool list is untrusted.
+
+### 2.67 Sealing a secret with DPAPI *(built: 9c Part A)*
+Windows `CryptProtectData` encrypts bytes with a key tied to the signed-in account, so Ghost keeps no key of its own. A copied file is useless on another machine or account. It does **not** protect against another program running as you. Ghost seals the token together with the address it belongs to, so editing the address in the file does not send the token elsewhere.
+
+### 2.68 Tool fingerprints *(built: 9c Part A)*
+The owner accepts a tool as it was described. A server can change it afterwards ("rug pull"). Ghost stores a SHA-256 of name, description, schema and marks, compares it again just before the call, and switches a changed tool off. It cannot detect a service that keeps the description and changes what it does.
+
+### 2.69 An approval shows what is sent *(built: 9c Part A)*
+Parse the model's JSON once, refuse what two readers could read differently (a repeated key, NaN), show invisible characters as codes, and send the same object you showed. The approval hash covers those lines.
+
+### 2.70 Signing in with PKCE *(planned: 9c Part B, D73)*
+The sign-in for Notion and Todoist: an authorization code bound to a secret only Ghost made (PKCE), a one-use `state`, a listener on `127.0.0.1`, and sign-in servers fixed in the code. Not built yet.
+
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
 
 ### `pyproject.toml`
@@ -598,7 +613,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 ### `tests/helpers/target_window.py` and `tests/fake_desktop.py` *(Phase 1b)*
 `open_dialog.py`: a Ghost-owned process that shows the standard Open or Save dialog (`open|save` argument) on an empty folder (for the address-bar and file-dialog tests); nothing is ever typed into it. `target_window.py`: a Ghost-owned Win32 window written with ctypes (a multi-line EDIT, a BUTTON that appends " [pressed]" to the title, a password EDIT; it closes itself after three minutes). The `-m desktop` tests start it as a subprocess with a unique title and kill it by pid; they never touch any other window. `fake_desktop.py`: an in-memory `DesktopAdapter` for the platform-neutral tests.
 
-### `tests/`: 3306 tests (2 of them skipped) by default (Phase 9b; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 20 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
+### `tests/`: 3704 tests (2 of them skipped) by default (Phase 9c Part A; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 22 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
 - `conftest.py`: an **autouse fixture** that removes every `GHOST_*`/`GROQ_*` variable and runs each test from an empty temp directory. Tests can't accidentally depend on your real `.env` or machine settings. **Test isolation** is a concept worth mentioning. Phase 1a adds an `env` fixture (allowed root, outside dir, data dir, audit log, `FakeApprover`, executor, all inside `tmp_path`, so the real folders are never touched).
 - `test_config.py`: defaults, fail-fast validation, case-insensitive log level, secret never leaks, allowed-root validation.
 - `test_log.py`: valid JSON, extra fields, redaction in message *and* extras, tracebacks.
@@ -635,6 +650,16 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - `tests/fake_search.py` (**new**): a search service that records what it was asked, so no test can reach a real one.
 - `tests/test_web_search.py` (**new**): the tool against local fakes, the policy, the audit rows, the key in no output, and no search without a key.
 - `tests/test_follow_up.py` (**new**): the record's size and order, no approval carried over, the mark through several turns and a resume, "New chat".
+
+### Phase 9c Part A: connected services *(built: D66, D71-D73; implemented, review round 1 fixed; tests use fakes, only Microsoft Learn and DeepWiki were tried for real)*
+- `services/catalogue.py` (**new**): the five known services with their fixed addresses and the short set of tools that start ticked. Why code: an address the owner never typed must not be editable data. Trade-off: the tool names come from public documentation and can drift.
+- `services/client.py` (**new**): the MCP client. Resolves the name once, requires every address to be public, connects to the checked address with TLS checked against the name; bounded sizes, fixed error messages, both protocol forms. Trade-off (D71): Ghost follows the protocol itself.
+- `services/store.py` (**new**): `data/connections.json`, the sealed token, ticks. Every change is an audit row written before the file, and is refused while a task runs.
+- `security/mcp.py` (**new**): the deterministic rules of a call: strict parsing, schema keys, one line per value, the warning.
+- `tools/mcp.py` (**new**): `mcp.tools` and `mcp.call`; compares with what was approved and with the server's current tool before sending; never repeats.
+- `stoppable.py` (**new**): the Stop-safe request code moved out of `tools/web.py`, so it exists once.
+- `ui/src/components/ConnectionsPage.tsx` (**new**): the cards, the hidden token field, the tick boxes. Everything a service says is shown as plain text.
+- `tests/fake_mcp.py`, `tests/test_mcp.py`, `tests/test_mcp_ui.py` (**new**): a fake server in memory (and on 127.0.0.1), the client, the tools, the page and the CLI.
 
 ---
 
@@ -948,6 +973,29 @@ A: It is a new task with a new executor, so nothing approved before carries over
 A: Answer honestly, for example: *"I used Claude Code as a pair programmer. I set the requirements and reviewed and approved the architecture, which was planned and documented before any code. Every phase has a review stop where I go through the code and tests. I can explain any module and the trade-offs behind it."* Then prove it by explaining something in depth. The honesty plus depth combination is strong; claiming you typed every line is not.
 
 ---
+
+**Q: An agent with access to your GitHub reads your private notes. What stops it posting them?** *(built)*
+A: One thing: the question. Every call is asked alone with every value, and after a private read it starts with a warning. Browser and search stay blocked, so a yes is needed for anything to leave. That is a deliberate exception (D66), and the honest answer is that a careless yes leaks.
+
+**Q: Why did you write your own MCP client?** *(built)*
+A: Ghost needs two requests of the protocol, and the official package would add a web server, crypto and `pywin32` to the process holding the tokens. The cost is that protocol changes are mine to follow.
+
+**Q: The server's tool list is data from a stranger. How do you treat it?** *(built)*
+A: Bounded and cleaned, shown as the service's claim, never as fact. The owner ticks tools; a fingerprint detects a change before the call.
+
+**Q: A network call timed out after sending. Retry?** *(built)*
+A: No. It may have happened. The result says so, and a resume does not send it again, because the audit row was written first.
+
+---
+
+**Q: Stop was pressed while a call to a service was running. What does the user see?** *(built: A208)*
+A: "cancelled. It may have been carried out. Check before trying again.", in the step, the report and the audit row. "Stopped" sounds like "did not happen", and a second run would create the thing twice.
+
+**Q: What went wrong with your secret filter?** *(built: A209)*
+A: `sk-...` matched inside "disk-encryption-overview", so a documentation address was masked in results and refused as an argument. A filter that hits normal words teaches people to work around it. A key shape now has to start a word (also after a JSON or percent escape), and `bearer` counts only before something with a digit. Saved tokens are still masked by their exact value.
+
+**Q: Two programs can change the same file. How do you avoid a lost update?** *(built: A213)*
+A: Do the slow part (asking the server) first, then take a file lock, read again and write. Without the second read, a connection removed meanwhile came back with its token.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
 

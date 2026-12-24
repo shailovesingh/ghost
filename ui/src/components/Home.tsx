@@ -25,6 +25,7 @@ const UNKNOWN: Settings = {
   folders: [],
   folder_notes: [],
   quick_folders: [],
+  services: [],
 };
 
 /** Suggestions that fit what this Ghost may really do. */

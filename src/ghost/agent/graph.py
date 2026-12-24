@@ -277,6 +277,7 @@ class _Run:
             facts.preferences,
             facts.memory_tools,
             facts.web_search,
+            facts.services,
         )
         self.started, self.waited, self.base = clock(), 0.0, base_seconds
         # What the host had counted for pictures before this process's task: only the change

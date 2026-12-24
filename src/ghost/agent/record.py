@@ -150,6 +150,14 @@ def shown_args(tool: str, raw: str) -> str:
         path = FIRST_PATH.match(text)
         keep = min(path.end(), _SHOWN_PATH) + 40 if path else 0
         return shown(raw, max(_SHOWN_ARGS, keep))
+    if tool.startswith("mcp."):
+        with contextlib.suppress(ValueError, RecursionError):
+            args = json.loads(raw)
+            if isinstance(args, dict) and {"service", "tool"} <= args.keys():
+                # first, however the model ordered them: the history keeps only these two
+                head = {"service": args.pop("service"), "tool": args.pop("tool")}
+                raw = json.dumps(head | args, ensure_ascii=False)
+                return shown(raw, max(_SHOWN_ARGS, len(json.dumps(head)) + 40))
     if tool == WEB_SEARCH:
         with contextlib.suppress(ValueError, RecursionError):
             args = json.loads(raw)

@@ -63,5 +63,14 @@ export function useGhost(token: string | null) {
   const confirmFolder = useCallback((id: string) => send({ type: "folder_confirm", id }), [send]);
   const removeFolder = useCallback((path: string) => send({ type: "folder_remove", path }), [send]);
 
-  return { state, dispatch, start, stop, answer, folders: { add: addFolder, confirm: confirmFolder, remove: removeFolder } };
+  const connections = {
+    add: (target: string, token: string) => send({ type: "connection_add", target, token }),
+    confirm: (id: string, token: string) => send({ type: "connection_confirm", id, token }),
+    tick: (service: string, tool: string, version: string, on: boolean) =>
+      send({ type: "connection_tick", service, tool, version, on }),
+    remove: (service: string) => send({ type: "connection_remove", service }),
+  };
+  const folders = { add: addFolder, confirm: confirmFolder, remove: removeFolder };
+
+  return { state, dispatch, start, stop, answer, folders, connections };
 }

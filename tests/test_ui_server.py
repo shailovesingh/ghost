@@ -14,7 +14,7 @@ from ghost.api import server as server_module
 from ghost.api.messages import MAX_TASK_CHARS, Start
 from ghost.api.server import LOCAL_HOST, bind, content_security_policy, make_server
 from ghost.config import Settings
-from ghost.log import JsonFormatter, add_secret, setup_logging
+from ghost.log import add_secret, redact, setup_logging
 
 # The test client's event loop opens a loopback socket pair (Windows): loopback only, never more.
 pytestmark = pytest.mark.usefixtures("loopback")
@@ -425,9 +425,8 @@ def test_the_token_is_redacted_from_every_log_line(capsys):
 
 
 def test_add_secret_does_nothing_for_an_empty_value():
-    f = JsonFormatter()
-    f.add_secret("")
-    assert f._secrets == []
+    add_secret("")  # an empty value would otherwise replace between every two characters
+    assert redact("abc") == "abc"
 
 
 def test_the_first_ctrl_c_also_stops_the_running_task_before_the_server_shuts_down():

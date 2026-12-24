@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Activity } from "./components/Activity";
 import { Composer } from "./components/Composer";
+import { ConnectionsPage } from "./components/ConnectionsPage";
 import { Conversation } from "./components/Conversation";
 import { Home } from "./components/Home";
 import { Icon } from "./components/Icon";
@@ -24,7 +25,7 @@ function useMedia(query: string): boolean {
 }
 
 export function App({ token }: { token: string | null }) {
-  const { state, dispatch, start, stop, answer, folders } = useGhost(token);
+  const { state, dispatch, start, stop, answer, folders, connections } = useGhost(token);
   const [draft, setDraft] = useState("");
   // null: not chosen by the owner, so it follows the window's width
   const [sidebarChoice, setSidebar] = useState<boolean | null>(null);
@@ -42,7 +43,7 @@ export function App({ token }: { token: string | null }) {
   const sidebar = sidebarChoice ?? roomForSidebar;
   const activity = activityChoice ?? (roomForBoth && state.view === "work");
   const phase = phaseOf(active);
-  const status = PHASES[phaseOf(state.view === "settings" ? active : shown)];
+  const status = PHASES[phaseOf(state.view === "work" ? shown : active)];
 
   useEffect(() => {
     document.title = phase === "waiting" ? "Approval needed - Ghost" : active ? "Working - Ghost" : "Ghost";
@@ -58,6 +59,10 @@ export function App({ token }: { token: string | null }) {
   };
   const openSettings = () => {
     dispatch({ type: "settings" });
+    leaveSidebar();
+  };
+  const openConnections = () => {
+    dispatch({ type: "connections" });
     leaveSidebar();
   };
   const select = (id: number | null) => {
@@ -110,11 +115,12 @@ export function App({ token }: { token: string | null }) {
       onSettings={openSettings}
     />
   );
-  const title = state.view === "settings" ? "Settings" : (task?.text ?? "New task");
+  const title =
+    state.view === "settings" ? "Settings" : state.view === "connections" ? "Connections" : (task?.text ?? "New task");
 
   return (
     <div className={`app${sidebar ? " with-sidebar" : ""}${activity ? " with-activity" : ""}`}>
-      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} />
+      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} onConnections={openConnections} />
       <div className="main panel">
         <header className="topbar">
           <button
@@ -168,6 +174,16 @@ export function App({ token }: { token: string | null }) {
               pending={state.pendingFolder}
               folders={folders}
               onCancel={() => dispatch({ type: "forgetFolder" })}
+            />
+          ) : state.view === "connections" ? (
+            <ConnectionsPage
+              settings={state.settings}
+              conn={state.conn}
+              running={state.running}
+              connecting={state.connecting}
+              pending={state.pendingServer}
+              actions={connections}
+              onCancel={() => dispatch({ type: "forgetServer" })}
             />
           ) : task ? (
             <Conversation key={task.id} task={task} onAnswer={answer} />

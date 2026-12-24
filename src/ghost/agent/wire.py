@@ -73,6 +73,7 @@ class Facts(Wire):
     vision_tools: bool
     memory_tools: bool
     web_search: bool
+    services: list[str] = Field(default_factory=list)  # connected, for the prompt's one line
     preferences: list[Preference]
     tools: list[dict[str, Any]]  # the schemas the model is offered
     by_model: dict[str, str]  # the name the model sees -> the registry's name

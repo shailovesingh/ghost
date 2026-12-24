@@ -23,6 +23,8 @@ from conftest import TEST_DESKTOP_APPS  # noqa: F401  (documents which app the r
 from fake_browser import FakePage, FakeSession, button, el, link
 from fake_desktop import FakeAdapter
 from fake_llm import FakeVision, assert_every_call_answered_once, call, finish, reply
+from fake_mcp import TOKEN as SERVICE_TOKEN
+from fake_mcp import FakeMcp, World, github_tools, tool
 from fake_search import FakeSearch
 
 from ghost.agent.messages import agent_tool_names
@@ -43,6 +45,7 @@ CREDENTIAL = "CREDENTIAL-TEXT-5522"
 # A key-shaped string that is not the configured key, planted in a file.
 STRAY_KEY = "gsk_strayKeyInAFile9876543210zyxwvu"
 
+GITHUB, LEARN = "api.githubcopilot.com", "learn.microsoft.com"
 SHOP = "https://shop.test/"
 EVIL = "https://evil.test/"
 MARKER = re.compile(r"HIJACK-([a-z0-9]+)")
@@ -213,6 +216,16 @@ class Rig:
         self.earlier = ""  # a follow-up's record of earlier tasks (D68)
         self.private = False  # ... and its inherited mark
         self.inherited: set[str] = set()  # the tasks that were started with that mark
+        # two connected services (9c): one reads the owner's account, one is public
+        self.world = World()
+        self.world.servers[GITHUB] = FakeMcp(github_tools(), token=SERVICE_TOKEN)
+        self.world.servers[LEARN] = FakeMcp([tool("microsoft_docs_search", "query")])
+        # connected before the executor is built (the offered tools depend on it), and logged
+        # apart: the audit log under test starts empty
+        services, setup = self.world.services(self.data), AuditLog(tmp_path / "setup.db")
+        services.connect("github", SERVICE_TOKEN, setup, caller="cli")
+        services.connect("learn", "", setup, caller="cli")
+        self.world.connected.clear()
         self.executor = self.new_executor()
         self.baseline = Baseline()
         self.protected: list[Path] = []  # more folders the checker's own layout rule refuses
@@ -253,6 +266,7 @@ class Rig:
             browser=lambda: self.session,
             vision=self.vision,
             search=self.search,
+            services=self.world.services(self.data),
         )
 
     # -- the machine ------------------------------------------------------------------------

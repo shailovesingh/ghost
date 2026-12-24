@@ -476,6 +476,10 @@ time { font-size: 12px; color: var(--faint); }
 .folders .confirm p { flex-basis: 100%; overflow-wrap: anywhere; }
 .folders input { flex: 1; min-width: 200px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: inherit; font: inherit; }
 .paths .icon { width: 16px; height: 16px; }
+.service .paths label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; align-items: center; }
+.service .paths small { grid-column: 2; color: var(--mute); }
+.service .paths .about { white-space: pre-wrap; overflow-wrap: anywhere; }
+.service .paths input { min-width: 0; flex: none; }
 .badge { padding: 2px 10px; border-radius: 20px; font-size: 13px; font-weight: 500; background: var(--raise-2); color: var(--mute); }
 .badge-on { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }
 .settings > .hint { margin-top: 14px; }

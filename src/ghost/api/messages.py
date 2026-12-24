@@ -8,12 +8,16 @@ too, so the page can rely on its shape.
 from __future__ import annotations
 
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from ghost import __version__, folders
 from ghost.config import Settings
 from ghost.platform import KNOWN_FOLDER_NAMES, known_folder
+from ghost.security.approval import printable
+from ghost.services.catalogue import CATALOGUE
+from ghost.services.store import read as read_connections
 
 MAX_TASK_CHARS = 2000
 MAX_FRAME_CHARS = 16_384  # nothing the page sends is longer than a task plus its envelope
@@ -74,7 +78,38 @@ class FolderRemove(_FromPage):
     path: str = Field(min_length=1, max_length=1024)
 
 
-Message = Hello | Start | Answer | Stop | FolderAdd | FolderConfirm | FolderRemove
+class ConnectionAdd(_FromPage):
+    """Connect a service of Ghost's list, or (an address) ask to connect the owner's own server,
+    which is only shown back to be confirmed."""
+
+    type: Literal["connection_add"]
+    target: str = Field(min_length=1, max_length=500)
+    token: str = Field(default="", max_length=4096)
+
+
+class ConnectionConfirm(_FromPage):
+    type: Literal["connection_confirm"]
+    id: str = Field(max_length=64)  # of the `connection_pending` that showed the host
+    token: str = Field(default="", max_length=4096)
+
+
+class ConnectionTick(_FromPage):
+    type: Literal["connection_tick"]
+    service: str = Field(max_length=100)
+    tool: str = Field(max_length=128)
+    version: str = Field(max_length=64)  # of the tool as it was shown
+    on: bool
+
+
+class ConnectionRemove(_FromPage):
+    type: Literal["connection_remove"]
+    service: str = Field(max_length=100)
+
+
+ConnectionMessage = ConnectionAdd | ConnectionConfirm | ConnectionTick | ConnectionRemove
+Message = (
+    Hello | Start | Answer | Stop | FolderAdd | FolderConfirm | FolderRemove | ConnectionMessage
+)
 FromPage = Annotated[Message, Field(discriminator="type")]
 _FROM_PAGE = TypeAdapter(FromPage)
 
@@ -92,6 +127,83 @@ class FolderInfo(BaseModel):
     source: Literal["env", "added"]
 
 
+class ToolInfo(BaseModel):
+    """A tool as its service describes it: untrusted text, shown as text."""
+
+    name: str
+    description: str
+    claim: str
+    version: str
+    ticked: bool
+    changed: bool
+    cut: bool = False  # the service sent more of the description
+    unusable: bool = False
+    arguments: list[str] = Field(default_factory=list)  # "*": required
+
+
+class ServiceInfo(BaseModel):
+    """One card of the Connections page. Never a token."""
+
+    id: str
+    name: str
+    host: str
+    about: str
+    how: str
+    needs_token: bool
+    connected: bool
+    has_token: bool
+    tools: list[ToolInfo] = Field(default_factory=list)
+    left_out: int = 0  # tools Ghost cannot use
+
+
+def _services(settings: Settings) -> list[ServiceInfo]:
+    """The catalogue, each with its connection if there is one, then the owner's own servers."""
+    connections = {c.service: c for c in read_connections(settings.data_dir)[0]}
+
+    def info(service: str, name: str, host: str, about: str, how: str, needs: bool) -> ServiceInfo:
+        c = connections.get(service)
+        tools = [
+            ToolInfo(
+                name=t.name,
+                description=printable(t.description),  # all of it: what the model gets
+                cut=t.cut,
+                unusable=t.unusable,
+                arguments=[
+                    printable(f"{n}*" if n in t.input_schema.get("required", []) else n)
+                    for n in t.input_schema.get("properties") or {}
+                ],
+                claim=t.claim,
+                version=t.fingerprint,
+                ticked=t.ticked,
+                changed=t.changed,
+            )
+            for t in (c.tools if c else [])
+        ]
+        return ServiceInfo(
+            id=service,
+            name=name,
+            host=host,
+            about=about,
+            how=how,
+            needs_token=needs,
+            connected=c is not None,
+            has_token=c is not None and c.token is not None,
+            tools=tools,
+            left_out=c.left_out if c else 0,
+        )
+
+    listed = [
+        info(s.id, s.name, urlsplit(s.url).hostname or "", s.about, s.how, s.token)
+        for s in CATALOGUE.values()
+    ]
+    own = [
+        info(c.service, c.service, c.host, "Your own server.", "", False)
+        for c in connections.values()
+        if c.service not in CATALOGUE
+    ]
+    return listed + own
+
+
 class Summary(BaseModel):
     """Like `ghost info`: settings the page may show. Never the key."""
 
@@ -107,6 +219,7 @@ class Summary(BaseModel):
     folders: list[FolderInfo] = Field(default_factory=list)
     folder_notes: list[str] = Field(default_factory=list)
     quick_folders: list[str] = Field(default_factory=list)  # buttons the page offers
+    services: list[ServiceInfo] = Field(default_factory=list)
 
 
 def _quick_folders() -> list[str]:
@@ -132,12 +245,14 @@ def summarize(settings: Settings) -> Summary:
         browser=settings.browser,
         vision=settings.vision,
         web_search="Tavily" if settings.search_ready else "off",
+        services=_services(settings),
     )
 
 
 class StatusMsg(BaseModel):
     type: Literal["status"] = "status"
     running: bool
+    connecting: bool = False  # a service's tools are being fetched
     settings: Summary
 
 
@@ -166,6 +281,15 @@ class FolderPendingMsg(BaseModel):
     type: Literal["folder_pending"] = "folder_pending"
     id: str
     path: str
+
+
+class ConnectionPendingMsg(BaseModel):
+    """The owner's own server as it would be connected: confirmed once with `id`."""
+
+    type: Literal["connection_pending"] = "connection_pending"
+    id: str
+    host: str
+    url: str
 
 
 class ApprovalClosedMsg(BaseModel):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 
 from ghost.agent.record import (
@@ -23,7 +24,7 @@ from ghost.agent.record import (
 )
 from ghost.memory import MemoryStore
 from ghost.storage import AuditLog
-from ghost.tools.base import RiskTier, ToolRegistry
+from ghost.tools.base import MAY_HAVE_RUN, RiskTier, ToolRegistry
 
 log = logging.getLogger("ghost.agent")
 
@@ -34,6 +35,26 @@ SUMMARY_NOT_KEPT = (
 FOLLOW_UP_NOT_KEPT = "(not kept: a reply can repeat what an earlier task read)"
 # These never returned data to the model: the call was refused or not run.
 _NO_DATA = frozenset({"denied", "invalid", "skipped"})
+# the first two arguments of a call to a service, as `shown_args` orders them
+_SERVICE_NAMES = re.compile(
+    r'\{\s*"service"\s*:\s*"([A-Za-z0-9.-]{1,100})"\s*,\s*"tool"\s*:\s*"([A-Za-z0-9_.-]{0,128})"'
+)
+
+
+def _service_call(a: ActionRecord) -> ActionRecord:
+    """The service and tool name, never the arguments. The names only of a call that passed the
+    policy: a refused one holds whatever the model wrote."""
+    passed = a.status in ("ok", "error", "cancelled", "interrupted") or a.denied_by in (
+        "user",
+        "timeout",
+    )
+    found = _SERVICE_NAMES.match(a.args) if passed else None
+    args = f'{{"service": "{found[1]}", "tool": "{found[2]}"}} {_NOT_KEPT}' if found else _NOT_KEPT
+    error = a.error
+    if error and a.status != "ok":  # the service's words are not kept; what may have run is
+        may_have_run = f". {MAY_HAVE_RUN}" if MAY_HAVE_RUN in error else ""
+        error = "the call did not succeed" + may_have_run
+    return a.model_copy(update={"args": args, "error": error})
 
 
 def quietly(fn: Callable[..., object], *args: object) -> None:
@@ -81,7 +102,12 @@ def may_hold_content(registry: ToolRegistry, actions: list[ActionRecord]) -> boo
             return True
         if a.status in _NO_DATA:
             continue
-        if tool.risk == RiskTier.R1 or tool.sends_page_text or tool.uploads_image:
+        if (
+            a.tool.startswith("mcp.")
+            or tool.risk == RiskTier.R1
+            or tool.sends_page_text
+            or tool.uploads_image
+        ):
             return True
     return False
 
@@ -94,6 +120,8 @@ def _for_history(registry: ToolRegistry, a: ActionRecord) -> ActionRecord:
     path is whole only if the call ran well: otherwise it need not be a path at all (A199)."""
     if a.tool == "memory.remember":
         return a.model_copy(update={"args": _NOT_KEPT})
+    if a.tool.startswith("mcp."):
+        return _service_call(a)
     if a.tool not in TEXT_TOOLS and registry.get(a.tool) is not None:
         return a
     found = FIRST_PATH.match(a.args)

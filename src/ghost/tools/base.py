@@ -23,6 +23,8 @@ from ghost.security.paths import PathDenied, resolve_in_roots
 if TYPE_CHECKING:  # only for annotations: tools.desktop and tools.browser import this module
     from ghost.llm import VisionReply
     from ghost.memory import MemoryStore
+    from ghost.services.store import Services
+    from ghost.storage import AuditLog
     from ghost.tools.browser import WebState
     from ghost.tools.desktop import DesktopAdapter
 
@@ -38,12 +40,19 @@ class RiskTier(IntEnum):
 
 
 WEB_SEARCH = "web.search"
+MCP_TOOLS, MCP_CALL = "mcp.tools", "mcp.call"
+# Connected services that need no account: what they return is public (D66).
+PUBLIC_SERVICES = frozenset({"learn", "deepwiki"})
 
 
-def reads_private_data(tool_name: str, risk: int | None) -> bool:
-    """D29: did this call read something of the owner's (file text, window contents, memory)? An R1
-    tool does, unless what it reads is public: a page of the browser, or web search results. The
-    one rule for the executor and for the audit log, which rebuilds the mark on a resume."""
+def reads_private_data(tool_name: str, risk: int | None, service: str | None = None) -> bool:
+    """D29: did this call read something of the owner's (file text, window contents, memory, an
+    account)? An R1 tool does, unless what it reads is public: a page of the browser, or web search
+    results. A call to a connected service does unless the service is one of the public ones; a
+    `service` that is not known counts as private (D66). The one rule for the executor and for the
+    audit log, which rebuilds the mark on a resume."""
+    if tool_name == MCP_CALL:
+        return service not in PUBLIC_SERVICES
     return risk == RiskTier.R1 and not tool_name.startswith(("browser.", "web."))
 
 
@@ -287,6 +296,9 @@ class CancelToken:
         return self._event.is_set()
 
 
+MAY_HAVE_RUN = "It may have been carried out. Check before trying again."
+
+
 class ToolError(Exception):
     """A tool failed in an expected way. `data` carries any partial result. `denied=True`
     marks a security refusal found while running (e.g. a path changed after approval)."""
@@ -300,10 +312,16 @@ class ToolError(Exception):
 
 
 class Interrupted(ToolError):
-    """The tool stopped because of cancellation or the deadline. `reason` is the cause."""
+    """The tool stopped because of cancellation or the deadline. `reason` is the cause; `note` is
+    what the owner must know about it, part of the error text (step, report and audit row)."""
 
-    def __init__(self, reason: Literal["cancelled", "timeout"], data: dict[str, Any] | None = None):
-        super().__init__(reason, data)
+    def __init__(
+        self,
+        reason: Literal["cancelled", "timeout"],
+        data: dict[str, Any] | None = None,
+        note: str = "",
+    ):
+        super().__init__(f"{reason}. {note}" if note else reason, data)
         self.reason = reason
 
 
@@ -342,6 +360,9 @@ class ToolContext:
     # the policy then refuses every memory tool. Only the memory tools read it; the policy tests
     # `is None` and never reads what is in it (D51).
     memory: MemoryStore | None = None
+    # The owner's connected services (9c). Host only; None: the policy refuses the mcp tools.
+    mcp: Services | None = None
+    audit: AuditLog | None = None  # for the one change a tool records itself (a changed tool)
     task_id: str | None = None  # the agent's task (backups of replaced files are kept under it)
     # The lines the owner said yes to, for a tool that must compare with them again (A173)
     approved: tuple[str, ...] = ()

@@ -111,6 +111,17 @@ uv run ghost do "Open https://example.com and tell me what the page is for"
 - Chromium gets its security updates only with new Playwright versions: update `playwright` and run the install command again regularly. **After every Playwright update run `uv run pytest -m browser`**: Ghost reads Playwright's page-text format and its mail-handler setting (`mailto:` is sent to an address Ghost refuses instead of starting your mail program; tested with Chromium 160 and for `mailto` only), and the browser tests are what notices a change in the page-text format. They can **not** notice a change in the `mailto:` setting (a headless browser has no mail program): after an update repeat the visible `mailto:` check in the acceptance document.
 - The manual check is [docs/plans/phase-2-acceptance.md](docs/plans/phase-2-acceptance.md).
 
+## Connected services (Phase 9c, part A)
+
+```bash
+uv run ghost connections               # what is connected, and which tools are ticked
+uv run ghost connections add learn     # or deepwiki, github, linear, airtable, or https://your.server/path
+uv run ghost connections remove github
+```
+
+- A token is typed hidden, never as an argument, and stored sealed with Windows DPAPI. Give it the fewest rights. Tick and untick tools on the page (`ghost ui`, Connections).
+- Every call is asked alone, with every value it sends. It may be approved after Ghost read private data: read the question. Plan: [docs/plans/phase-9c.md](docs/plans/phase-9c.md).
+
 ## Development
 
 ```bash

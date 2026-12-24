@@ -46,9 +46,11 @@ from ghost.security.approval import (
 from ghost.security.browser import navigation_allowed
 from ghost.security.paths import PathDenied, PathNotFound
 from ghost.security.policy import Decision, Verdict, decide
+from ghost.services.store import Services
 from ghost.storage import AuditLog
 from ghost.tools import web as web_tools
 from ghost.tools.base import (
+    MCP_CALL,
     TRUSTED_CALLERS,
     WEB_SEARCH,
     CancelToken,
@@ -156,6 +158,7 @@ class Executor:
         browser: Callable[[], BrowserSession] | None = None,
         vision: Callable[[bytes, str, str], VisionReply] | None = None,
         search: Callable[[str, Callable[[], None]], list[dict[str, str]]] | None = None,
+        services: Services | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
@@ -192,6 +195,9 @@ class Executor:
         if settings.web_search and (search or key):
             self.web.search_service = web_tools.TAVILY
             self.web.searcher = search or partial(web_tools.search, key.get_secret_value())
+        # Connected services (9c): the tokens stay in this process and are masked from the start.
+        self.mcp = services or Services(settings.data_dir)
+        self.mcp.register_secrets()
         # `LLM.describe` of the real model, only if GHOST_VISION is on (D42): without it the policy
         # refuses every tool that uploads a picture and no vision request can be built.
         self.vision_calls = 0  # pictures sent and the tokens they cost, for the task report
@@ -264,6 +270,8 @@ class Executor:
             web=self.web,
             vision=self._vision,
             memory=self.memory,
+            mcp=self.mcp,
+            audit=self.audit,
             task_id=task_id,
             approved=approved,
         )
@@ -287,6 +295,8 @@ class Executor:
             )
             if tool.name == WEB_SEARCH:
                 what = "the search results"
+            elif tool.name == MCP_CALL:
+                what = "the service's answer"
             ops.append(f"{what} will be sent to {self._llm_host} (the LLM provider)")
         source = "" if call.caller in TRUSTED_CALLERS else "the AI agent"
         return make_request(tool.name, tool.risk, ops, source, operations)
@@ -576,14 +586,14 @@ class Executor:
     ) -> Observation:
         ctx = self._context(call.caller, decision.paths, call.task_id, approved)
         data: dict[str, Any] = {}
-        if reads_private_data(tool.name, tool.risk):
+        if reads_private_data(tool.name, tool.risk, getattr(args, "service", None)):
             # D29: from here on this task has read private content (file text, window contents).
             # Set before the read runs, so a read that fails halfway but returned data counts too.
             self.web.private_read = True
         try:
             data = tool.run(args, ctx)
         except Interrupted as e:
-            obs = self._fail(call, "cancelled", e.reason)
+            obs = self._fail(call, "cancelled", str(e))
             obs.data = e.data
             self._verify_partial(call, tool, args, ctx, obs)
             return obs

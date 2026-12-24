@@ -5,6 +5,7 @@ A connection is opened per operation: simple, thread-safe, and nothing stays loc
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
 from contextlib import closing
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ghost.log import redact, scrub
-from ghost.tools.base import WEB_SEARCH, reads_private_data
+from ghost.tools.base import MCP_CALL, WEB_SEARCH, reads_private_data
 
 _COLUMNS = (
     "caller",
@@ -54,6 +55,24 @@ CREATE TABLE IF NOT EXISTS audit (
 # Added in Phase 4. An audit log made by an older Ghost lacks them: they are added, not rebuilt.
 _NEW_COLUMNS = ("task_id", "call_id")
 ARGS_CAP = 4096
+
+
+def _service_of(args_json: str | None) -> str | None:
+    """The `service` of a logged call, or None if there is any doubt (cut, not JSON, a key twice):
+    None counts as private."""
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out = dict(pairs)
+        if len(out) != len(pairs):
+            raise ValueError("a key twice")
+        return out
+
+    try:
+        args = json.loads(args_json or "", object_pairs_hook=once)
+    except (ValueError, RecursionError):
+        return None
+    service = args.get("service") if isinstance(args, dict) else None
+    return service if isinstance(service, str) else None
 
 
 class AuditLog:
@@ -134,15 +153,20 @@ class AuditLog:
         return n or 0
 
     def read_private(self, task_id: str) -> bool:
-        """True if a call of this task read file text or window contents (`reads_private_data`,
-        and not refused): the D29 mark, rebuilt from the audit log."""
+        """True if a call of this task read something private (`reads_private_data`, and not
+        refused): the D29 mark, rebuilt from the audit log. An approved call to a service counts
+        whatever its end."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT tool, risk FROM audit WHERE task_id = ? "
-                "AND status IN ('started', 'ok', 'error', 'cancelled')",
-                (task_id,),
+                "SELECT tool, risk, args_json FROM audit WHERE task_id = ? "
+                "AND (status IN ('started', 'ok', 'error', 'cancelled') "
+                "OR (tool = ? AND approved = 1))",
+                (task_id, MCP_CALL),
             ).fetchall()
-        return any(reads_private_data(tool, risk) for tool, risk in rows)
+        return any(
+            reads_private_data(tool, risk, _service_of(args) if tool == MCP_CALL else None)
+            for tool, risk, args in rows
+        )
 
     def searches_sent(self, task_id: str) -> int:
         """How many web searches of this task were let through (D65), so the count holds on a

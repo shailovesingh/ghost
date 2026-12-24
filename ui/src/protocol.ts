@@ -15,6 +15,32 @@ export interface Settings {
   folders: Folder[];
   folder_notes: string[];
   quick_folders: string[];
+  services: Service[];
+}
+
+export interface ServiceTool {
+  name: string;
+  description: string;
+  claim: string; // what the service says about it
+  version: string;
+  ticked: boolean;
+  changed: boolean;
+  cut: boolean; // the service sent a longer description
+  unusable: boolean; // gone, or in a form Ghost cannot use
+  arguments: string[]; // "*": required
+}
+
+export interface Service {
+  id: string;
+  name: string;
+  host: string;
+  about: string;
+  how: string;
+  needs_token: boolean;
+  connected: boolean;
+  has_token: boolean;
+  tools: ServiceTool[];
+  left_out: number; // tools Ghost cannot use
 }
 
 export interface Folder {
@@ -30,7 +56,8 @@ export interface ActionLine {
 }
 
 export type ServerMessage =
-  | { type: "status"; running: boolean; settings: Settings }
+  | { type: "status"; running: boolean; connecting: boolean; settings: Settings }
+  | { type: "connection_pending"; id: string; host: string; url: string }
   | { type: "step"; line: string }
   | {
       type: "approval";
@@ -67,7 +94,11 @@ export type ClientMessage =
   | { type: "stop" }
   | { type: "folder_add"; path: string }
   | { type: "folder_confirm"; id: string }
-  | { type: "folder_remove"; path: string };
+  | { type: "folder_remove"; path: string }
+  | { type: "connection_add"; target: string; token: string }
+  | { type: "connection_confirm"; id: string; token: string }
+  | { type: "connection_tick"; service: string; tool: string; version: string; on: boolean }
+  | { type: "connection_remove"; service: string };
 
 type Obj = Record<string, unknown>;
 
@@ -75,6 +106,26 @@ const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isStrList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
+
+function isService(v: unknown): v is Service {
+  return (
+    isObj(v) &&
+    [v.id, v.name, v.host, v.about, v.how].every(isStr) &&
+    [v.needs_token, v.connected, v.has_token].every((b) => typeof b === "boolean") &&
+    typeof v.left_out === "number" &&
+    Array.isArray(v.tools) &&
+    v.tools.every(
+      (t) =>
+        isObj(t) &&
+        [t.name, t.description, t.claim, t.version].every(isStr) &&
+        typeof t.ticked === "boolean" &&
+        typeof t.changed === "boolean" &&
+        typeof t.cut === "boolean" &&
+        typeof t.unusable === "boolean" &&
+        isStrList(t.arguments),
+    )
+  );
+}
 
 function isSettings(v: unknown): v is Settings {
   return (
@@ -91,7 +142,9 @@ function isSettings(v: unknown): v is Settings {
     Array.isArray(v.folders) &&
     v.folders.every((f) => isObj(f) && isStr(f.path) && isStr(f.source)) &&
     isStrList(v.folder_notes) &&
-    isStrList(v.quick_folders)
+    isStrList(v.quick_folders) &&
+    Array.isArray(v.services) &&
+    v.services.every(isService)
   );
 }
 
@@ -110,8 +163,12 @@ export function parseServerMessage(text: string): ServerMessage | null {
   if (!isObj(v)) return null;
   switch (v.type) {
     case "status":
-      return typeof v.running === "boolean" && isSettings(v.settings)
-        ? { type: "status", running: v.running, settings: v.settings }
+      return typeof v.running === "boolean" && typeof v.connecting === "boolean" && isSettings(v.settings)
+        ? { type: "status", running: v.running, connecting: v.connecting, settings: v.settings }
+        : null;
+    case "connection_pending":
+      return isStr(v.id) && isStr(v.host) && isStr(v.url)
+        ? { type: "connection_pending", id: v.id, host: v.host, url: v.url }
         : null;
     case "step":
       return isStr(v.line) ? { type: "step", line: v.line } : null;
