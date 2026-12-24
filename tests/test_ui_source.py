@@ -90,7 +90,7 @@ def test_the_page_imports_only_react():
 def test_the_token_is_read_removed_from_the_address_and_kept_in_memory():
     main = (UI / "src" / "main.tsx").read_text("utf-8")
     assert "location.hash" in main and "replaceState" in main
-    app = (UI / "src" / "App.tsx").read_text("utf-8")
+    app = (UI / "src" / "useGhost.ts").read_text("utf-8")
     assert "hello" in app and "ws://${window.location.host}/ws" in app
 
 

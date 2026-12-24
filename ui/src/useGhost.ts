@@ -1,0 +1,63 @@
+// The one WebSocket to the local server, and the state built from it.
+
+import { useCallback, useEffect, useReducer, useRef } from "react";
+import { parseServerMessage, type ClientMessage } from "./protocol";
+import { initialState, reduce, type Approval } from "./state";
+
+const CLOSED_WHY: Record<number, string> = {
+  4001: "Another page took over this Ghost session.",
+  1012: "Ghost was stopped.",
+};
+
+export function useGhost(token: string | null) {
+  const [state, dispatch] = useReducer(reduce, token, initialState);
+  const socket = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    if (!token) return;
+    const ws = new WebSocket(`ws://${window.location.host}/ws`);
+    socket.current = ws;
+    let broken = "";
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "hello", token } satisfies ClientMessage));
+      dispatch({ type: "open" });
+    };
+    ws.onmessage = (ev) => {
+      const msg = typeof ev.data === "string" ? parseServerMessage(ev.data) : null;
+      if (msg === null) {
+        broken = "The server sent something unexpected, so the page closed the connection.";
+        ws.close();
+        return;
+      }
+      dispatch({ type: "message", msg, now: Date.now() });
+    };
+    ws.onclose = (ev) => {
+      const why = broken || CLOSED_WHY[ev.code] || "The connection to Ghost closed.";
+      dispatch({ type: "closed", why, now: Date.now() });
+    };
+    return () => ws.close();
+  }, [token]);
+
+  const send = useCallback((msg: ClientMessage) => {
+    const ws = socket.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  }, []);
+
+  const start = useCallback(
+    (task: string) => {
+      dispatch({ type: "start", text: task, now: Date.now() });
+      send({ type: "start", task });
+    },
+    [send],
+  );
+  const stop = useCallback(() => {
+    dispatch({ type: "stopping" });
+    send({ type: "stop" });
+  }, [send]);
+  const answer = useCallback(
+    (a: Approval, approve: boolean) => send({ type: "answer", id: a.id, ops_hash: a.opsHash, approve }),
+    [send],
+  );
+
+  return { state, dispatch, start, stop, answer };
+}

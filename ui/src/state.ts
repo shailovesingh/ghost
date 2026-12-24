@@ -1,0 +1,257 @@
+// What the page knows about this session's tasks, built only from the server's messages. Pure: no
+// socket, no React. The step lines are the same text `ghost do` prints; `readLine` gives them a
+// shape for the timeline, and a line it does not know stays a plain note.
+
+import type { ServerMessage, Settings } from "./protocol";
+
+export type Result = Extract<ServerMessage, { type: "result" }>;
+export type Connection = "connecting" | "open" | "closed";
+export type CloseReason = "approved" | "denied" | "timed out" | "cancelled";
+
+export interface Approval {
+  id: string;
+  tool: string;
+  risk: string;
+  source: string;
+  lines: string[];
+  operations: number;
+  opsHash: string;
+  deadline: number; // Date.now() value at which the server denies it
+}
+
+export type StepState = "running" | "ok" | "warn" | "bad" | "denied";
+
+export type Item =
+  | { kind: "step"; key: number; at: number; n: string; tool: string; args: string; state: StepState; outcome: string }
+  | { kind: "approval"; key: number; at: number; approval: Approval; closed: string | null }
+  | { kind: "note"; key: number; at: number; text: string };
+
+export interface Task {
+  id: number;
+  text: string;
+  startedAt: number;
+  endedAt: number | null;
+  items: Item[];
+  log: string[]; // the raw lines
+  result: Result | null;
+  problem: string; // why it ended without a result
+  stopping: boolean;
+  lost: boolean; // the page lost its connection while the task ran
+}
+
+export type Phase =
+  | "idle"
+  | "understanding"
+  | "planning"
+  | "waiting"
+  | "executing"
+  | "stopping"
+  | "completed"
+  | "needs"
+  | "unfinished"
+  | "failed"
+  | "stopped"
+  | "lost";
+
+export interface State {
+  conn: Connection;
+  why: string;
+  settings: Settings | null;
+  running: boolean;
+  notice: string;
+  tasks: Task[];
+  selected: number | null; // null: the start screen
+  view: "work" | "settings";
+}
+
+export type Action =
+  | { type: "message"; msg: ServerMessage; now: number }
+  | { type: "open" }
+  | { type: "closed"; why: string; now: number }
+  | { type: "start"; text: string; now: number }
+  | { type: "stopping" }
+  | { type: "select"; id: number | null }
+  | { type: "settings" }
+  | { type: "dismiss" };
+
+const MAX_LOG = 2000; // lines kept for one task
+
+export function initialState(token: string | null): State {
+  return {
+    conn: token ? "connecting" : "closed",
+    why: token ? "" : "No launch token in the address. Open the address that `ghost ui` printed.",
+    settings: null,
+    running: false,
+    notice: "",
+    tasks: [],
+    selected: null,
+    view: "work",
+  };
+}
+
+/** The task that has not ended yet, if any. There is at most one, always the newest. */
+export function activeTask(s: State): Task | null {
+  const last = s.tasks.at(-1);
+  return last && last.endedAt === null ? last : null;
+}
+
+export function openApproval(t: Task): Approval | null {
+  const last = t.items.findLast((i) => i.kind === "approval");
+  return last?.kind === "approval" && last.closed === null ? last.approval : null;
+}
+
+const ENDED: Record<string, Phase> = {
+  done: "completed",
+  needs_user: "needs",
+  unfinished: "unfinished",
+  stopped: "stopped",
+  cancelled: "stopped",
+};
+
+export function phaseOf(t: Task | null): Phase {
+  if (!t) return "idle";
+  if (t.result) return ENDED[t.result.outcome] ?? "failed";
+  if (t.lost) return "lost";
+  if (t.endedAt !== null) return "failed";
+  if (t.stopping) return "stopping";
+  if (openApproval(t)) return "waiting";
+  const step = t.items.findLast((i) => i.kind === "step");
+  if (step?.kind !== "step") return "understanding";
+  return step.state === "running" ? "executing" : "planning";
+}
+
+function outcomeState(text: string): StepState {
+  if (text.startsWith("ok (verification failed)")) return "warn";
+  if (text.startsWith("ok")) return "ok";
+  return text.startsWith("denied") ? "denied" : "bad";
+}
+
+const newTask = (id: number, text: string, now: number): Task => ({
+  id,
+  text,
+  startedAt: now,
+  endedAt: null,
+  items: [],
+  log: [],
+  result: null,
+  problem: "",
+  stopping: false,
+  lost: false,
+});
+
+function readLine(t: Task, line: string, at: number): Task {
+  const log = [...t.log.slice(-(MAX_LOG - 1)), line];
+  const key = (t.items.at(-1)?.key ?? 0) + 1;
+  const call = /^\[(\d+)\] (\S+) (.*)$/.exec(line);
+  if (call && !call[3].startsWith("-> rejected")) {
+    const step: Item = { kind: "step", key, at, n: call[1], tool: call[2], args: call[3], state: "running", outcome: "" };
+    return { ...t, log, items: [...t.items, step] };
+  }
+  const i = t.items.findLastIndex((x) => x.kind === "step");
+  const step = t.items[i];
+  if (line.startsWith("    ") && step?.kind === "step" && step.state === "running") {
+    const outcome = line.trim();
+    return { ...t, log, items: t.items.with(i, { ...step, outcome, state: outcomeState(outcome) }) };
+  }
+  if (!line.trim()) return { ...t, log };
+  return { ...t, log, items: [...t.items, { kind: "note", key, at, text: line.trim() }] };
+}
+
+const closeAll = (items: Item[], reason: string): Item[] =>
+  items.map((i) => (i.kind === "approval" && i.closed === null ? { ...i, closed: reason } : i));
+
+/** Change the task that is running; without one there is nothing to change. */
+function patch(s: State, change: (t: Task) => Task): State {
+  const t = activeTask(s);
+  return t ? { ...s, tasks: [...s.tasks.slice(0, -1), change(t)] } : s;
+}
+
+function receive(s: State, msg: ServerMessage, now: number): State {
+  switch (msg.type) {
+    case "status": {
+      const next = { ...s, settings: msg.settings, running: msg.running };
+      if (msg.running && !activeTask(s)) {
+        // this page connected while a task was already running
+        const t = newTask(s.tasks.length, "Task started from another window", now);
+        return { ...next, tasks: [...s.tasks, t], selected: t.id, view: "work" };
+      }
+      return msg.running
+        ? next
+        : patch(next, (t) => ({ ...t, items: closeAll(t.items, "cancelled"), endedAt: now, problem: s.notice || "The task ended without a report." }));
+    }
+    case "step":
+      return patch(s, (t) => readLine(t, msg.line, now));
+    case "approval": {
+      const { type: _, ops_hash, seconds_left, ...rest } = msg;
+      const approval = { ...rest, opsHash: ops_hash, deadline: now + seconds_left * 1000 };
+      const t = activeTask(s);
+      if (!t) return s;
+      const key = (t.items.at(-1)?.key ?? 0) + 1;
+      // A question has two minutes: bring it to the front, whatever page is open.
+      return {
+        ...patch(s, () => ({ ...t, items: [...t.items, { kind: "approval", key, at: now, approval, closed: null }] })),
+        selected: t.id,
+        view: "work",
+      };
+    }
+    case "approval_closed":
+      return patch(s, (t) => ({
+        ...t,
+        items: t.items.map((i) => (i.kind === "approval" && i.approval.id === msg.id ? { ...i, closed: msg.reason } : i)),
+      }));
+    case "result":
+      return patch(s, (t) => ({ ...t, items: closeAll(t.items, "cancelled"), result: msg, endedAt: now }));
+    case "notice":
+      return { ...s, notice: msg.text };
+  }
+}
+
+export function reduce(s: State, a: Action): State {
+  switch (a.type) {
+    case "message":
+      return receive(s, a.msg, a.now);
+    case "open":
+      return { ...s, conn: "open" };
+    case "closed":
+      return {
+        ...patch(s, (t) => ({ ...t, items: closeAll(t.items, "cancelled"), endedAt: a.now, lost: true })),
+        conn: "closed",
+        running: false,
+        why: s.why || a.why,
+      };
+    case "start": {
+      const t = newTask(s.tasks.length, a.text, a.now);
+      return { ...s, tasks: [...s.tasks, t], selected: t.id, view: "work", running: true, notice: "" };
+    }
+    case "stopping":
+      return patch(s, (t) => ({ ...t, stopping: true }));
+    case "select":
+      return { ...s, selected: a.id, view: "work" };
+    case "settings":
+      return { ...s, view: "settings" };
+    case "dismiss":
+      return { ...s, notice: "" };
+  }
+}
+
+// --- the report ----------------------------------------------------------------------------
+
+export interface Report {
+  remark: string; // Ghost's own remark on the result, e.g. "an answer only: nothing was changed"
+  summary: string; // the model's words
+  notes: string[]; // Ghost's
+  usage: string;
+}
+
+/** The parts of the report text. Every line of the model's summary starts with "  | ", a marker
+ * Ghost's own lines never use, so the model cannot pass its words off as Ghost's (A26). */
+export function readReport(report: string): Report {
+  const lines = report.split("\n");
+  const after = (mark: string) => lines.filter((l) => l.startsWith(mark)).map((l) => l.slice(mark.length));
+  return {
+    remark: /\((.*)\)$/.exec(after("Result: ")[0] ?? "")?.[1] ?? "",
+    summary: after("  | ").join("\n"),
+    notes: after("Note: "),
+    usage: after("Model: ")[0] ?? "",
+  };
+}

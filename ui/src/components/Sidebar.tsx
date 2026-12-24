@@ -1,0 +1,70 @@
+import { phaseOf, type State } from "../state";
+import { PHASES } from "../words";
+import { GhostMark } from "./GhostMark";
+import { Icon } from "./Icon";
+
+export function Sidebar({ state, open, onSelect, onSettings }: {
+  state: State;
+  open: boolean;
+  onSelect: (id: number | null) => void;
+  onSettings: () => void;
+}) {
+  const work = state.view === "work";
+  return (
+    <nav className="sidebar" aria-label="Ghost" inert={!open}>
+      <div className="sidebar-inner">
+        <p className="brand">
+          <GhostMark />
+          Ghost
+        </p>
+        <button
+          type="button"
+          className="nav"
+          aria-current={work && state.selected === null ? "page" : undefined}
+          onClick={() => onSelect(null)}
+        >
+          <Icon name="plus" />
+          New task
+        </button>
+        <h2>This session</h2>
+        {state.tasks.length === 0 ? (
+          <p className="hint">Tasks you give Ghost appear here until you close this page.</p>
+        ) : (
+          <ul className="task-list">
+            {state.tasks.toReversed().map((t) => {
+              const { label, tone } = PHASES[phaseOf(t)];
+              return (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    className="nav"
+                    title={t.text}
+                    aria-current={work && state.selected === t.id ? "page" : undefined}
+                    onClick={() => onSelect(t.id)}
+                  >
+                    <span className={`state-dot tone-${tone}`} />
+                    <span className="nav-text">{t.text}</span>
+                    <span className="sr-only">{label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="sidebar-foot">
+          <p className="hint">
+            Older tasks: run <code>ghost history</code> in the console.
+          </p>
+          <button type="button" className="nav" aria-current={work ? undefined : "page"} onClick={onSettings}>
+            <Icon name="gear" />
+            Settings
+          </button>
+          <p className="link-state">
+            <span className={`state-dot tone-${state.conn === "open" ? "good" : state.conn === "closed" ? "bad" : "live"}`} />
+            {state.conn === "open" ? "Connected on this computer" : state.conn === "closed" ? "Not connected" : "Connecting"}
+          </p>
+        </div>
+      </div>
+    </nav>
+  );
+}

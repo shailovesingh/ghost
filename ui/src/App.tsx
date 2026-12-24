@@ -1,200 +1,183 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ApprovalCard, type OpenApproval } from "./Approval";
-import {
-  parseServerMessage,
-  type ClientMessage,
-  type ServerMessage,
-  type Settings,
-} from "./protocol";
+import { useEffect, useState } from "react";
+import { Activity } from "./components/Activity";
+import { Composer } from "./components/Composer";
+import { Conversation } from "./components/Conversation";
+import { Home } from "./components/Home";
+import { Icon } from "./components/Icon";
+import { SettingsPage } from "./components/SettingsPage";
+import { Sidebar } from "./components/Sidebar";
+import { activeTask, phaseOf } from "./state";
+import { useGhost } from "./useGhost";
+import { PHASES } from "./words";
 
-type Result = Extract<ServerMessage, { type: "result" }>;
-type Connection = "connecting" | "open" | "closed";
-
-const MAX_TASK = 2000; // the server refuses more
-const MAX_STEPS = 2000; // lines kept on screen
-
-const CLOSED_WHY: Record<number, string> = {
-  4001: "Another page took over this Ghost session.",
-  1012: "Ghost was stopped.",
-};
+/** Whether the window is at least this wide, kept up to date. */
+function useWide(px: number): boolean {
+  const query = `(min-width: ${px}px)`;
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const update = () => setWide(m.matches);
+    m.addEventListener("change", update);
+    return () => m.removeEventListener("change", update);
+  }, [query]);
+  return wide;
+}
 
 export function App({ token }: { token: string | null }) {
-  const [conn, setConn] = useState<Connection>(token ? "connecting" : "closed");
-  const [why, setWhy] = useState(
-    token ? "" : "No launch token in the address. Open the address that `ghost ui` printed.",
-  );
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [running, setRunning] = useState(false);
-  const [task, setTask] = useState("");
-  const [steps, setSteps] = useState<string[]>([]);
-  const [approval, setApproval] = useState<OpenApproval | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
-  const [notice, setNotice] = useState("");
-  const socket = useRef<WebSocket | null>(null);
-  const stepsEnd = useRef<HTMLDivElement | null>(null);
+  const { state, dispatch, start, stop, answer } = useGhost(token);
+  const [draft, setDraft] = useState("");
+  // null: not chosen by the owner, so it follows the window's width
+  const [sidebarChoice, setSidebar] = useState<boolean | null>(null);
+  const [activityChoice, setActivity] = useState<boolean | null>(null);
+  const roomForSidebar = useWide(860);
+  const roomForBoth = useWide(1160);
+
+  const active = activeTask(state);
+  const task = state.tasks.find((t) => t.id === state.selected) ?? null;
+  const shown = task ?? active;
+  const sidebar = sidebarChoice ?? roomForSidebar;
+  const activity = activityChoice ?? (roomForBoth && state.view === "work" && task !== null);
+  const phase = phaseOf(active);
+  const status = PHASES[phaseOf(state.view === "settings" ? active : shown)];
 
   useEffect(() => {
-    if (!token) return;
-    const ws = new WebSocket(`ws://${window.location.host}/ws`);
-    socket.current = ws;
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "hello", token } satisfies ClientMessage));
-      setConn("open");
-    };
-    ws.onmessage = (ev) => {
-      const msg = typeof ev.data === "string" ? parseServerMessage(ev.data) : null;
-      if (msg === null) {
-        setWhy("The server sent something unexpected, so the page closed the connection.");
-        ws.close();
-        return;
-      }
-      switch (msg.type) {
-        case "status":
-          setSettings(msg.settings);
-          setRunning(msg.running);
-          break;
-        case "step":
-          setSteps((old) => [...old.slice(-(MAX_STEPS - 1)), msg.line]);
-          break;
-        case "approval":
-          setApproval({
-            id: msg.id,
-            tool: msg.tool,
-            risk: msg.risk,
-            source: msg.source,
-            lines: msg.lines,
-            operations: msg.operations,
-            opsHash: msg.ops_hash,
-            deadline: Date.now() + msg.seconds_left * 1000,
-          });
-          break;
-        case "approval_closed":
-          setApproval((open) => (open && open.id === msg.id ? null : open));
-          break;
-        case "result":
-          setResult(msg);
-          setApproval(null);
-          break;
-        case "notice":
-          setNotice(msg.text);
-          break;
-      }
-    };
-    ws.onclose = (ev) => {
-      setConn("closed");
-      setRunning(false);
-      setApproval(null);
-      setWhy((old) => old || CLOSED_WHY[ev.code] || "The connection to Ghost closed.");
-    };
-    return () => ws.close();
-  }, [token]);
+    document.title = phase === "waiting" ? "Approval needed - Ghost" : active ? "Working - Ghost" : "Ghost";
+  }, [phase, active]);
 
-  useEffect(() => {
-    stepsEnd.current?.scrollIntoView?.({ block: "end" });
-  }, [steps]);
-
-  const send = useCallback((msg: ClientMessage) => {
-    const ws = socket.current;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-  }, []);
-
-  const start = () => {
-    setSteps([]);
-    setResult(null);
-    setNotice("");
-    setApproval(null);
-    setRunning(true);
-    send({ type: "start", task });
+  /** On a small window the sidebar lies over the page: close it once something was chosen. */
+  const leaveSidebar = () => {
+    if (!roomForSidebar) setSidebar(null);
+  };
+  const openSettings = () => {
+    dispatch({ type: "settings" });
+    leaveSidebar();
+  };
+  const select = (id: number | null) => {
+    dispatch({ type: "select", id });
+    leaveSidebar();
   };
 
-  const live = conn === "open";
-  const canStart = live && !running && task.trim().length > 0;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (!roomForSidebar) setSidebar(null);
+        if (!roomForBoth) setActivity(null);
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key === "b") setSidebar(!sidebar);
+      else if (e.key === ".") setActivity(!activity);
+      else if (e.key === ",") openSettings();
+      else if (e.key === "k") select(null);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const composer = (
+    <Composer
+      draft={draft}
+      setDraft={setDraft}
+      live={state.conn === "open"}
+      running={state.running}
+      phase={phase}
+      settings={state.settings}
+      onStart={() => {
+        start(draft);
+        setDraft("");
+      }}
+      onStop={stop}
+      onReview={() => {
+        if (active) select(active.id);
+        document.querySelector(".approval")?.scrollIntoView({ block: "nearest" });
+      }}
+      onSettings={openSettings}
+    />
+  );
+  const title = state.view === "settings" ? "Settings" : (task?.text ?? "New task");
 
   return (
-    <main>
-      <h1>Ghost</h1>
-      {conn === "connecting" && <p>Connecting...</p>}
-      {conn === "closed" && (
-        <p className="problem" role="alert">
-          {why} To continue, open the address that `ghost ui` printed in its console.
-        </p>
-      )}
-      {notice && (
-        <p className="problem" role="status">
-          {notice}
-        </p>
-      )}
-      {settings && (
-        <details className="settings">
-          <summary>Settings (read-only)</summary>
-          <dl>
-            <dt>Model</dt>
-            <dd>
-              {settings.agent_model} at {settings.llm_host}
-            </dd>
-            <dt>Folders</dt>
-            <dd>{settings.allowed_roots.join(", ") || "none"}</dd>
-            <dt>Desktop apps</dt>
-            <dd>{settings.desktop_apps.join(", ") || "none"}</dd>
-            <dt>Browser</dt>
-            <dd>{settings.browser ? "on" : "off"}</dd>
-            <dt>Vision</dt>
-            <dd>{settings.vision ? `on (${settings.vision_model})` : "off"}</dd>
-          </dl>
-        </details>
-      )}
-
-      <section className="card">
-        <label htmlFor="task">What should Ghost do?</label>
-        <textarea
-          id="task"
-          rows={3}
-          maxLength={MAX_TASK}
-          value={task}
-          disabled={running}
-          onChange={(e) => setTask(e.target.value)}
-        />
-        <div className="buttons">
-          <button type="button" disabled={!canStart} onClick={start}>
-            Start
+    <div className={`app${sidebar ? " with-sidebar" : ""}${activity ? " with-activity" : ""}`}>
+      <Sidebar state={state} open={sidebar} onSelect={select} onSettings={openSettings} />
+      <div className="main">
+        <header className="topbar">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Sidebar"
+            aria-expanded={sidebar}
+            title="Sidebar (Ctrl+B)"
+            onClick={() => setSidebar(!sidebar)}
+          >
+            <Icon name="panelLeft" />
           </button>
-          <button type="button" className="stop" disabled={!live || !running} onClick={() => send({ type: "stop" })}>
-            Stop
+          <p className="topbar-title">{title}</p>
+          <p className={`status tone-${status.tone}`} role="status">
+            <Icon name={status.icon} />
+            {status.label}
+          </p>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Activity"
+            aria-expanded={activity}
+            title="Activity (Ctrl+.)"
+            onClick={() => setActivity(!activity)}
+          >
+            <Icon name="panelRight" />
           </button>
-        </div>
-        <p className="hint">
-          Ghost asks here before it changes anything or reads a file. This page cannot resume a saved
-          task: use `ghost resume` in the console.
-        </p>
-      </section>
-
-      {approval && (
-        <ApprovalCard
-          key={approval.id}
-          approval={approval}
-          onAnswer={(approve) =>
-            send({ type: "answer", id: approval.id, ops_hash: approval.opsHash, approve })
-          }
-        />
-      )}
-
-      {(steps.length > 0 || running) && (
-        <section className="card" aria-label="Steps">
-          <h2>{running ? "Working..." : "Steps"}</h2>
-          <pre className="steps">{steps.join("\n")}</pre>
-          <div ref={stepsEnd} />
-        </section>
-      )}
-
-      {result && (
-        <section className="card result" aria-label="Report">
-          <h2>Report</h2>
-          <pre className="report">{result.report}</pre>
-          {result.resumable && result.task_id && (
-            <p className="hint">To continue it, run `ghost resume {result.task_id}` in the console.</p>
+        </header>
+        {state.conn === "closed" && (
+          <p className="problem" role="alert">
+            {state.why} To continue, open the address that `ghost ui` printed in its console.
+          </p>
+        )}
+        {state.notice && state.conn !== "closed" && (
+          <p className="problem" role="alert">
+            {state.notice}
+            <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => dispatch({ type: "dismiss" })}>
+              <Icon name="cross" />
+            </button>
+          </p>
+        )}
+        <main className="scroll">
+          {state.view === "settings" ? (
+            <SettingsPage settings={state.settings} conn={state.conn} />
+          ) : task ? (
+            <Conversation key={task.id} task={task} onAnswer={answer} />
+          ) : (
+            <Home
+              settings={state.settings}
+              onPick={(text) => {
+                setDraft(text);
+                document.getElementById("task")?.focus();
+              }}
+            >
+              {composer}
+            </Home>
           )}
-        </section>
-      )}
-    </main>
+        </main>
+        {/* wherever the owner is, Stop stays in reach while a task runs */}
+        {(state.view === "work" ? task !== null : state.running) && (
+          <div className="dock">
+            {composer}
+            <p className="hint">Each task starts fresh, without the one before it.</p>
+          </div>
+        )}
+      </div>
+      <Activity task={shown} open={activity} onClose={() => setActivity(false)} />
+      <button
+        type="button"
+        className="scrim"
+        aria-label="Close panels"
+        tabIndex={-1}
+        onClick={() => {
+          setSidebar(null);
+          setActivity(null);
+        }}
+      />
+    </div>
   );
 }

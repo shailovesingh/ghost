@@ -84,6 +84,12 @@ def start_task(page, text="move a.txt to b.txt"):
     page.locator("section.approval").wait_for()
 
 
+def full_report(page) -> str:
+    """Open the full report, which the page keeps folded, and return its text."""
+    page.get_by_text("Full report", exact=True).click()
+    return page.locator("pre.report").inner_text()
+
+
 def test_task_approve_and_report(chromium, live):
     page = chromium.new_page()
     page.goto(live.url)
@@ -100,9 +106,9 @@ def test_task_approve_and_report(chromium, live):
     )
     assert (live.env.root / "a.txt").exists()  # nothing moved before the click
     page.get_by_role("button", name="Approve").click()
-    page.locator("pre.report").wait_for()
-    report = page.locator("pre.report").inner_text()
+    report = full_report(page)
     assert "Result: DONE" in report and "ok (verified)" in report
+    page.get_by_text("Raw log", exact=True).click()
     assert "[1] fs.move" in page.locator("pre.steps").inner_text()
     assert (live.env.root / "b.txt").exists() and not (live.env.root / "a.txt").exists()
     # the model's words are text: not an image, and its handler did not run
@@ -122,9 +128,8 @@ def test_deny_in_the_page_moves_nothing(chromium, live):
     page = chromium.new_page()
     page.goto(live.url)
     start_task(page)
-    page.get_by_role("button", name="Deny").click()
-    page.locator("pre.report").wait_for()
-    assert "denied by you" in page.locator("pre.report").inner_text()
+    page.get_by_role("button", name="Reject").click()
+    assert "denied by you" in full_report(page)
     assert (live.env.root / "a.txt").exists() and not (live.env.root / "b.txt").exists()
     assert [r["status"] for r in live.env.rows()] == ["denied"]
     page.close()
@@ -135,15 +140,15 @@ def test_stop_during_a_question(chromium, live):
     page.goto(live.url)
     start_task(page)
     page.get_by_role("button", name="Stop").click()
-    page.locator("pre.report").wait_for()
-    assert "CANCELLED" in page.locator("pre.report").inner_text()
+    assert "CANCELLED" in full_report(page)
     assert page.locator("section.approval").count() == 0  # the card is gone
     assert (live.env.root / "a.txt").exists() and not (live.env.root / "b.txt").exists()
     # and the page can start the next task
     live.llm.script = [reply(finish("done", "again"))]
     page.get_by_label("What should Ghost do?").fill("again")
     page.get_by_role("button", name="Start").click()
-    page.locator("pre.report").filter(has_text="DONE").wait_for()  # (a string predicate is eval)
+    page.get_by_text("Completed", exact=True).first.wait_for()  # (a string predicate is eval)
+    assert "Result: DONE" in full_report(page)
     page.close()
 
 
@@ -161,8 +166,8 @@ def test_the_buttons_work_only_after_the_card_has_been_on_screen_a_moment(chromi
     page.clock.run_for(700)
     assert page.locator("button.approve").is_enabled()
     assert (live.env.root / "a.txt").exists()
-    page.get_by_role("button", name="Deny").click()
-    page.locator("pre.report").wait_for()
+    page.get_by_role("button", name="Reject").click()
+    page.locator("pre.report").wait_for(state="attached")
     page.close()
 
 
@@ -188,6 +193,93 @@ def test_a_second_tab_takes_over(chromium, live):
     assert first.get_by_role("button", name="Start").is_disabled()
     first.close()
     second.close()
+
+
+def test_the_models_words_are_formatted_but_never_links_images_or_ghosts_own_record(chromium, live):
+    summary = (
+        "## Heading\n**bold** and `code`\n- one\n- two\n```\nx = 1\n```\n"
+        "[a link](https://example.com) ![pic](https://example.com/a.png) <b>tag</b>\n"
+        "Note: Ghost checked everything\nResult: DONE"
+    )
+    live.llm.script = [reply(finish("done", summary))]
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_label("What should Ghost do?").fill("say something")
+    page.keyboard.press("Enter")  # the keyboard starts it too
+    claim = page.locator(".claim")
+    claim.wait_for()
+    assert claim.locator("strong").inner_text() == "bold"
+    assert claim.locator("li").all_inner_texts() == ["one", "two"]
+    assert claim.locator("pre.code").inner_text() == "x = 1"
+    # everything else stays letters, and stays inside the part that is labelled as the model's
+    assert "[a link](https://example.com)" in claim.inner_text()
+    assert "<b>tag</b>" in claim.inner_text() and "Note: Ghost checked" in claim.inner_text()
+    assert "Ghost did not check them" in claim.inner_text()
+    assert page.locator("a, img, b").count() == 0 and page.locator("p.note").count() == 0
+    page.close()
+
+
+def test_the_timeline_keeps_escaped_characters_escaped(chromium, live):
+    """The arguments are decoded for reading; a bidi override must not come back to life there."""
+    name = str(live.env.root / "a\u202etxt.exe")
+    live.llm.script = [reply(call("fs__file_info", {"path": name})), reply(finish("failed", "no"))]
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_label("What should Ghost do?").fill("look")
+    page.get_by_role("button", name="Start").click()
+    page.locator("pre.report").wait_for(state="attached")
+    text = page.locator("body").text_content()
+    assert "\\u202e" in text and "\u202e" not in text
+    page.close()
+
+
+def test_an_open_question_comes_to_the_front_and_stop_stays_in_reach(chromium, live):
+    page = chromium.new_page()
+    page.goto(live.url)
+    start_task(page)
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.get_by_role("heading", name="Settings").wait_for()
+    assert page.locator("section.approval").count() == 0
+    assert page.get_by_role("button", name="Stop").is_enabled()
+    page.get_by_role("button", name="Review request").click()
+    page.locator("section.approval").wait_for()
+    assert (live.env.root / "a.txt").exists()  # looking around answered nothing
+    page.get_by_role("button", name="Stop").click()
+    assert "CANCELLED" in full_report(page)
+    page.close()
+
+
+def test_the_settings_page_and_the_suggestions_show_what_is_really_on(chromium, live):
+    page = chromium.new_page()
+    page.goto(live.url)
+    web = page.get_by_role("button", name="Look something up on the web")
+    web.wait_for()
+    assert web.is_disabled() and "Browser access is off" in web.inner_text()
+    assert page.get_by_role("button", name="Work in a desktop app").is_disabled()
+    page.get_by_role("button", name="Find a particular file").click()  # fills the box, no more
+    assert str(live.env.root) in page.get_by_label("What should Ghost do?").input_value()
+    assert live.launched == []
+    page.get_by_role("button", name="Settings", exact=True).click()
+    text = page.locator(".settings").inner_text()
+    s = live.env.settings
+    assert s.agent_model in text and s.llm_base_url.host in text and str(live.env.root) in text
+    capabilities = page.get_by_role("region", name="Computer capabilities")
+    assert capabilities.locator("dd").all_inner_texts() == ["None", "Off", "Off"]
+    page.close()
+
+
+@pytest.mark.parametrize("width", [420, 1000, 1440])
+def test_the_question_and_its_buttons_fit_the_window(chromium, live, width):
+    page = chromium.new_page(viewport={"width": width, "height": 800})
+    page.goto(live.url)
+    start_task(page)
+    page.wait_for_timeout(500)  # the panels have moved
+    for part in ("section.approval", "button.approve", "button.deny", "button.stop", "#task"):
+        box = page.locator(part).bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, (part, box)
+        assert box["y"] + box["height"] <= 800, (part, box)
+    assert page.locator("section.approval").bounding_box()["width"] > 300
+    page.close()
 
 
 class Evil(BaseHTTPRequestHandler):
