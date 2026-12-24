@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -158,6 +160,46 @@ def effective(settings: Settings) -> tuple[list[tuple[Path, str]], list[str]]:
             seen.add(_key(real))
             roots.append((real, "added"))
     return roots, notes
+
+
+_NAMED_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]")
+_QUOTES = {'"': '"', "'": "'", "`": "`", "\u201c": "\u201d", "\u2018": "\u2019"}
+
+
+def _within(text: str, roots: Iterable[str]) -> bool:
+    """Does `text` start with one of the folders (and not with a longer name, `ghost` in
+    `ghost-9b`)?"""
+
+    def flat(s: str) -> str:
+        return re.sub(r"[\\/]+", r"\\", s).casefold()
+
+    text = flat(text)
+    for root in (flat(str(r)).rstrip("\\") for r in roots):
+        if text.startswith(root) and not re.match(r"[\w$~-]|\.\w", text[len(root) :]):
+            return True
+    return False
+
+
+def named_outside(task: str, roots: Iterable[str]) -> str | None:
+    """The first Windows path in the owner's request that is in none of the folders, or None.
+
+    Help, not a wall (A203, D70): the model, refused there, would sometimes write to another folder
+    instead, so such a task is not started. The policy still judges every path of every call.
+    ponytail: absolute drive paths only; "my Downloads folder" is left to the model.
+    """
+    roots = list(roots)
+    for found in _NAMED_PATH.finditer(task):
+        rest = task[found.start() :]
+        close = _QUOTES.get(task[found.start() - 1]) if found.start() else None
+        end = rest.find(close) if close else -1
+        if end > 0:
+            path = rest[:end]
+        else:  # not quoted: up to a space, without the end of the sentence
+            path = re.split(r"[\s\"'`<>|]", rest, maxsplit=1)[0].rstrip(".,;:!?)]}")
+        # a folder may be named through a link; the list holds the real place
+        if not (_within(rest, roots) or _within(os.path.realpath(path), roots)):
+            return path[:300]
+    return None
 
 
 def resolve_new(settings: Settings, raw: str) -> Path:

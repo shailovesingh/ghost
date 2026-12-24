@@ -542,3 +542,54 @@ def test_the_system_folders_at_the_top_of_a_drive_are_refused(env, name):  # A17
     anchor = Path(env.root.anchor)
     assert "system folder" in (folders._refusal(anchor / name / "x", env.data) or "")
     assert folders._refusal(anchor / "made-up" / name, env.data) is None
+
+
+# --- A203: a request that names a place outside the folders is not started -----------------------
+
+MADE_UP = [r"C:\Users\Public\ghost", r"D:\My Docs"]
+
+
+@pytest.mark.parametrize(
+    ("task", "outside"),
+    [
+        (r"Write a.txt in C:\Users\Public\ghost-9b.", r"C:\Users\Public\ghost-9b"),
+        (r"list C:\Users\Public", r"C:\Users\Public"),
+        (r"read 'E:\other place\a.txt' now", r"E:\other place\a.txt"),
+        (r"move C:\Users\Public\ghost\a.txt to c:/users/x/a.txt", "c:/users/x/a.txt"),
+        (r"list C:\Users\Public\ghost.old", r"C:\Users\Public\ghost.old"),
+        (r"write in C:\Users\Public\ghost.", None),
+        ("write in c:/users/PUBLIC/ghost/sub/a.txt, please", None),
+        (r"write in C:\\Users\\Public\\ghost", None),
+        (r"sort D:\My Docs\letters by date", None),
+        (r'sort "D:\My Docs"', None),
+        ("open https://example.com/a and note: b/c", None),
+        ("write a poem", None),
+    ],
+)
+def test_a_place_outside_the_folders_is_found_in_the_request(task, outside):
+    assert folders.named_outside(task, MADE_UP) == outside
+
+
+@windows_only
+def test_a_folder_named_through_a_link_is_known(tmp_path):
+    import _winapi
+
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    _winapi.CreateJunction(str(real), str(link))
+    assert folders.named_outside(f"list {link}", [str(real.resolve())]) is None
+
+
+@pytest.mark.usefixtures("loopback")
+def test_the_page_does_not_start_such_a_task_and_can_try_again(tmp_path):
+    ui = make_ui(tmp_path, FakeLLM(reply(finish("done", "ok"))))
+    with ui.connect() as sock:
+        sock.until("status")
+        sock.send({"type": "start", "task": r"write a.txt in Q:\made-up"})
+        text = sock.until("notice")["text"]
+        assert r"Q:\made-up is not in one of your folders" in text and "Settings" in text
+        assert sock.until("status")["running"] is False
+        assert ui.launched == []
+        sock.send({"type": "start", "task": f"write a.txt in {ui.env.root}"})
+        assert sock.until("result")["outcome"] == "done"
+    assert len(ui.launched) == 1

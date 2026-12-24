@@ -279,6 +279,16 @@ class UiSession:
             self._pending = None
             if not follow_up:  # a new chat: nothing earlier, no mark
                 self._turns, self._private = [], False
+            status = self.status()
+            if outside := folders.named_outside(task, status.settings.allowed_roots):
+                self.emit(
+                    NoticeMsg(
+                        text=f"Not started: {printable(outside)} is not in one of your folders. "
+                        "Add the folder in Settings, then start again."
+                    )
+                )
+                self.emit(status)  # the page shows the task as ended, with that reason
+                return
             extra = {}
             if self._turns:
                 extra = {"earlier": earlier_record(self._turns), "private": self._private}

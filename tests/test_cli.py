@@ -170,6 +170,17 @@ def test_do_without_a_terminal_cannot_get_approvals_so_it_stops_with_exit_3(
     assert "STOPPED" in capsys.readouterr().out
 
 
+def test_do_does_not_start_when_the_request_names_a_place_outside_the_folders(
+    monkeypatch, tmp_path, capsys
+):  # A203
+    _configure(monkeypatch, tmp_path)
+    llm = _use(monkeypatch, reply(finish("done", "x")))
+    assert main(["do", r"write a.txt in Q:\made-up"]) == 2
+    err = capsys.readouterr().err
+    assert r"Q:\made-up is not in one of your folders" in err and "ghost folders add" in err
+    assert llm.seen == []
+
+
 def test_do_exit_code_is_1_for_a_failed_task(monkeypatch, tmp_path, capsys):
     _configure(monkeypatch, tmp_path)
     _use(monkeypatch, reply(finish("failed", "could not")))

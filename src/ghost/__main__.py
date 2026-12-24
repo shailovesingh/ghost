@@ -490,6 +490,13 @@ def _do(settings: Settings, secrets: list[str], task: str) -> int:
     if setup is None:
         return 2
     llm, registry, executor, cancel = setup
+    if outside := folders.named_outside(task, map(str, executor.roots)):
+        print(
+            f"Not started: {printable(outside)} is not in one of your folders. "
+            "Add the folder with `ghost folders add <path>`, then start again.",
+            file=sys.stderr,
+        )
+        return 2
     from ghost.agent.record import format_report
     from ghost.sandbox import SandboxError
 

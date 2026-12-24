@@ -434,6 +434,17 @@ def test_adding_and_removing_a_folder_in_settings(chromium, live, monkeypatch, t
     page.close()
 
 
+def test_a_request_outside_the_folders_is_explained_and_not_started(chromium, live):  # A203
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_label("What should Ghost do?").fill(r"Create a.txt in Q:\made-up")
+    page.get_by_role("button", name="Start").click()
+    words = page.get_by_text(r"Q:\made-up is not in one of your folders").first
+    words.wait_for()
+    assert page.get_by_role("button", name="Start").count() == 1 and live.launched == []
+    page.close()
+
+
 def test_the_search_question_a_reply_and_new_chat(chromium, live):
     """D65, D68: the words and the service are shown; a reply continues the task on screen and
     says what it cannot do; "New chat" starts fresh. The search is a fake."""

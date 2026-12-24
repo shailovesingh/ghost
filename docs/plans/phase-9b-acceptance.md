@@ -10,7 +10,7 @@
 
 1. Stop every running `ghost ui` (Ctrl+C in its window). On branch `phase-9b`, run `uv sync`.
 2. Make an empty folder, for example `C:\Users\Public\ghost-9b`, and start `uv run ghost ui`.
-3. In Settings, add that folder. **Expect:** Settings also shows "Web search: Tavily".
+3. In Settings, add that folder. **Expect:** Settings also shows "Web search: Tavily". Without this step Ghost does not start step 1 and says which folder is missing (A203).
 
 ## Steps
 
