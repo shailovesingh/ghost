@@ -1,6 +1,6 @@
 # Phase 9d acceptance: tools for many files
 
-For the owner, in `ghost ui`, on made-up files. About 10 minutes and 25 Groq requests. Status: **not run yet**.
+For the owner, in `ghost ui`, on made-up files. About 10 minutes and 25 Groq requests. Status: **verified by the owner on 2026-12-25 (steps 1, 2, 5 and 6 are in Ghost's audit log, rows 57-65; steps 3 and 4 left no row there and were seen only in the orchestrator's real-model check)**.
 
 The folder `C:\Users\Public\ghost-9d` must be one of Ghost's folders (Settings, or `ghost folders add`). It holds `alpha.txt`, `beta.txt`, `gamma.txt`, `Delta.TXT`, `north.csv` and `south.csv`.
 

@@ -1,6 +1,6 @@
 # Phase 9d plan: tools for many files, instead of a shell
 
-**Status:** built, architect-approved in round 2, merged 2026-12-25; the owner's acceptance is still to come (`phase-9d-acceptance.md`)
+**Status:** built, architect-approved in round 2, merged 2026-12-25, verified by the owner (`phase-9d-acceptance.md`)
 **Replaces:** `phase-9d.md` (boxed shell commands), stopped by its own safety test (`phase-9d-spike.md`)
 **Branch:** `phase-9d-tools`, from `main` after the fix of A257 is merged
 **New dependency:** none
