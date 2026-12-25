@@ -1,6 +1,6 @@
 # Phase 9d plan: limited shell commands, tried on a copy first
 
-**Status:** waiting for the owner's approval, including D67, D76 and D77
+**Status:** approved by the owner 2026-12-25, including D67, D76 and D77
 **Branch:** `phase-9d`, from `main` at `9b8997d`
 **New dependency:** none
 **Where this fits:** the fourth of six parts of Phase 9 (`phase-9a.md`, section 8). Only 9d may be built from this file.
