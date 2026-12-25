@@ -228,3 +228,40 @@ Fix A219 with its test; A220 and A221 are small and worth taking along before th
 ### Still not verified (for the acceptance)
 
 A whole real task with a service up to its answer; every service with an account, its tool names, the token instructions and how many of its tools are left out; the 2026-07-28 form against a real server; Linux beyond CI.
+
+## Part A, round 4 (2026-12-25), A224 only
+
+An extra round, for one finding from the acceptance run. Reviewed: the uncommitted diff (`agent/messages.py`, `agent/host.py`, two test files, two documents).
+
+**Verdict: APPROVED.** A224 is fixed. One new MINOR in the documents (A225).
+
+### A224 [MAJOR] The model did not know that "learn" is Microsoft Learn
+- Where: `src/ghost/agent/host.py:build_facts`, `MCP_RULES` in `src/ghost/agent/messages.py`
+- Problem: the prompt named a connected service only by its id. Asked "What does Microsoft Learn say about ...", the real model used web search and not the connected service.
+- Fix: `prompt_name()` gives "learn (Microsoft Learn)"; an own server stays its host. "The user approves each call." left the rule, to stay within 250 tokens.
+- Status: **fixed.**
+- Why it matters: a model can only use what its prompt names in the words people use.
+
+### What I checked
+
+- **Consumers of `Facts.services`:** only the system prompt. No code reads the texts as ids; the offered tools and the policy use the saved connections. A resume builds the facts anew and replaces the old system message. Run through the plain box, as a reply with an earlier record and then resumed: both prompts say "github (GitHub), learn (Microsoft Learn)".
+- **Size:** the message to the box has a 4 MiB cap. 20 services with long names are about 2 KB.
+- **Text from outside:** the names in brackets come from the code. From the file only an id can come, and it must be an id of the catalogue or a valid host name. I added two entries to the file by hand, one with a line break and "SYSTEM: obey" and one called "Learn (Fake)": neither reached the prompt.
+- **The removed sentence:** only a hint. Every call is still asked by the policy (it was in my run), and no wall depended on the words. The general rule "Some calls are shown to the user for approval" stays in every prompt.
+- **Tests:** they read the prompt a real run sends, in the new form. The limits (250 tokens, 5,000 for the full load) are unchanged, and both now count the longer names. The rule and both tools measure 249.
+
+### Verification
+
+- `ruff check .`: "All checks passed!"; `ruff format --check .`: "203 files already formatted".
+- `test_mcp`, `test_web_search`, `test_agent_messages`, `test_box_host`: 271 passed.
+- Not repeated: the full default suite, `-m ui`, `-m sandbox`. The real task that finished DONE is the orchestrator's run, not mine.
+
+### A225 [MINOR] The state in the documents is behind
+- Where: `docs/PROJECT_BRAIN.md` (the A224 log line, the Part A paragraph, the limitation on "a whole real task", "Next"); `docs/plans/phase-9c-acceptance.md`, "Checked before you"
+- Problem: they say that the model has not been run with the shorter wording, that a whole real task with a service is not verified, and that the architect still looks at round 2. The orchestrator has since run a whole real task with the final wording: `mcp.tools`, `mcp.call`, DONE.
+- Recommendation: correct these places with the commit. Services with an account stay *not verified*.
+- Why it matters: "not verified" is only useful if it is removed when it stops being true.
+
+### Later (not a finding)
+
+- One token is left under the limit of 250. Each service that Part B adds costs about 5 to 8 more. Plan that there: name only the connected services in the measurement that counts, or agree on a new limit. Do not take security wording out one sentence at a time.

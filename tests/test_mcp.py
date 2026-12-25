@@ -18,7 +18,13 @@ from fake_mcp import PUBLIC_ADDRESS, TOKEN, FakeMcp, World, serve, tool
 from ghost import log, platform
 from ghost.agent.graph import resume_task, run_task
 from ghost.agent.host import run_task_boxed
-from ghost.agent.messages import MCP_RULES, agent_tool_names, build_tools, estimate_tokens
+from ghost.agent.messages import (
+    MCP_RULES,
+    agent_tool_names,
+    build_tools,
+    estimate_tokens,
+    prompt_name,
+)
 from ghost.agent.record import format_report
 from ghost.agent.store import TaskStore
 from ghost.api.messages import summarize
@@ -29,6 +35,7 @@ from ghost.memory import MemoryStore
 from ghost.security.approval import make_request, reminder, wait_seconds
 from ghost.security.mcp import McpDenied, argument_lines, parse_arguments, strict_json
 from ghost.services import client as client_mod
+from ghost.services.catalogue import CATALOGUE
 from ghost.services.client import Net, Session
 from ghost.services.store import ServiceError, Services, own_url
 from ghost.services.store import read as read_connections
@@ -583,12 +590,20 @@ def test_the_prompt_names_the_services_and_the_tools_stay_small(tmp_path):
     env, _, _ = connected(tmp_path, "github", "learn")
     llm, _ = _task(env, tmp_path, finish("done", "ok"))
     system = llm.seen[0][0]["content"]
-    assert "Connected services: github, learn." in system
+    assert "Connected services: github (GitHub), learn (Microsoft Learn)." in system
     registry = default_registry()
     specs = build_tools([registry.get("mcp.call"), registry.get("mcp.tools")])[0][:2]
-    rule = MCP_RULES.format(names="github, linear, airtable, learn, deepwiki")
+    rule = MCP_RULES.format(names=", ".join(map(prompt_name, CATALOGUE)))
     tokens = estimate_tokens([{"role": "system", "content": rule}], specs)
     assert tokens <= 250, tokens
+
+
+def test_the_prompt_shows_an_own_server_as_its_host_only(tmp_path):  # A224
+    env, _, _ = connected(tmp_path, "https://mcp.example.com/mcp", "deepwiki")
+    llm, _ = _task(env, tmp_path, finish("done", "ok"))
+    system = llm.seen[0][0]["content"]
+    assert "Connected services: deepwiki (DeepWiki), mcp.example.com." in system
+    assert all(prompt_name(s) == f"{s} ({CATALOGUE[s].name})" for s in CATALOGUE)
 
 
 def test_mcp_tools_reads_the_saved_copy_and_asks_nothing(tmp_path):

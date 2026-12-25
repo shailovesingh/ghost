@@ -34,6 +34,7 @@ from ghost.agent.messages import (
     build_tools,
     estimate_tokens,
     observation_content,
+    prompt_name,
     system_prompt,
 )
 from ghost.agent.record import LIMITS, audit_kind
@@ -840,7 +841,15 @@ def test_two_of_the_largest_results_fit_one_request_with_everything_on(tmp_path,
     # a made-up folder of fixed length: the size must not depend on the machine
     folder = Path("C:/Users/someone/Documents")
     system = system_prompt(
-        [folder], settings.desktop_apps, True, False, True, (), True, True, tuple(CATALOGUE)
+        [folder],
+        settings.desktop_apps,
+        True,
+        False,
+        True,
+        (),
+        True,
+        True,
+        [prompt_name(s) for s in CATALOGUE],
     )
     earlier = earlier_record(["- request: " + "e" * 2000])
     history = History.start(system, "t" * 200, earlier)

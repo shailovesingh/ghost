@@ -37,7 +37,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from ghost.agent.ending import NO_TEXT, audit_end, quietly, remember
 from ghost.agent.errors import CannotResume, HostError
-from ghost.agent.messages import build_tools, estimate_tokens
+from ghost.agent.messages import build_tools, estimate_tokens, prompt_name
 from ghost.agent.record import (
     LIMITS,
     TASK_END,
@@ -148,7 +148,7 @@ def build_facts(executor: Executor, registry: ToolRegistry) -> Facts:
         vision_tools="desktop.describe" in executor.agent_tools,
         memory_tools="memory.remember" in executor.agent_tools,
         web_search="web.search" in executor.agent_tools,
-        services=sorted(c.service for c in executor.mcp.all())
+        services=sorted(prompt_name(c.service) for c in executor.mcp.all())
         if "mcp.call" in executor.agent_tools
         else [],
         preferences=_preferences(executor, notes),

@@ -2,7 +2,7 @@
 
 > **Status: ready.** Nothing here is verified by the owner yet.
 
-**Checked before you:** all automatic suites on Windows, three rounds of the architect's review (approved), Microsoft Learn and DeepWiki through Ghost's own client. With the real model: it chose the right tool of Microsoft Learn and the call worked, but Groq's daily limit ended the task before the answer. **Never tried:** GitHub, Linear and Airtable.
+**Checked before you:** all automatic suites on Windows, four rounds of the architect's review (approved), Microsoft Learn and DeepWiki through Ghost's own client. With the real model: one whole task with Microsoft Learn, up to an answer that names it. Your first try of step 1 used web search instead (A224, fixed), so repeat it. **Never tried:** GitHub, Linear and Airtable.
 
 **Quota:** about 30 of the 100 Groq requests a day. If a task ends with "Rate limit reached", wait and repeat that step; it is not an error in Ghost.
 
