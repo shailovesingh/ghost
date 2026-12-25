@@ -41,7 +41,12 @@ def test_dots_become_double_underscores_and_names_are_valid_function_names():
 
 def test_the_schemas_leave_out_what_the_validator_enforces_anyway():
     specs, _ = build_tools(registry.all())
-    assert "additionalProperties" not in json.dumps(specs)
+    for spec in specs:
+        params = spec["function"]["parameters"]
+        # kept only where a tool has no arguments at all: the model invents one there (A228)
+        assert ("additionalProperties" in json.dumps(params)) == (params["properties"] == {}), spec
+    with pytest.raises(ValidationError):
+        registry.get("sys.info").args_model.model_validate({"": {}})
     with pytest.raises(ValidationError):  # still refused, by the model class
         registry.get("fs.move").args_model.model_validate({"src": "a", "dst": "b", "force": True})
 

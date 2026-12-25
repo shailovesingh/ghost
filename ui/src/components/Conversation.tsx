@@ -5,7 +5,7 @@ import { CLOSED_WORDS, clock, duration, PHASES, toolIcon, toolTitle } from "../w
 import { ApprovalCard } from "./ApprovalCard";
 import { GhostMark } from "./GhostMark";
 import { Icon } from "./Icon";
-import { RichText } from "./RichText";
+import { Arriving } from "./RichText";
 
 export function Conversation({ task, onAnswer }: {
   task: Task;
@@ -91,7 +91,7 @@ function Outcome({ task, result }: { task: Task; result: Result }) {
       {result.reason && <p>{result.reason}</p>}
       {report.summary && (
         <div className="claim">
-          <RichText text={report.summary} />
+          <Arriving text={report.summary} id={result} at={task.endedAt ?? 0} />
           <p className="hint">The AI model's own words. Ghost did not check them.</p>
         </div>
       )}

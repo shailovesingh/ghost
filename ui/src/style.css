@@ -370,6 +370,9 @@ time { font-size: 12px; color: var(--faint); }
 .outcome .icon, .outcome strong { color: var(--tone, var(--mute)); }
 .claim { display: grid; gap: 10px; }
 .rich { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.typing { display: grid; cursor: pointer; }
+.typing > * { grid-area: 1 / 1; min-width: 0; align-content: start; }
+.typing > .rich { opacity: 0; }
 .rich ul, .rich ol { display: grid; gap: 4px; padding-left: 22px; }
 .rich ul { list-style: disc; }
 .rich ol { list-style: decimal; }

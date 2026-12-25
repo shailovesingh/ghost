@@ -30,6 +30,7 @@ import queue
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Sequence
 from typing import IO, Any, Protocol, TextIO
 
@@ -283,7 +284,8 @@ class LocalHost:
         self.executor.end_task()
 
     def finish(self, result: TaskResult, *, task: str, resumed: bool) -> TaskResult:
-        result = result.model_copy(update={"private": self._private})
+        summary = _plain_spaces(result.summary)
+        result = result.model_copy(update={"private": self._private, "summary": summary})
         quietly(audit_end, self.executor.audit, self.task_id, result)
         # `seen`: Ghost's own rows, as for a box: the saved state is not trusted for this (A163)
         seen = every_row(self.executor.audit, self.task_id)
@@ -291,6 +293,12 @@ class LocalHost:
             self.executor.memory, self.registry, self.task_id, task, resumed, result, seen=seen,
             follow_up=self.follow_up,
         )  # fmt: skip
+
+
+def _plain_spaces(text: str) -> str:
+    """For the model's summary only (A227): models write U+202F between a number and its unit,
+    and `printable` would show it as a code. Prompts, paths and arguments keep the codes."""
+    return "".join(" " if unicodedata.category(c) == "Zs" else c for c in text)
 
 
 # --- the box's host -------------------------------------------------------------------------------
@@ -853,7 +861,7 @@ class BoxHost:
         else:
             base = TaskResult(
                 status=claim.status,
-                summary=claim.summary,
+                summary=_plain_spaces(claim.summary),
                 reason=claim.reason,
                 evidence=claim.evidence,
                 answer_only=claim.status == "done" and not claim.evidence,

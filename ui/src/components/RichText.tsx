@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 // Formatting for the model's words (D61): code blocks, inline code, bold, headings and lists, and
 // nothing else. The text is untrusted, so there are no links, no images and no HTML; whatever is
@@ -17,6 +17,38 @@ const HEADING = /^#{1,4}\s+(.*)$/;
 const BULLET = /^\s*[-*•]\s+(.*)$/;
 const NUMBER = /^\s*(\d{1,4})[.)]\s+(.*)$/;
 const isText = (l: string) => l.trim() !== "" && ![FENCE, HEADING, BULLET, NUMBER].some((r) => r.test(l));
+
+const TYPING_MS = 1500; // at most, whatever the length
+const typed = new WeakSet<object>(); // answers already revealed: never again
+
+/** An answer that has just arrived, revealed a few words at a time (the page only: the whole text
+ * is here already). The full copy lies underneath, unseen, so it holds the height and a screen
+ * reader gets it once; the growing copy on top is hidden from it. A click shows everything. */
+export function Arriving({ text, id, at }: { text: string; id: object; at: number }) {
+  const [share, setShare] = useState(() =>
+    typed.has(id) || Date.now() - at > 1000 || matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0,
+  );
+  const done = share >= 1;
+  useEffect(() => {
+    typed.add(id);
+    if (done) return;
+    const from = Date.now();
+    const ms = Math.min(TYPING_MS, text.length * 15);
+    const timer = setInterval(() => setShare((s) => Math.max(s, (Date.now() - from) / ms)), 30);
+    return () => clearInterval(timer);
+  }, [id, text, done]);
+  const words = text.split(/(?<=\s)/);
+  return (
+    <div className={done ? undefined : "typing"} onClick={() => setShare(1)}>
+      <RichText text={text} />
+      {!done && (
+        <div className="typing-top" aria-hidden="true">
+          <RichText text={words.slice(0, Math.ceil(words.length * share)).join("")} />
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function RichText({ text }: { text: string }) {
   const lines = text.split("\n");

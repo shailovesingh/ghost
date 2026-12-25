@@ -219,6 +219,7 @@ def test_the_models_words_are_formatted_but_never_links_images_or_ghosts_own_rec
     page.keyboard.press("Enter")  # the keyboard starts it too
     claim = page.locator(".claim")
     claim.wait_for()
+    page.locator(".typing-top").wait_for(state="detached")  # the typing effect is over
     assert claim.locator("strong").inner_text() == "bold"
     assert claim.locator("li").all_inner_texts() == ["one", "two"]
     assert claim.locator("pre.code").inner_text() == "x = 1"
@@ -227,6 +228,27 @@ def test_the_models_words_are_formatted_but_never_links_images_or_ghosts_own_rec
     assert "<b>tag</b>" in claim.inner_text() and "Note: Ghost checked" in claim.inner_text()
     assert "Ghost did not check them" in claim.inner_text()
     assert page.locator("a, img, b").count() == 0 and page.locator("p.note").count() == 0
+    page.close()
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_a_new_answer_is_typed_out_and_ends_whole(chromium, live, motion):
+    words = " ".join(f"w{n}" for n in range(300))
+    live.llm.script = [reply(finish("done", words))]
+    page = chromium.new_page(reduced_motion=motion)
+    page.goto(live.url)
+    # what was ever on top, seen from inside the page: no race with the 1.5 s
+    page.evaluate(
+        """() => new MutationObserver(() => {
+             if (document.querySelector('.typing-top')) window.__typed = true;
+           }).observe(document.body, {childList: true, subtree: true})"""
+    )
+    page.get_by_label("What should Ghost do?").fill("say something")
+    page.keyboard.press("Enter")
+    page.get_by_text("Ghost did not check them").wait_for()
+    page.locator(".typing-top").wait_for(state="detached")
+    assert page.locator(".claim .rich").inner_text() == words
+    assert page.evaluate("window.__typed === true") == (motion == "no-preference")
     page.close()
 
 

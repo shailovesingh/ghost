@@ -19,6 +19,7 @@ from ghost.agent.messages import agent_tool_names
 from ghost.agent.record import Limits
 from ghost.agent.store import TaskStore
 from ghost.executor import CancelToken, Executor
+from ghost.security.approval import visible
 
 URL, MODEL = "https://api.example/v1", "m-1"
 
@@ -196,6 +197,18 @@ def test_the_loop_in_the_box_makes_the_same_choices_as_in_the_process(tmp_path):
 
     assert [norm(m, local) for m in m1.seen] == [norm(m, boxed) for m in m2.seen]
     assert m1.tools_seen == m2.tools_seen
+
+
+@pytest.mark.parametrize("boxed", [False, True], ids=["local", "boxed"])
+def test_unicode_spaces_in_the_summary_become_plain_spaces(tmp_path, boxed):
+    env = make(tmp_path, "env")
+    llm = FakeLLM(reply(finish(summary="112.5\u202fGB free\u00a0on C:")))
+    if boxed:
+        r = run_boxed(env, llm, "t")
+    else:
+        r = run_task("t", llm, env.executor, env.registry, out=io.StringIO())
+    assert r.summary == "112.5 GB free on C:"  # page, report, history and follow-up get this
+    assert visible("a\u202fb") == "a\\u202fb"  # prompts and arguments still show the code
 
 
 # --- a task that is stopped and resumed ------------------------------------------------------

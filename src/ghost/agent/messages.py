@@ -173,7 +173,8 @@ class FinishArgs(BaseModel):
 
 _FINISH_DESCRIPTION = (
     "End the task. outcome: done, failed (you could not do it) or needs_user (the user must do "
-    "something). summary: a short honest account. evidence: the audit_id numbers of the "
+    "something). summary: honest Markdown answer; several facts: one sentence, then a list, "
+    "**bold** values; no tables. evidence: the audit_id numbers of the "
     "successful tool results that prove what you did (leave empty only for a task that asks "
     "nothing to be done or checked)."
 )
@@ -182,13 +183,14 @@ _FINISH_DESCRIPTION = (
 def _trimmed(schema: Any) -> Any:
     """Drop what costs tokens in every request and tells the model nothing: Pydantic's `title` keys
     (the property names again) and `additionalProperties: false` (the arguments are validated by
-    the model class, which forbids extra ones, whatever the request says)."""
+    the model class, which forbids extra ones, whatever the request says). A tool without
+    arguments keeps it: there the model sometimes invents one, such as `{"": {}}` (A228)."""
     if isinstance(schema, dict):
         return {
             k: _trimmed(v)
             for k, v in schema.items()
             if not (k == "title" and isinstance(v, str))
-            and not (k == "additionalProperties" and v is False)
+            and not (k == "additionalProperties" and v is False and schema.get("properties") != {})
         }
     return [_trimmed(v) for v in schema] if isinstance(schema, list) else schema
 

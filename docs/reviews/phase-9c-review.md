@@ -265,3 +265,51 @@ An extra round, for one finding from the acceptance run. Reviewed: the uncommitt
 ### Later (not a finding)
 
 - One token is left under the limit of 250. Each service that Part B adds costs about 5 to 8 more. Plan that there: name only the connected services in the measurement that counts, or agree on a new limit. Do not take security wording out one sentence at a time.
+
+## Fixes from the owner's use, and the typing effect (2026-12-25)
+
+Reviewed: the uncommitted diff on `phase-9c` after the merge of Part A. Part B has not started.
+
+**Verdict: APPROVED.** A226-A228 are fixed, and the typing effect is safe. One new MINOR (documents) and one NIT (tests).
+
+### Status
+
+| ID | Finding | Status | Checked by |
+|---|---|---|---|
+| A226 | the answer was one dense paragraph, although the page can show lists | fixed in the prompt; **the real model has not been measured with this wording** | read |
+| A227 | a narrow no-break space in the answer was shown as `\u202f` | fixed | see below |
+| A228 | the model gave `sys.info` an invented argument, `{"": {}}` | fixed | the schemas of all tools: `additionalProperties: false` is there exactly where a tool has no arguments. The argument class still refuses extra ones everywhere |
+
+### What I checked
+
+- **The summary's path.** The change sits at the end of a task in the host, for both ways. It replaces one character by one, so the length limits (2,000 for the tool, 4,000 for the box) hold. The category it replaces has 17 characters, all of them spaces. Bidi and zero-width characters, the soft hyphen and escape sequences stay as they were and are still shown as codes in the report. The rule that decides whether the history keeps a summary (A130) does not look at the text and is unchanged; the follow-up record gets the same cleaned text through `printable`. Approvals, paths and arguments are not touched.
+- **D61.** The growing copy goes through the same `RichText`. In a real Chromium, an answer with an `<img>`, a link and an image in Markdown gave no `img`, no `a`, no `style` attribute, and no page or CSP error.
+- **What moves.** Only the model's answer. Its label "The AI model's own words. Ghost did not check them." is visible from the first moment; approvals, warnings, notes and Ghost's record are outside.
+- **When.** Checked in Chromium: a click shows everything; coming back to an older answer does not replay it; leaving in the middle clears the timer, and coming back shows it whole. A reconnected page does not get old results at all. Reduced motion shows it whole at once.
+- **Screen reader.** The accessibility tree holds the whole answer once, also during the effect; the growing copy is hidden from it. Not tried with a real screen reader.
+- **Build.** `static/` equals a fresh build (`test_ui_source`, run, not skipped).
+- **Token tests.** Not changed. The full-load case measures 4,999 of 5,000 with the longest addresses and 4,976 with ordinary ones.
+
+### Verification
+
+- `ruff check .`: "All checks passed!"; `ruff format --check .`: "203 files already formatted".
+- `test_ui_source`, `test_agent_messages`, `test_box_host`, `test_mcp`, `test_web_search`, `test_follow_up`: 310 passed. `-m ui`: 24 passed.
+- Not repeated: the full default suite, `-m sandbox`.
+
+### A229 [MINOR] The changes are not in the documents
+- Where: `docs/PROJECT_BRAIN.md`, D61 in `docs/DECISIONS.md`, `docs/LEARNING_GUIDE.md`
+- Problem: only the test counts were updated. A226-A228 and the typing effect are nowhere, also not that the effect is only visual (the answer is complete when it appears, so this is **not** streaming), and not that the real model was not measured with the final wording of A226.
+- Recommendation: one log entry, one sentence at D61, one in the LEARNING_GUIDE.
+- Why it matters: the owner asked for streaming and got something that looks like it. In an interview the difference will be asked: Ghost checks the whole answer before it shows it.
+
+### A230 [NIT] Three promises of the effect have no test
+- "A click shows everything", "an older answer is not replayed" and "a task that is left in the middle" hold today, but only in my own script. One `-m ui` test can cover all three.
+
+### Room for Part B
+
+The limit test has 1 token left with the longest addresses. I tried it with three more services in the prompt (Notion, Todoist, Atlassian: 15 tokens more):
+
+- **Nothing breaks for the owner:** the request still fits, because Ghost then drops the oldest search address. With ordinary addresses all ten stay (4,991). With 300-character addresses 5 stay instead of 6, so the test fails, rightly.
+- **Take the room from repeated data, not from rules.** A shrunk search result still repeats the query, which is already in the call right before it, and carries an empty `"extract": ""` per hit. Without these two, 7 of 10 of the longest addresses stay **with** the three new services (4,926), which is better than today. The change belongs in `_fit_search`, with the test's demand raised from 6 to 7.
+- **The 250-token limit** for the service rule is a second, separate limit with one token left. The names of the owner's services are data and grow with the list. Measure the rule and the two tools without the names against a fixed limit, and let the full-load test, which counts everything, judge the names. This is a change of what the approved plan (section 9) says, so it belongs in the Part B plan for the owner's approval.
+- Do not remove security wording for space.

@@ -135,7 +135,7 @@ Port the rules from AgentForge's `oauth/discovery.py`, `registration.py` and `fl
 
 One rule of about 60 words plus the two tools: at most **250 tokens**, measured and written down. The full-load test (`test_two_of_the_largest_results_fit_one_request_with_everything_on`) is already tight and gets the services added. If it no longer fits, other wording is shortened. No security rule is dropped and no test loosened; if that is not enough, the developer reports it.
 
-**Part B:** Part A is at 249 of the 250. The limit stays. The prompt shows the full name only where it says more than the id (`learn (Microsoft Learn)`, `atlassian (Jira, Confluence)`), not `github (GitHub)`. The orchestrator repeats the A224 measurement with the real model.
+**Part B:** Part A is at 249 of the 250. The limit stays. The prompt shows the full name only where it says more than the id (`learn (Microsoft Learn)`, `atlassian (Jira, Confluence)`), not `github (GitHub)`. The orchestrator repeats the A224 measurement with the real model. The full-load request is at 4,999 of 5,000 tokens: room comes from repeated data, not from security wording. `_fit_search` leaves out the query, which the call already holds, and empty extracts; the test then demands 7 kept addresses instead of 6 (the architect's trial: 4,926 tokens).
 
 ## 10. Known limits (to document)
 
