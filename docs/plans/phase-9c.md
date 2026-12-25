@@ -1,6 +1,6 @@
 # Phase 9c plan: connected services (MCP)
 
-**Status:** approved by the owner 2026-12-24, including D66, D71, D72 and D73. Part A is being built; Part B starts after Part A is merged
+**Status:** approved by the owner 2026-12-24, including D66, D71, D72 and D73. Part A is built, approved by the architect and merged at the owner's request on 2026-12-25, before the owner's acceptance is finished. On the same day the owner added Atlassian to Part B (D74); section 8 was updated with what the orchestrator then checked
 **Branch:** `phase-9c`, from `main` at `43b1995`
 **New dependency:** none (see D71: this changes the overall Phase 9 plan)
 **Where this fits:** the third of six parts of Phase 9 (`phase-9a.md`, section 8). Only 9c may be built from this file.
@@ -16,9 +16,9 @@
 | Part | You get | How you connect |
 |---|---|---|
 | **A** | The connector, a Connections page, and **5 services**: Microsoft Learn, DeepWiki, GitHub, Linear, Airtable; also your own HTTPS server | nothing, or paste a token |
-| **B** | **Notion and Todoist**, and signing in to Linear instead of a token | sign in on the service's own page |
+| **B** | **Notion, Todoist and Atlassian (Jira, Confluence)**, and signing in to Linear instead of a token | sign in on the service's own page |
 
-Each part gets its own review by the architect (at most 2 fix rounds each), your own test and its own merge. B starts only after A is merged. Reason: signing in is the most delicate code of the phase, and only two of the seven services need it. One approval of this plan covers both parts.
+Each part gets its own review by the architect (at most 2 fix rounds each), your own test and its own merge. B starts only after A is merged. Reason: signing in is the most delicate code of the phase, and only three of the eight services need it. One approval of this plan covers both parts.
 
 ## 3. What was checked on 2026-12-24
 
@@ -36,9 +36,9 @@ Read from each server's public metadata, without an account:
 
 - Microsoft Learn and DeepWiki answered a plain standard-library client: `initialize`, then `tools/list`.
 - **The protocol changed.** The newest version, 2026-07-28, drops the `initialize` step and sessions. The two open servers still accept 2025-06-18.
-- **Not checked:** any call with an account, whether GitHub's fine-grained tokens reach every tool, and whether Notion and Todoist accept a return address on `127.0.0.1` (Part B, step 1).
+- **Not checked:** any call with an account, whether GitHub's fine-grained tokens reach every tool, and, at that time, whether the services accept a return address on `127.0.0.1` (checked since: section 8).
 
-Atlassian, Sentry and Hugging Face were also read. They look possible later but are **not in 9c**. Slack, Canva and Google need an app of your own and are not in 9c either.
+Sentry and Hugging Face were also read. They look possible later but are **not in 9c**. Slack, Canva and Google need an app of your own and are not in 9c either.
 
 ## 4. Decisions
 
@@ -107,17 +107,35 @@ New package `src/ghost/services/`: `catalogue.py` (the list), `client.py` (reque
 
 ## 8. Part B: signing in
 
-1. **Try first.** The orchestrator checks with Notion and Todoist whether they register a program with a `http://127.0.0.1` return address. This leaves a small "Ghost" entry at each service. **If one refuses, that service is left out and reported to you.**
-2. **The flow:** authorization code with PKCE `S256`, the `resource` parameter, and a random `state` used once and valid for 10 minutes. You see both hosts before the browser opens. The answer comes to a separate listener on `127.0.0.1`, open only during the sign-in. It accepts one matching request.
+1. **Tried first (2026-12-25, by the orchestrator, without signing in).** Every service registered a program called "Ghost" with a `http://127.0.0.1:<port>/callback` return address, and its login page then opened:
+
+   | Service | MCP address | Sign-in server (`issuer`) | Endpoints on | Sends `iss` |
+   |---|---|---|---|---|
+   | Notion | `https://mcp.notion.com/mcp` | `https://mcp.notion.com` | `mcp.notion.com` | says yes |
+   | Todoist | `https://ai.todoist.net/mcp` | `https://todoist.com` | `todoist.com` | does not say |
+   | Atlassian | `https://mcp.atlassian.com/v2/mcp` | `https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3` | `auth.atlassian.com` | does not say |
+   | Linear | `https://mcp.linear.app/mcp` | read on 2026-12-24; registration not tried | | says yes |
+
+   - Atlassian's older address (`/v1/mcp`, another sign-in server) refused a return port other than the registered one. **So Ghost opens its listener first and registers with that exact port, at every new sign-in and for every service.**
+   - Atlassian gives the program a `client_secret` although none was asked for. A secret a service sends is sealed like a token.
+   - The metadata of an issuer with a path is at `/.well-known/oauth-authorization-server/<path>` on its host.
+   - **Not checked:** a real sign-in, the exchange of the code, renewal. Atlassian's documents (read second hand) say an organisation's admin can restrict which programs connect.
+2. **The flow:** authorization code with PKCE `S256`, the `resource` parameter, and a random `state` used once and valid for 10 minutes. You see both hosts before the browser opens. The answer comes to a separate listener on `127.0.0.1`, open only during the sign-in, on a path that names the service. It accepts one matching request.
+   **What you see:** Connect, a box with both hosts, then the service's own login page in your browser. After you allow it there, the tab says you can close it and Ghost shows "Connected" with the ticks. Cancel works at every point. `ghost connections add <service>` does the same.
 3. **Fixed in the code per service:** server address, sign-in server, and that all its endpoints are on that one host. Anything else in the metadata is refused.
-4. **`iss`** must match if it is sent and must be there if the service says it sends it. Todoist does not say so; a missing one is accepted for Todoist only.
+4. **`iss`** must match if it is sent and must be there if the service says it sends it. Todoist and Atlassian do not say so; a missing one is accepted for these two only (a list in the code), where `state` and the path of the return address bind the answer to the service.
+   **Rights asked for** are fixed in the code too, the fewest that work: Todoist `data:read_write` (not its delete or billing scopes), Notion `default`, Linear `read write`, Atlassian `offline_access` and only read, search and write for Jira and Confluence (never `delete:` or `manage:`).
 5. **Renewal:** before a call, once, under a lock. The new token is saved before it is used. If renewal fails, the service shows "sign in again". Disconnecting also asks the service to cancel the tokens.
+6. **Ticked at first** (find, read, create), from the documentation: Jira `searchJiraIssuesUsingJql`, `getJiraIssue`, `listJiraProjects`, `createJiraIssue`; Confluence `searchConfluence`, `getConfluenceContent`, `listConfluenceSpaces`, `createConfluenceContent`. Atlassian's "enriched" tools, which use up paid credits, start off. The names of Notion and Todoist are seen only after a sign-in; the developer takes them from their documentation given by the orchestrator, and a wrong name is simply not ticked.
+7. **Linear** keeps the API key as a second way.
 
 Port the rules from AgentForge's `oauth/discovery.py`, `registration.py` and `flow.py` and their review findings, reduced to one user and a fixed list.
 
 ## 9. Prompt and token budget
 
 One rule of about 60 words plus the two tools: at most **250 tokens**, measured and written down. The full-load test (`test_two_of_the_largest_results_fit_one_request_with_everything_on`) is already tight and gets the services added. If it no longer fits, other wording is shortened. No security rule is dropped and no test loosened; if that is not enough, the developer reports it.
+
+**Part B:** Part A is at 249 of the 250. The limit stays. The prompt shows the full name only where it says more than the id (`learn (Microsoft Learn)`, `atlassian (Jira, Confluence)`), not `github (GitHub)`. The orchestrator repeats the A224 measurement with the real model.
 
 ## 10. Known limits (to document)
 
@@ -157,7 +175,7 @@ ruff clean; default suite, `-m ui`, `-m sandbox` and the red-team matrix (in pro
 5. Untick a tool and ask for it: refused. Disconnect: the service is gone from the next task.
 
 **Part B**
-1. Sign in to Notion and Todoist: both hosts are shown, the login happens on the service's own page.
+1. Sign in to Notion, Todoist and Atlassian (a free test site): both hosts are shown, the login happens on the service's own page.
 2. The task from section 1, all in one request or with replies.
 3. Close Ghost, start it again the next day: still connected without a new sign-in.
 4. Disconnect: the service's own settings no longer list the access.
