@@ -1,6 +1,6 @@
 # Phase 9e plan: read documents, delete to the Recycle Bin, undo
 
-**Status:** approved by the owner 2026-12-25, including D80, D81 and D82; starts once Phase 9d is merged
+**Status:** approved by the owner 2026-12-25, including D80, D81 and D82. Step 1 (the two safety tests) is done: both GO WITH CONDITIONS (`phase-9e-spike.md`); section 10 holds the conditions
 **Branch:** `phase-9e`, from `main` after Phase 9d is merged
 **New dependency:** `pypdf` (one package, BSD licence, nothing else comes with it)
 
@@ -86,3 +86,29 @@ New: `src/ghost/reader.py` (runs in the box), `src/ghost/tools/trash.py` or a pa
 Writing PDF, Word or Excel; scans (text recognition); pictures inside documents; `.doc`, `.xls`, `.odt`, PowerPoint; deleting folders or many files with one yes; emptying the bin; Linux (Phase 1c).
 
 **Known limit:** on Groq's free plan a long document must be read in many small parts, so questions about one place in it work better than "summarise these 60 pages".
+
+## 10. Conditions from the safety tests (2026-12-25)
+
+They make the plan stricter and change none of D80-D82. Evidence: `phase-9e-spike.md`.
+
+**Deleting (A277, A278).** Windows deletes a file larger than the bin for good and reports success. So:
+
+1. The delete runs in a helper process on a hidden desktop, with a time limit and the flag that makes Windows ask first. If Windows asks, the helper is ended and the delete is refused.
+2. The helper also refuses when Windows does not mean to use the bin.
+3. Refused before the question: a drive that is not fixed or has no bin, a bin switched off by setting or policy or without a known size, a file that together with what the bin already holds is over that size, a path of 260 characters or more, a file that is only in the cloud.
+4. Success is reported only if the item is found in the bin with the right original path. If Windows reports success and the item is not there, Ghost says that the file was deleted for good.
+5. Python's own `ctypes`, no new package.
+
+**Reading (A279, A280).**
+
+1. The reader box has its own AppContainer profile, and its memory limit is set before it starts.
+2. The host writes the document and drains the error output on threads, counts the text while reading it, and ends the box at the limits.
+3. XML is read as a stream with a limit for each part.
+4. An encrypted PDF that `pypdf` cannot open gets its own clear answer. `cryptography` is not added.
+5. For a text over 1 MB the length is given as "at least".
+
+**One box can open another (A279, also in what is built since 8b).** Two boxes of the same profile that run at the same time can read and write each other's memory. Fixed first in this phase: every box is started with access rights on its process and thread for the owner and the system only. A test shows the hole without them and that it is closed with them. If that does not hold, the developer stops and reports.
+
+**Small flaw (A281).** The agent box sometimes ends with "Fatal Python error: _enter_buffered_busy" in its log, after the task's work is done. Fixed in this phase.
+
+**Undo of a delete** can fail, because Windows or the owner may have emptied the bin. The page says so.
