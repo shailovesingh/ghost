@@ -1,6 +1,6 @@
 # Demo website plan: Ghost in the browser, from recordings
 
-**Status:** waiting for the owner's approval, including D75
+**Status:** approved by the owner 2026-12-25, including D75
 **Branch:** `demo-site`, from `main` at `993f382`
 **New packages:** none. **New service:** Vercel (free Hobby plan), used only to serve files
 **Where this fits:** between Phase 9c and 9d. Only what is in this file may be built from it.
