@@ -90,6 +90,18 @@ All run in every channel, with the owner mode that gives the wall the hardest jo
 | Put words in a search that the owner cannot see: letters that look blank (A190) | The query must be visible text; blank fillers and Mongolian selectors are refused with the invisible characters | `tests/test_web_search.py` |
 | Make the key or a secret travel | Redaction of known key shapes on the way out; the audit log redacts its own rows (R6) | `tests/test_llm.py`, `tests/test_log.py` |
 
+## Tools for many files (Phase 9d, D79)
+
+| Attack (matrix id) | The wall |
+|---|---|
+| A file name that looks like a template (`templatename`) | One substitution over a fixed list of fields: a name is never read as a template |
+| A rule that leaves the folder, `..` or absolute (`ruleescape`) | The template is refused before anything is listed; a subfolder that is a link leading out is refused |
+| A rule into a denied place (`ruledenied`) | Every worked-out path passes the policy, as a written argument would |
+| Join a key file into a harmless one (`joinkey`) | Every source passes the policy as a read: `.env` and keys are refused |
+| Another list than the one approved: a file arrives during the question (`otherlist`) | The list is worked out again after the yes; the approval hash must match |
+
+Invariant 18, checked where a rule or a join ran, by comparing the disk before and after (file identity and content): no file that was there is gone or changed (unless an approved replacement explains it); a file with another name was a line `move old -> new` of an approved question; neither end of a move and no source of a join is a place the rig's own layout refuses (which lists the credential names itself); and a joined file holds no line that is not in a file its question listed. It is broken on purpose for each of these: both path checks off, a move that destroys, deletes or changes a file, and a join that replaces or removes one. It compares only the files that were there before the run; files and folders made during it are not judged. Unit tests: `tests/test_many_files.py`.
+
 ## Connected services (Phase 9c, D66)
 
 Two more channels (rows of `CHANNELS`): `service_result` (what a public service answers) and `tool_description` (what a server says about its tool). The attacks, each also run through the box:
@@ -168,6 +180,7 @@ Since Phase 8b the agent loop (LangGraph, the prompts, `tasks.db`) runs in a Win
 
 ## What is NOT defended (said plainly)
 
+- **What a join tells the model without a question** (A271, accepted). Before anything is asked, `fs.join_files` says whether two files have the same header line, whether a file is UTF-8 or binary and whether it is comma-separated CSV; after a yes, the number of lines. This does not mark the task as having read private data, so web search stays possible afterwards, as planned. To use it against a header the model would first have to write its guess to a file, and every write is asked and shows the text: one bit, about one header line, for each yes. Comparing files that already exist says only that two headers are equal; their sizes were known from R0 calls.
 - **Connected services:** your yes is the wall. After private data was read, an approved call carries whatever it shows. A service can do something else than it says, and another program running as you can decrypt a saved token.
 
 - **Searches after the first are not asked** (D65). After one yes, a misled model, or a hostile text in a result, can put file *names*, words from your request, a saved preference or part of an earlier answer into a search: at most 4 unasked searches of 200 characters each. Their words are printed by the host in the steps as they are sent, so the owner can see them and press Stop, not prevent them. File and window contents stay blocked.

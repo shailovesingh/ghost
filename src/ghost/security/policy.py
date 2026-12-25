@@ -1,6 +1,7 @@
 """The policy engine: a pure function from (tool, args, context) to a decision.
 
-No LLM, no prompts, no I/O beyond path resolution. This is the part that must hold even if
+No LLM, no prompts, no I/O beyond path resolution (and, for a tool given a rule, the folder
+listing its `expand` makes: names and file times only). This is the part that must hold even if
 the model is fully hijacked, so it stays small and table-testable.
 """
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel
 from ghost.security.browser import WebDenied, current_page, resolve_web, tool_denial
 from ghost.security.desktop import TargetDenied, resolve_target
 from ghost.security.mcp import McpDenied, resolve_call
-from ghost.security.paths import PathDenied
+from ghost.security.paths import PathDenied, many_paths
 from ghost.tools.base import (
     MCP_CALL,
     WEB_SEARCH,
@@ -127,12 +128,25 @@ def decide(tool: Tool | None, args: BaseModel | None, ctx: ToolContext) -> Decis
         return _decide_search(ctx, agent)
 
     paths: dict[str, str] = {}
-    for loc, mode, raw in iter_path_args(args):
-        try:
-            resolved = ctx.resolve(raw, move_source=mode == "move_src", write=mode != "read")
-        except PathDenied as e:
-            return Decision(Verdict.DENY, f"{loc}: {e.reason}")
-        paths[loc] = str(resolved)
+    with many_paths():
+        for loc, mode, raw in iter_path_args(args):
+            try:
+                resolved = ctx.resolve(raw, move_source=mode == "move_src", write=mode != "read")
+            except PathDenied as e:
+                return Decision(Verdict.DENY, f"{loc}: {e.reason}")
+            paths[loc] = str(resolved)
+        # D79: the paths a rule gives pass the same check as the ones written in the arguments
+        if tool.expand is not None:
+            plan, facts = tool.expand(args, ctx, paths)
+            for loc, mode, raw in iter_path_args(plan, "plan."):
+                try:
+                    resolved = ctx.resolve(
+                        raw, move_source=mode == "move_src", write=mode != "read"
+                    )
+                except PathDenied as e:
+                    return Decision(Verdict.DENY, f"{raw!r}: {e.reason}")
+                paths[loc] = str(resolved)
+            paths |= facts
     for loc, marker, ref in iter_target_args(args):
         try:
             paths[loc] = resolve_target(

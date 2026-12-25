@@ -394,6 +394,12 @@ Windows groups what you see into **sessions**, **window stations** (each with it
 
 ---
 
+### 2.73 A rule instead of a list *(built: 9d, D79)*
+When a model has to write a list of 100 paths, it spends tokens and can get one wrong unnoticed. If it writes a rule and ordinary code works out the list, the request stays short and the list comes from the real folder. The security work moves with it: the paths no longer appear in the arguments, so the code that works them out has to hand them to the policy (`Tool.expand`), and the approval has to be bound to the worked-out list, not to the rule. The same idea appears in database "dry run, then apply" and in infrastructure "plan, then apply".
+
+### 2.74 A template is not a format string *(built: 9d)*
+Python's `str.format` can read attributes (`{x.__class__}`) and takes format options. A template from an untrusted model is filled with one `re.sub` over a fixed list of field names instead, and `re.sub` with a function never looks at what it inserted again, so a file called `{date}.txt` stays a name.
+
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
 
 ### `pyproject.toml`
@@ -694,6 +700,16 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 | `ui/demo/public/vercel.json` | Security headers | `default-src 'none'`, own script and style only, `connect-src 'none'`, no framing |
 | `tools/demo/record.py` | Makes a recording | Runs the real `ghost ui` with an empty data folder and overrides every setting but the keys (a variable wins over `.env`); takes each answer from a person (keys typed earlier are thrown away); refuses a broken-off run (its report can quote a provider's error, with your account id); runs the content check before writing. Looking for this machine's exact secrets is stronger than guessing their shape |
 | `tests/test_demo_record.py`, `test_demo_site.py`, `demo_fixtures.py` | Proof | One planted example per content rule; the built site in Chromium with the real headers; recordings in tests are hand-written and never shipped |
+
+### Phase 9d: tools for many files *(built: D78, D79)*
+
+| File | Why it exists | How it works, and the trade-off |
+|---|---|---|
+| `src/ghost/tools/many_files.py` | Rename, sort or join many files with one question | `expand` lists the files directly in the folder (links and hidden or system files are left out and counted), fills the template and refuses clashes, existing targets, case-only changes and a changed ending. `describe` writes one line per folder and move from the policy's resolved paths. The tool reads its pairs from `ctx.decided` and checks each against `ctx.approved`. No swaps or chains: simpler to prove that nothing is overwritten |
+| `security/policy.py`, `tools/base.py` (`Tool.expand`) | Worked-out paths must pass the same policy | A loop over the plan's `FsPath` fields, the same as for arguments |
+| `security/paths.py` (`many_paths`) | A path check spent most of its time resolving about 20 protected places | Inside one batch they are resolved once; the checked path never is |
+| `tools/filesystem.py` (`fs.find_files`) | "Which files are the biggest?" | Collects every match, then sorts and cuts; `complete: false` if it was stopped. Hits are judged by name (`paths.listed_entries`: the folder is checked once), and only what is returned gets the full check, so 10,000 files take about 0.3 s (with a full check each it was 8 to 14 s) |
+| `tests/test_many_files.py`, red-team rows, invariant 18 | Proof | Invariant 18 compares the disk before and after by file identity, without Ghost's code |
 
 ## Part 4: Decisions and trade-offs (be ready to defend these)
 
@@ -1046,6 +1062,21 @@ A: Other programs can watch addresses or listen locally. With PKCE, a code is wo
 
 **Q: Your agent works on your own computer. How can there be a live demo of it?** *(built and published)*
 There is no live one, and the page says so. It is Ghost's real page, byte for byte the same source, with its WebSocket replaced by a player of recorded server messages. Visitors approve or reject, but only the recorded answer continues: for the other one the demo says in its own words that the recording ends there, so it never shows something that did not happen. It is static files with `connect-src 'none'`, so it cannot send anything anywhere. The recordings are made with made-up data and an empty data folder, checked for user paths, addresses and key shapes, and read by a person before publishing.
+
+**Q: The model gives a rule and your code makes the list. Where is the approval?** *(built: 9d)*
+A: On the list. Every worked-out move is a line of the question, the hash covers the lines, and after the yes the list is worked out again: if the folder changed, the hash differs and nothing happens. The tool then uses the paths of that second decision, so there is no third listing that nobody compared.
+
+**Q: Why not give the agent a shell for this?** *(decided: D78)*
+A: I tried to box one first and measured what it could still do: read environment variables, start some Windows services. Two small tools cover the real requests, and their whole behaviour fits in one question.
+
+**Q: What can still go wrong between the check and the move?** *(built)*
+A: The same as for one move: something with your rights changing a folder in that instant. On Windows each move holds a handle on the file and asks where it landed, and `os.rename` never replaces an existing file.
+
+**Q: Your search got 200 times slower when it had to count everything. What did you do?** *(built: 9d, A266)*
+A: A path check resolves the path and about 20 protected places. For a file that is not a link, in a folder already checked, only its name can add a reason to refuse. So the folder is checked once and each hit by name, with the same name rules in one place; what is actually returned still gets the full check. A test builds every kind of hidden file and compares the two answers.
+
+**Q: How did you find that your safety checker was too weak?** *(built: 9d, A265)*
+A: The reviewer switched the walls off and made the tool destroy files, and the checker stayed green or crashed. A checker is only worth what it catches when something is broken, so each of those is now a test that breaks the wall on purpose.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
 

@@ -616,9 +616,8 @@ class _Run:
                 error=row["error"],
                 verified=None if row["verified"] is None else bool(row["verified"]),
                 audit_id=row["id"],
-                denied_by=("user" if row["approved"] == 0 else "policy")
-                if done == "denied"
-                else None,
+                # the owner's own "no" is `kind == "denied"`, above (A275)
+                denied_by="policy" if done == "denied" else None,
                 data={"note": _LOST_RESULT},
             )
         if behind:

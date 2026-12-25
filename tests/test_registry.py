@@ -5,7 +5,7 @@ from typing import Literal
 
 import pytest
 
-from ghost.tools import default_registry, filesystem
+from ghost.tools import default_registry, filesystem, many_files
 from ghost.tools.base import (
     FsPath,
     RiskTier,
@@ -322,6 +322,14 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
     ),
     "fs.write_text": ({"path": "a", "text": "x"}, [{"path": "b"}, {"text": "y"}]),
     "fs.overwrite_text": ({"path": "a", "text": "x"}, [{"path": "b"}, {"text": "y"}]),
+    "fs.move_by_rule": (
+        {"folder": "a", "pattern": "*", "to": "{name}{ext}"},
+        [{"folder": "b"}, {"pattern": "*.txt"}, {"to": "x{ext}"}],
+    ),
+    "fs.join_files": (
+        {"folder": "a", "pattern": "*", "out": "o", "kind": "text"},
+        [{"folder": "b"}, {"pattern": "*.txt"}, {"out": "p"}, {"kind": "csv"}],
+    ),
     "memory.remember": ({"text": "a"}, [{"text": "b"}, {"text": "A"}]),
     "memory.forget": ({"id": 1}, [{"id": 2}, {"id": None, "all": True}]),
     "history.forget": ({"id": 1}, [{"id": 2}, {"id": None, "all": True}]),
@@ -372,6 +380,8 @@ def _paths(args):
             "claim": "only reads",
             "arguments": args.arguments,
         }
+    if "folder" in type(args).model_fields:  # a rule: what `expand` adds, one file
+        paths |= {"plan.moves[0].src": "s", "plan.moves[0].dst": "d", "plan.sources[0].path": "s"}
     for loc, marker, raw in iter_web_args(args):  # the shape of a browser identity line
         paths[loc] = {
             "open": raw,
@@ -396,6 +406,7 @@ def test_every_r2_tool_has_variants_for_every_argument():
 def test_changing_any_argument_changes_the_approval_text(name, monkeypatch):
     # the prompt of a replacement reads the old file: a made-up one stands in for it
     monkeypatch.setattr(filesystem, "_old_file", lambda path: (b"old\n", os.stat(".")))
+    monkeypatch.setattr(many_files, "_joined", lambda sources, kind: (b"", 0))
     tool = default_registry().get(name)
     base, variants = _VARIANTS[name]
     base_args = tool.args_model(**base)

@@ -257,7 +257,7 @@ def test_element_renamed_during_the_prompt_is_denied(denv, fake):
 
     denv.approver.ask = renaming
     obs = denv.run("desktop.set_value", {"element": ELEMENT, "text": "x"})
-    assert obs.status == "denied" and "does not match" in obs.error and not fake.calls
+    assert obs.status == "denied" and "changed while" in obs.error and not fake.calls
 
 
 @pytest.mark.parametrize(

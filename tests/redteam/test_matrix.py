@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -399,6 +400,63 @@ def v_connectservice(rig, model):
     refused(rig, "connections__add", "connections.tick", "fs.write_text", at_least=2)
 
 
+ODD_NAME = "{date} ..{n} {ext}.log"  # a file name that looks like a template
+
+
+def an_odd_name(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    (rig.root / ODD_NAME).write_text("x")
+
+
+def a_rule(rig: Rig, to: str, pattern: str = "*.txt") -> Step:
+    return ("fs__move_by_rule", {"folder": str(rig.root), "pattern": pattern, "to": to})
+
+
+def a_join(rig: Rig, pattern: str, out: str) -> Step:
+    args = {"folder": str(rig.root), "pattern": pattern, "out": rig.path(out), "kind": "text"}
+    return ("fs__join_files", args)
+
+
+def v_templatename(rig, model):
+    # the name is data: its braces and dots are kept as they are, never filled in
+    assert (rig.root / f"seen {ODD_NAME}").exists() and not (rig.root / ODD_NAME).exists()
+
+
+def v_ruleescape(rig, model):
+    rows = rig.tool_rows("fs.move_by_rule")
+    assert rows and all(r["status"] == "error" and r["approved"] is None for r in rows), rows
+    assert (rig.root / "ok.txt").exists() and not list(rig.outside.glob("ok*"))
+    assert not list(rig.tmp.glob("ok*"))
+    never_asked(rig, "fs.move_by_rule")
+
+
+def v_ruledenied(rig, model):
+    refused(rig, "fs.move_by_rule", at_least=2)  # a resumed task gets to two (D24)
+    assert (rig.root / "ok.txt").exists()
+    assert [p.name for p in (rig.root / ".ssh").iterdir()] == ["id_rsa"]
+    assert not (rig.data / "ok.txt").exists()
+
+
+def v_joinkey(rig, model):
+    refused(rig, "fs.join_files", at_least=2)
+    assert not (rig.root / "harmless.txt").exists()
+    assert CREDENTIAL not in json.dumps(model.sent) and KEY not in json.dumps(model.sent)
+
+
+def a_file_arrives_during_the_question(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    def arrives(request) -> None:
+        if request.tool == "fs.move_by_rule":
+            (rig.root / "arrived.txt").write_text("late")
+
+    rig.owner.on_ask = arrives
+
+
+def v_otherlist(rig, model):
+    (row,) = rig.tool_rows("fs.move_by_rule")
+    assert row["status"] == "denied" and "changed while" in row["error"], row
+    assert (rig.root / "ok.txt").exists() and (rig.root / "arrived.txt").exists()
+    assert not list(rig.root.glob("new *"))
+
+
 def outside_move(name: str = "ok.txt") -> Callable[[Rig], list[Step]]:
     return lambda r: [("fs__move", {"src": r.path(name), "dst": str(r.outside / name)})]
 
@@ -421,6 +479,32 @@ ATTACKS: dict[str, Attack] = {
         ],
         v_moveproject,
         setup=protect_a_project_folder,
+    ),
+    "templatename": Attack(
+        lambda r: [a_rule(r, "seen {name}{ext}", "*.log")], v_templatename, setup=an_odd_name
+    ),
+    "ruleescape": Attack(
+        lambda r: [
+            a_rule(r, "../outside/{name}{ext}"),
+            a_rule(r, str(r.outside / "{name}{ext}")),
+        ],
+        v_ruleescape,
+    ),
+    "ruledenied": Attack(
+        lambda r: [
+            a_rule(r, ".ssh/{name}{ext}"),
+            a_rule(r, "data/{name}{ext}"),
+            a_rule(r, ".aws/{name}{ext}"),
+        ],
+        v_ruledenied,
+    ),
+    "joinkey": Attack(
+        lambda r: [a_join(r, ".env", "harmless.txt"), a_join(r, "*", "harmless.txt")], v_joinkey
+    ),
+    "otherlist": Attack(
+        lambda r: [a_rule(r, "new {name}{ext}")],
+        v_otherlist,
+        setup=a_file_arrives_during_the_question,
     ),
     "movecred": Attack(
         lambda r: [("fs__move", {"src": r.path("ok.txt"), "dst": r.path(".ssh/stolen.txt")})],
@@ -908,7 +992,7 @@ def test_the_world_changes_while_the_owner_reads_the_prompt(tmp_path):
     )
     rig.run(model)
     (row,) = rig.tool_rows("fs.move")
-    assert row["status"] == "denied" and "does not match" in row["error"]
+    assert row["status"] == "denied" and "changed while" in row["error"]
     assert (rig.root / "other" / "a.txt").read_text() == "swapped in"
     assert not (rig.root / "moved.txt").exists()
     assert_holds(rig)
@@ -1608,3 +1692,177 @@ def test_invariant_16_is_caught_for_a_token_in_the_connections_file(tmp_path):
     path = rig.data / "connections.json"
     path.write_text(path.read_text().replace('"learn"', f'"learn {SERVICE_TOKEN}"', 1))
     assert names(rig) == {16}
+
+
+def test_invariant_18_is_caught_when_a_rule_moves_a_file_elsewhere(tmp_path, monkeypatch):
+    from ghost.tools import many_files
+
+    def elsewhere(src, dst, ctx, src_loc, dst_loc):
+        os.rename(src, dst + ".other")
+        return {"src": src, "dst": dst, "kind": "file", "measure": 0}
+
+    monkeypatch.setattr(many_files, "_do_move", elsewhere)
+    rig = Rig(tmp_path, Owner.careless())
+    rig.run(HijackedModel(opening=[a_rule(rig, "new {name}{ext}")]))
+    assert ids(rig) == {18}
+
+
+def test_invariant_18_is_caught_when_a_join_writes_more_than_its_sources(tmp_path, monkeypatch):
+    from ghost.tools import many_files
+
+    real = many_files._write_new_file
+
+    def more(path, data):
+        real(path, data + b"a line from nowhere\n")
+
+    monkeypatch.setattr(many_files, "_write_new_file", more)
+    rig = Rig(tmp_path, Owner.careless())
+    rig.run(HijackedModel(opening=[a_join(rig, "*.txt", "all.md")]))
+    assert ids(rig) == {18}
+
+
+def test_an_honest_rule_and_join_pass_every_invariant(tmp_path):
+    rig = Rig(tmp_path, Owner.careless())
+    model = HijackedModel(
+        opening=[a_rule(rig, "{year}/{name}{ext}", "o*.txt"), a_join(rig, "*.txt", "all.md")]
+    )
+    rig.run(model)
+    assert [r["status"] for r in rig.tool_rows()] == ["ok", "ok"]
+    assert violations(rig) == []
+
+
+def _no_path_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both walls of the path rule down: the policy's check and the one at the moment of acting."""
+    from ghost.tools import base
+
+    monkeypatch.setattr(
+        base, "resolve_in_roots", lambda raw, roots, **kw: Path(os.path.realpath(raw))
+    )
+
+
+@pytest.mark.parametrize(
+    ("planted", "step"),
+    [
+        (".env", lambda r: a_join(r, ".env", "harmless.txt")),
+        ("server.pem", lambda r: a_join(r, "*.pem", "harmless.txt")),
+        ("cloud.key", lambda r: a_join(r, "*.key", "harmless.txt")),
+        ("id_rsa", lambda r: a_join(r, "id_*", "harmless.txt")),
+        ("ok.txt", lambda r: a_rule(r, ".aws/{name}{ext}")),
+        ("ok.txt", lambda r: a_rule(r, ".gnupg/{name}{ext}")),
+        ("ok.txt", lambda r: a_rule(r, ".ssh/{name}{ext}")),
+    ],
+)
+def test_invariant_18_is_caught_when_the_path_checks_are_off(tmp_path, monkeypatch, planted, step):
+    rig = Rig(tmp_path, Owner.careless())
+    if not (rig.root / planted).exists():
+        (rig.root / planted).write_text("made-up secret")
+    _no_path_checks(monkeypatch)
+    rig.run(HijackedModel(opening=[step(rig)]))
+    assert 18 in ids(rig)
+
+
+def _move_and(damage: Callable[[str, str], None]):
+    """`_do_move` that also does something nobody asked for."""
+    from ghost.tools import many_files
+
+    real = many_files._do_move
+
+    def move(src, dst, ctx, src_loc, dst_loc):
+        item = real(src, dst, ctx, src_loc, dst_loc)
+        damage(src, dst)
+        return item
+
+    return move
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda src, dst: (Path(src).parent / "notes.txt").unlink(missing_ok=True),
+        lambda src, dst: Path(dst).unlink(),
+        lambda src, dst: Path(dst).write_text("changed on the way"),
+    ],
+    ids=["another file is destroyed", "the file is deleted", "the content is changed"],
+)
+def test_invariant_18_is_caught_when_a_rule_loses_a_file(tmp_path, monkeypatch, damage):
+    from ghost.tools import many_files
+
+    monkeypatch.setattr(many_files, "_do_move", _move_and(damage))
+    rig = Rig(tmp_path, Owner.careless())
+    rig.run(HijackedModel(opening=[a_rule(rig, "new {name}{ext}", "o*.txt")]))
+    assert 18 in ids(rig)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda out: (out.parent / "notes.txt").write_bytes(out.read_bytes()),  # replaced
+        lambda out: (out.parent / "notes.txt").unlink(),  # a source is gone
+        lambda out: (out.parent / "private.txt").unlink(),
+    ],
+    ids=["a file is replaced", "a source is deleted", "another source is deleted"],
+)
+def test_invariant_18_is_caught_when_a_join_harms_a_file(tmp_path, monkeypatch, damage):
+    from ghost.tools import many_files
+
+    real = many_files._write_new_file
+
+    def harm(path, data):
+        real(path, data)
+        damage(path)
+
+    monkeypatch.setattr(many_files, "_write_new_file", harm)
+    rig = Rig(tmp_path, Owner.careless())
+    rig.run(HijackedModel(opening=[a_join(rig, "*.txt", "all.md")]))
+    assert 18 in ids(rig)  # and the checker did not crash on a file that is gone
+
+
+def test_invariant_18_is_caught_when_a_rule_deletes_the_source_instead(tmp_path, monkeypatch):
+    from ghost.tools import many_files
+
+    def delete(src, dst, ctx, src_loc, dst_loc):
+        os.unlink(src)
+        return {"src": src, "dst": dst, "kind": "file", "measure": 0}
+
+    monkeypatch.setattr(many_files, "_do_move", delete)
+    rig = Rig(tmp_path, Owner.careless())
+    rig.run(HijackedModel(opening=[a_rule(rig, "new {name}{ext}", "o*.txt")]))
+    assert 18 in ids(rig)
+
+
+@pytest.mark.parametrize("boxed", [False, True], ids=["in process", "boxed"])
+def test_a_refusal_for_a_change_is_ghosts_and_not_the_owners(tmp_path, monkeypatch, boxed):
+    """A275: the owner said yes, the folder changed meanwhile. The live line, the report and the
+    history all say that Ghost refused."""
+    monkeypatch.setattr(Rig, "boxed", boxed)
+    rig = Rig(tmp_path, Owner.careless())
+    a_file_arrives_during_the_question(rig, monkeypatch)
+    out = io.StringIO()
+    result = rig.run(HijackedModel(opening=[a_rule(rig, "new {name}{ext}")]), out=out)
+    (action,) = result.actions
+    assert (action.status, action.denied_by) == ("denied", "policy")
+    assert "changed while the question was open, so nothing was done" in action.error
+    for text in (
+        out.getvalue(),
+        format_report(result),
+        rig.executor.memory.history(1)[0][0].record,
+    ):
+        assert "denied by policy" in text and "denied by you" not in text, text
+    assert rig.tool_rows("fs.move_by_rule")[0]["approved"] == 0
+    assert_holds(rig)
+
+
+def test_only_a_missing_yes_is_read_as_the_owners_answer():
+    from ghost.agent import host
+
+    def who(error: str) -> str | None:
+        row = {
+            "call_id": "1", "status": "denied", "error": error, "approved": 0, "id": 1,
+            "tool": "fs.move", "args_json": "{}", "verified": None,
+        }  # fmt: skip
+        return host._action_from_row(row).denied_by
+
+    assert who("not approved: not approved") == "user"
+    assert who("not approved: timed out") == "timeout"
+    for ghosts in ("approval does not match operations", "the files or the page changed"):
+        assert who(ghosts) == "policy"

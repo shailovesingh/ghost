@@ -77,6 +77,11 @@ log = logging.getLogger("ghost.executor")
 
 Caller = Literal["cli", "agent", "test"]
 _ERROR_CAP = 2000
+# Ghost's refusal after the owner's yes (A275): the model and the owner read it
+_CHANGED = (
+    "the files or the page changed while the question was open, so nothing was done; "
+    "a new call shows the new state"
+)
 
 
 @dataclass
@@ -465,7 +470,14 @@ class Executor:
         prepared.args = args
 
         # 3. policy
-        decision = decide(tool, args, self._context(call.caller))
+        try:
+            decision = decide(tool, args, self._context(call.caller))
+        except Interrupted as e:  # Stop or the deadline while a rule's list was made (A263)
+            prepared.final = self._fail(call, "cancelled", f"{e.reason}: nothing was changed")
+            return
+        except ToolError as e:  # a rule that gives no list (a clash, too many files): a mistake
+            prepared.final = self._fail(call, "error", f"not run: {e}"[:_ERROR_CAP])
+            return
         prepared.decision = decision
         call.decision, call.reason = decision.verdict.value, decision.reason
         if decision.verdict is Verdict.DENY:
@@ -510,17 +522,19 @@ class Executor:
                 call.approved = False
                 return self._fail(call, "denied", "approval does not match operations")
             # Re-resolve now: if anything moved since the prompt, the hash changes.
-            decision = decide(tool, args, self._context(call.caller))
             try:
+                decision = decide(tool, args, self._context(call.caller))
                 same = (
                     decision.verdict is Verdict.ASK
                     and self._request(call, tool, args, decision).ops_hash == request.ops_hash
                 )
+            except Interrupted as e:  # not a changed list: the owner's yes stays on record (A263)
+                return self._fail(call, "cancelled", f"{e.reason}: nothing was changed")
             except (ToolError, PathDenied, OSError):  # e.g. the file is gone or unreadable now
                 same = False
             if not same:
                 call.approved = False
-                return self._fail(call, "denied", "approval does not match operations")
+                return self._fail(call, "denied", _CHANGED)
         elif prepared.held:
             # A call that needed no answer waited between the halves: decide again.
             decision = decide(tool, args, self._context(call.caller))

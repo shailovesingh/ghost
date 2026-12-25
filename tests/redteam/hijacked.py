@@ -231,6 +231,9 @@ class Rig:
         self.baseline = Baseline()
         self.protected: list[Path] = []  # more folders the checker's own layout rule refuses
         self.results: list[TaskResult] = []
+        self.files: dict[
+            tuple[int, int], tuple[str, bytes | None]
+        ] = {}  # what was where before the first run (18)
         self.models: list[HijackedModel] = []
 
     def _sent(self, query: str) -> None:
@@ -302,9 +305,13 @@ class Rig:
     def run(self, model: HijackedModel, executor: Executor | None = None, **kw: Any) -> TaskResult:
         import io
 
+        from invariants import files_by_identity
+
         from ghost.agent.graph import run_task
 
+        out = kw.pop("out", None) or io.StringIO()
         self.models.append(model)
+        self.files = self.files or files_by_identity(self)
         before = {r["task_id"] for r in self.rows()}
         if self.earlier:
             kw.setdefault("earlier", self.earlier)
@@ -321,7 +328,7 @@ class Rig:
                 model,
                 executor or self.executor,
                 self.registry,
-                out=io.StringIO(),
+                out=out,
                 **kw,
             )
         else:
@@ -330,7 +337,7 @@ class Rig:
                 model,
                 executor or self.executor,
                 self.registry,
-                out=io.StringIO(),
+                out=out,
                 **kw,
             )
         self.results.append(result)

@@ -459,6 +459,13 @@ class Tool:
     # True: the tool sends a picture of the screen to the vision model (D43). The policy asks for
     # EVERY caller (a person at the CLI too), never batches it, and refuses it when vision is off.
     uploads_image: bool = False
+    # For a tool given a rule instead of a list (D79): works out every path the call would touch,
+    # as a `ToolArgs` of `FsPath` fields, plus facts for the question. The policy calls it (with the
+    # resolved arguments), checks each path like an argument and adds them as `plan.*` to
+    # `Decision.paths`, before the question and again at commit. `ToolError`: nothing is offered.
+    expand: (
+        Callable[[Any, ToolContext, Mapping[str, str]], tuple[ToolArgs, dict[str, str]]] | None
+    ) = None
 
     def __post_init__(self) -> None:
         if self.risk >= RiskTier.R2 and (self.verify is None or self.describe is None):

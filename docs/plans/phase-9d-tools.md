@@ -1,6 +1,6 @@
 # Phase 9d plan: tools for many files, instead of a shell
 
-**Status:** approved by the owner 2026-12-25, including D78 and D79
+**Status:** built, architect-approved in round 2, merged 2026-12-25; the owner's acceptance is still to come (`phase-9d-acceptance.md`)
 **Replaces:** `phase-9d.md` (boxed shell commands), stopped by its own safety test (`phase-9d-spike.md`)
 **Branch:** `phase-9d-tools`, from `main` after the fix of A257 is merged
 **New dependency:** none
@@ -24,6 +24,7 @@
 
 - `to` is a template for the new path inside `folder`: `{name}`, `{ext}`, `{date}` (day the file was last changed, `2026-12-25`), `{year}`, `{month}`, `{n}` (a number, with leading zeros). It may hold subfolders.
 - Examples: `{date} {name}{ext}` renames by date; `{year}-{month}/{name}{ext}` sorts by month; `holiday-{n}{ext}` numbers.
+- Hidden and system files are left out and counted in the question, as links are (a deviation accepted in review: a `desktop.ini` would otherwise refuse every "sort by month").
 - Only files directly in the folder, at most 200, in order of name. More than that: Ghost says how many there are and does nothing.
 - The question lists new folders first, then every move. If two files would get the same name, or a target exists, nothing is offered and the model gets the reason.
 - **Decided again after the yes:** if the folder changed meanwhile, the list differs and Ghost refuses.

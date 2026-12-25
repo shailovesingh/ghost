@@ -36,7 +36,13 @@ def wait_seconds(request: ApprovalRequest, short: float, long: float = LONG_SECO
     return long if _is_long(request) else short
 
 
-_DOCUMENT_TOOLS = ("fs.write_text", "fs.overwrite_text", "mcp.call")  # long ones
+_DOCUMENT_TOOLS = (  # long ones
+    "fs.write_text",
+    "fs.overwrite_text",
+    "mcp.call",
+    "fs.move_by_rule",
+    "fs.join_files",
+)
 
 
 def reminder(request: ApprovalRequest) -> list[str]:

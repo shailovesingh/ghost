@@ -22,7 +22,7 @@ from ghost.agent.messages import (
 )
 from ghost.agent.record import Limits
 from ghost.config import Settings
-from ghost.tools import default_registry
+from ghost.tools import default_registry, many_files
 from ghost.tools.base import Observation, RiskTier, Tool, ToolArgs, ToolRegistry
 
 registry = default_registry()
@@ -81,6 +81,7 @@ def test_desktop_tools_are_offered_only_with_listed_apps_and_never_the_screensho
     assert without == {
         "sys.info", "fs.list_dir", "fs.find_files", "fs.file_info", "fs.read_text",
         "fs.make_dir", "fs.move", "fs.move_batch", "fs.write_text", "fs.overwrite_text",
+        "fs.move_by_rule", "fs.join_files",
         "memory.remember", "memory.search",  # memory is on by default (D50, Phase 7)
     }  # fmt: skip
     with_apps = agent_tool_names(registry, Settings(desktop_apps=["notes"]))
@@ -272,3 +273,12 @@ def test_the_cap_holds_even_when_the_excerpt_is_full_of_quotes():
     }
     text = observation_content("fs.find_files", obs(data=data, audit_id=1))
     assert len(text) <= 6000 and json.loads(text)["entries_in_full_result"] == {"matches": 300}
+
+
+def test_small_bounds_are_left_out_of_the_request_and_still_enforced():
+    specs, _ = build_tools([default_registry().get("fs.move_by_rule")])
+    rule, done = (json.dumps(s["function"]["parameters"]) for s in specs)
+    assert "maxLength" not in rule and "minLength" not in rule
+    assert '"maxLength": 2000' in done  # a long text's limit stays: the model writes to it
+    with pytest.raises(ValidationError):
+        many_files.MoveByRuleArgs(folder="C:/x", pattern="*", to="a" * 201)

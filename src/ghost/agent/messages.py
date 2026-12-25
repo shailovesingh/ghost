@@ -181,6 +181,16 @@ _FINISH_DESCRIPTION = (
 )
 
 
+def _bound(key: str, value: Any) -> bool:
+    """A limit the model does not need in every request: the executor enforces it anyway and its
+    error names it. A long text's `maxLength` stays, so the model can write to it (9d)."""
+    if type(value) is not int:  # e.g. a property that happens to have this name
+        return False
+    return key in ("minLength", "minItems", "minimum", "maximum") or (
+        key == "maxLength" and value < 1000
+    )
+
+
 def _trimmed(schema: Any) -> Any:
     """Drop what costs tokens in every request and tells the model nothing: Pydantic's `title` keys
     (the property names again) and `additionalProperties: false` (the arguments are validated by
@@ -191,6 +201,7 @@ def _trimmed(schema: Any) -> Any:
             k: _trimmed(v)
             for k, v in schema.items()
             if not (k == "title" and isinstance(v, str))
+            and not _bound(k, v)
             and not (k == "additionalProperties" and v is False and schema.get("properties") != {})
         }
     return [_trimmed(v) for v in schema] if isinstance(schema, list) else schema
@@ -263,6 +274,7 @@ def system_prompt(
         '"verified": true means Ghost checked the result. false means the check failed. null '
         "means the effect was not checked. Never claim more than the results show.",
         "Do not guess. Look first (list, find, read) before you move or change anything.",
+        "For several files use one call of fs__move_by_rule or fs__move_batch.",
         "New file: fs__write_text. Existing file: fs__overwrite_text (read it first if its "
         "content matters).",
         'When you are finished, call `finish` with outcome "done", a short honest summary and '

@@ -18,13 +18,20 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, Field
 
 from ghost import undo
 from ghost.platform import WatchedPath, final_path, watch_path
-from ghost.security.paths import PathDenied, PathNotFound, confirm_final, is_link_like
+from ghost.security.paths import (
+    PathDenied,
+    PathNotFound,
+    confirm_final,
+    is_link_like,
+    listed_entries,
+    many_paths,
+)
 from ghost.tools.base import (
     FsPath,
     Interrupted,
@@ -40,8 +47,13 @@ from ghost.tools.base import (
 _HIDDEN = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0)
 
 
-def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
+def _iso(ts: float) -> str | None:
+    """None for a date that cannot be read: file dates come from outside (Windows raises for one
+    before 1970, A267)."""
+    try:
+        return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def _kind(st: os.stat_result) -> str:
@@ -110,6 +122,7 @@ class FindFilesArgs(ToolArgs):
     root: FsPath.read
     pattern: str = Field(min_length=1)
     recursive: bool = True
+    sort: Literal["name", "size", "modified"] = "name"  # size, modified: biggest, newest first
     limit: int = Field(200, ge=1, le=1000)
 
 
@@ -123,47 +136,76 @@ def _find_files(args: FindFilesArgs, ctx: ToolContext) -> dict[str, Any]:
     matches: list[dict[str, Any]] = []
     stats = {"unreadable_dirs": 0, "skipped_by_policy": 0}
 
-    def partial(truncated: bool) -> dict[str, Any]:
-        return {"root": str(root), "matches": matches, "truncated": truncated, **stats}
+    def result(complete: bool) -> dict[str, Any]:
+        """Sorted, then cut: every match seen counts. `complete` false: the search was stopped,
+        so the counts and the order cover only what was looked at."""
+        if args.sort != "name":  # by name: the order of the walk
+            matches.sort(key=lambda m: m[args.sort] or (0 if args.sort == "size" else ""))
+            matches.reverse()
+        shown: list[dict[str, Any]] = []
+        refused: list[int] = []
+        with many_paths():
+            for i, match in enumerate(matches):
+                if len(shown) == args.limit:
+                    break
+                try:
+                    ctx.resolve(match["path"])  # the full check for everything that is returned
+                except (PathDenied, OSError):
+                    refused.append(i)
+                    continue
+                shown.append(match)
+        for i in reversed(refused):
+            del matches[i]
+            stats["skipped_by_policy"] += 1
+        return {
+            "root": str(root),
+            "matches": shown,
+            "truncated": not complete or len(matches) > args.limit,
+            "files_found": sum(m["type"] == "file" for m in matches),
+            "total_size": sum(m["size"] or 0 for m in matches),
+            "complete": complete,
+            **stats,
+        }
 
     def unreadable(_: OSError) -> None:
         stats["unreadable_dirs"] += 1
 
     try:
-        for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
-            # Never enter (or report) symlinks and junctions: they can lead out of scope.
-            dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
-            names = [*dirnames, *filenames]
-            if not args.recursive:
-                dirnames.clear()  # stop os.walk from descending
-            for name in names:
-                ctx.check()
-                if not fnmatch.fnmatch(name, args.pattern):
-                    continue
-                full = os.path.join(dirpath, name)
-                try:
-                    st = os.lstat(full)
-                    if is_link_like(st):
+        with many_paths():
+            for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
+                # Never enter (or report) symlinks and junctions: they can lead out of scope.
+                dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
+                names = [*dirnames, *filenames]
+                if not args.recursive:
+                    dirnames.clear()  # stop os.walk from descending
+                allowed = None  # checked only for a folder with a match (A273)
+                for name in names:
+                    ctx.check()
+                    if not fnmatch.fnmatch(name, args.pattern):
                         continue
-                    ctx.resolve(full)  # re-check every hit against scope and protected paths
-                except OSError:
-                    stats["unreadable_dirs"] += 1
-                    continue
-                except PathDenied:
-                    stats["skipped_by_policy"] += 1
-                    continue
-                if len(matches) >= args.limit:
-                    return partial(truncated=True)
-                matches.append(
-                    {
-                        "path": full,
-                        "type": _kind(st),
-                        "size": st.st_size if stat.S_ISREG(st.st_mode) else None,
-                    }
-                )
+                    full = os.path.join(dirpath, name)
+                    try:
+                        st = os.lstat(full)
+                        if is_link_like(st):
+                            continue
+                    except OSError:
+                        stats["unreadable_dirs"] += 1
+                        continue
+                    allowed = allowed or listed_entries(dirpath, ctx.roots, ctx.denied)
+                    if not allowed(name):  # scope, protected places and names (A266)
+                        stats["skipped_by_policy"] += 1
+                        continue
+                    matches.append(
+                        {
+                            "path": full,
+                            "type": _kind(st),
+                            "size": st.st_size if stat.S_ISREG(st.st_mode) else None,
+                            "modified": _iso(st.st_mtime),
+                        }
+                    )
     except Interrupted as e:
-        raise Interrupted(e.reason, partial(truncated=True)) from None
-    return partial(truncated=False)
+        raise Interrupted(e.reason, result(False)) from None
+    return result(True)
 
 
 # --- fs.file_info (R0) --------------------------------------------------------------------
@@ -692,6 +734,14 @@ class MoveBatchArgs(ToolArgs):
     moves: list[MoveItem] = Field(min_length=1, max_length=100)
 
 
+def _move_failure(e: Exception) -> tuple[str, bool]:
+    """Why one move of many failed, and whether that is a denial. A scope denial found while running
+    (e.g. a path changed since approval) is a security event; a file that is simply gone is not."""
+    if isinstance(e, PathDenied):
+        return e.reason, not isinstance(e, PathNotFound)
+    return str(e), isinstance(e, ToolError) and e.denied
+
+
 def _move_batch(args: MoveBatchArgs, ctx: ToolContext) -> dict[str, Any]:
     done: list[dict[str, Any]] = []
 
@@ -706,12 +756,7 @@ def _move_batch(args: MoveBatchArgs, ctx: ToolContext) -> dict[str, Any]:
         except Interrupted as e:
             raise Interrupted(e.reason, report([], i)) from None
         except (ToolError, PathDenied) as e:
-            reason = e.reason if isinstance(e, PathDenied) else str(e)
-            # A scope denial found while running (e.g. a path changed since approval) is a
-            # security event, not an ordinary failure; keep the partial report either way.
-            denied = (isinstance(e, PathDenied) and not isinstance(e, PathNotFound)) or (
-                isinstance(e, ToolError) and e.denied
-            )
+            reason, denied = _move_failure(e)  # keep the partial report either way
             failure = {"index": i, "src": item.src, "dst": item.dst, "error": reason}
             raise ToolError(
                 f"move {i} failed: {reason}", report([failure], i + 1), denied=denied
@@ -746,7 +791,8 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.find_files",
-            "Find files and folders by name pattern (fnmatch, e.g. '*.pdf') under a directory.",
+            "Find files and folders by name pattern (fnmatch, e.g. '*.pdf') under a directory. "
+            "Sort by size or modified: biggest or newest first.",
             FindFilesArgs,
             RiskTier.R0,
             _find_files,

@@ -310,6 +310,12 @@ def _denied_without_answer(reason: str) -> bool:
     return any(m in reason for m in UNANSWERED)
 
 
+def _not_approved(row: dict[str, Any]) -> bool:
+    """The question got no yes (a no, or nobody answered). `approved` is 0 also where Ghost itself
+    refused after a yes (the files changed meanwhile): that is not the owner's (A275)."""
+    return row["approved"] == 0 and (row["error"] or "").startswith("not approved: ")
+
+
 def _action_from_row(row: dict[str, Any]) -> ActionRecord | None:
     """One call as the audit log says it went: Ghost's own account, in the form the report uses."""
     call_id = row.get("call_id")
@@ -320,7 +326,7 @@ def _action_from_row(row: dict[str, Any]) -> ActionRecord | None:
     if status == "started":  # written before acting and never finished
         status, error = "interrupted", _INTERRUPTED
     elif status == "denied":
-        if row["approved"] == 0:
+        if _not_approved(row):
             reason = error.removeprefix("not approved: ")
             if "cancelled" in reason or "interrupted" in reason:  # Stop cut the question off
                 status, denied_by, error = "cancelled", None, "not answered"
@@ -436,7 +442,7 @@ class BoxHost:
             for r in rows
             if r["tool"] != TASK_END
             and r["status"] == "denied"
-            and r["approved"] == 0
+            and _not_approved(r)
             and not _denied_without_answer((r["error"] or "").removeprefix("not approved: "))
         )
 

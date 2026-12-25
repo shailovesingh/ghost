@@ -117,7 +117,7 @@ def test_operation_changing_after_approval_is_a_deny(tmp_path):
     )
     env = make_env(tmp_path, registry)
     obs = env.run("t.mut", {"path": str(env.root / "x")})
-    assert obs.status == "denied" and "does not match" in obs.error and not ran
+    assert obs.status == "denied" and "changed while" in obs.error and not ran
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs junctions")
@@ -139,7 +139,7 @@ def test_junction_retargeted_during_approval_is_a_deny(env):
 
     env.approver.ask = ask_then_retarget
     obs = env.run("fs.move", {"src": str(link / "a.txt"), "dst": str(env.root / "moved.txt")})
-    assert obs.status == "denied" and "does not match" in obs.error
+    assert obs.status == "denied" and "changed while" in obs.error
     assert (env.root / "one" / "a.txt").exists() and (env.root / "two" / "a.txt").exists()
 
 

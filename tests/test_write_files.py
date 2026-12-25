@@ -295,7 +295,7 @@ def test_a_junction_out_of_the_folders_is_refused(env):
 def test_a_file_changed_or_deleted_while_the_prompt_is_open_is_refused(env, old, change):
     env.approver.ask = _meanwhile(env, lambda: change(old))
     obs = overwrite(env, old, "new\n")
-    assert obs.status == "denied" and "does not match" in obs.error
+    assert obs.status == "denied" and "changed while" in obs.error
     assert not old.exists() or old.read_bytes() != b"new\n"
     assert not backups(env)
 

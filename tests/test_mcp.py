@@ -430,7 +430,7 @@ def test_a_change_while_the_question_is_open_refuses_the_call(tmp_path, what):
 
     env.executor.approver = While(change)
     obs = run(env)
-    assert obs.status == "denied" and "does not match" in obs.error
+    assert obs.status == "denied" and "changed while" in obs.error
     assert server.requests == [] and server.calls == []
 
 

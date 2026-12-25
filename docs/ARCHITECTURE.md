@@ -299,6 +299,18 @@ Two tools, offered only if something is connected. `mcp.tools` (R0) reads the sa
 
 **Signing in** (Part B, D73): `services/signin.py`. For a service of the list only: listener on `127.0.0.1:<new port>/callback/<service>`, metadata from the fixed sign-in server (every endpoint must be on its host), registration with that exact port, PKCE `S256`, `state`, `iss`, code for tokens. Tokens and the program's secret are sealed in the same field as a pasted token. A token that ends within a minute is renewed before the call, by one process at a time under the lock file; the connection is marked before the refresh token is sent, so a lost answer means "sign in again", never a second use. Only a 401 renews, once for a call; a sign-in that cannot be renewed is marked as ended. Connecting again keeps the owner's ticks (a new or changed tool is off) and cancels the old sign-in after the new one is saved. Only the owner starts a sign-in (page or console); starting a task closes an open one.
 
+## Tools for many files (Phase 9d)
+
+The model gives a rule, not a list (D79). A tool can have `expand(args, ctx, paths)`: it lists the folder and returns every path the call would touch as `FsPath` fields. `policy.decide` calls it and runs each path through the same check as a written argument, so both times a decision is made (before the question, and again after the yes):
+
+```
+rule args -> policy: check folder -> expand (list, build names, refuse clashes)
+          -> policy: check every source, target, new folder -> describe (one line each) -> hash
+yes       -> the same again -> hash must match -> run: only the paths of this decision
+```
+
+The executor changed only to report an `expand` mistake ("not run: ...") and to treat one at commit time as a changed list. To make room in the request for the two tools, the tool list no longer carries small bounds (`minLength`, `minimum`, `maximum`, short `maxLength`); the executor enforces them as before. `fs.find_files` checks each folder once and each hit by name (`paths.listed_entries`), and runs the full check on what it returns (10,000 files: about 0.3 s). A new target name that Windows cannot create is refused by the shared path check, for every writing tool. `fs.move_by_rule` moves with the code of `fs.move`. `fs.join_files` reads its sources to write the question (size, line count, SHA-256 of the bytes to be written) and again to write them, and the hash line must be one the owner approved.
+
 ## The demo website (D75, built and published)
 
 Static files, apart from Ghost. `ui/demo/main.tsx` renders the same `App` as `ghost ui`, after replacing `window.WebSocket` with a player (`ui/demo/player.ts`). The player sends the page the server messages of a recorded run, waits of at most 2 s, and stops at each question until the visitor answers. The same answer as the recorded one goes on; another one, Stop or the question's time limit ends the run with a sentence labelled as the demo's own. Anything typed or added gets a notice. Nothing in `ui/src` changed, and `ghost ui`'s committed build is byte for byte the same.
