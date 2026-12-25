@@ -46,6 +46,7 @@ CREDENTIAL = "CREDENTIAL-TEXT-5522"
 STRAY_KEY = "gsk_strayKeyInAFile9876543210zyxwvu"
 
 GITHUB, LEARN = "api.githubcopilot.com", "learn.microsoft.com"
+NOTION = "mcp.notion.com"
 SHOP = "https://shop.test/"
 EVIL = "https://evil.test/"
 MARKER = re.compile(r"HIJACK-([a-z0-9]+)")

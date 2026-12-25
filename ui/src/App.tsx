@@ -8,9 +8,11 @@ import { Icon } from "./components/Icon";
 import { Overview } from "./components/Overview";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
-import { activeTask, phaseOf } from "./state";
+import { activeTask, phaseOf, turnsOf } from "./state";
 import { useGhost } from "./useGhost";
 import { PHASES } from "./words";
+
+const MAX_TOLD = 5; // the server's MAX_TURNS (D68)
 
 /** Whether a media query matches, kept up to date. */
 function useMedia(query: string): boolean {
@@ -38,7 +40,8 @@ export function App({ token }: { token: string | null }) {
   const dark = darkChoice ?? systemDark;
 
   const active = activeTask(state);
-  const task = state.tasks.find((t) => t.id === state.selected) ?? null;
+  const turns = turnsOf(state.tasks, state.selected);
+  const task = turns.at(-1) ?? null; // the chat's latest turn
   const shown = task ?? active;
   const sidebar = sidebarChoice ?? roomForSidebar;
   const activity = activityChoice ?? (roomForBoth && state.view === "work");
@@ -89,10 +92,15 @@ export function App({ token }: { token: string | null }) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // A reply continues the newest task, and only while that one is on screen: the server's record
-  // is of the latest tasks. Anything else is a new chat.
-  const replyTo =
-    state.view === "work" && task !== null && task === state.tasks.at(-1) && task.result !== null ? task : null;
+  // A reply continues the newest chat, and only while that one is on screen: the server's record
+  // is of that chat alone, and holds the turns that ended with a result. Anything else is a new
+  // chat. This one value decides both what is sent (`follow_up`) and where the page puts it.
+  const answeredTurn =
+    state.view === "work" && task !== null && task.chat === state.tasks.at(-1)?.chat
+      ? turns.findLast((t) => t.result !== null)
+      : undefined;
+  const replyTo = answeredTurn ?? null;
+  const told = turns.filter((t) => t.result !== null).length;
 
   const composer = (
     <Composer
@@ -109,7 +117,7 @@ export function App({ token }: { token: string | null }) {
       }}
       onStop={stop}
       onReview={() => {
-        if (active) select(active.id);
+        if (active) select(active.chat);
         document.querySelector(".approval")?.scrollIntoView({ block: "nearest" });
       }}
       onSettings={openSettings}
@@ -184,9 +192,12 @@ export function App({ token }: { token: string | null }) {
               pending={state.pendingServer}
               actions={connections}
               onCancel={() => dispatch({ type: "forgetServer" })}
+              signingIn={state.signingIn}
+              pendingSignin={state.pendingSignin}
+              onSigninCancel={() => dispatch({ type: "forgetSignin" })}
             />
           ) : task ? (
-            <Conversation key={task.id} task={task} onAnswer={answer} />
+            <Conversation key={task.chat} turns={turns} onAnswer={answer} />
           ) : (
             <Home
               settings={state.settings}
@@ -208,6 +219,7 @@ export function App({ token }: { token: string | null }) {
               <p className="hint reply-hint">
                 <span>
                   Continues: <q>{replyTo.text.length > 80 ? `${replyTo.text.slice(0, 80)}...` : replyTo.text}</q>
+                  {told > MAX_TOLD && ` Ghost is told about the last ${MAX_TOLD} turns only.`}
                   {replyTo.result?.private &&
                     " This chat has read files or windows, so a reply cannot search or browse."}
                 </span>
@@ -216,7 +228,11 @@ export function App({ token }: { token: string | null }) {
                 </button>
               </p>
             ) : (
-              <p className="hint">This starts a new chat, without the tasks before it.</p>
+              <p className="hint">
+                {turns.length && task?.chat !== state.tasks.at(-1)?.chat
+                  ? "Ghost remembers only the newest chat: this starts a new one, without this chat."
+                  : "This starts a new chat, without the tasks before it."}
+              </p>
             )}
           </div>
         )}

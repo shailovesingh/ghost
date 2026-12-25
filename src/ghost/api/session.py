@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
@@ -39,6 +40,7 @@ from ghost.api.messages import (
     ConnectionConfirm,
     ConnectionMessage,
     ConnectionPendingMsg,
+    ConnectionRemove,
     ConnectionTick,
     FolderAdd,
     FolderConfirm,
@@ -47,6 +49,10 @@ from ghost.api.messages import (
     Message,
     NoticeMsg,
     ResultMsg,
+    SigninAsk,
+    SigninCancel,
+    SigninConfirm,
+    SigninPendingMsg,
     Start,
     StatusMsg,
     StepMsg,
@@ -58,10 +64,11 @@ from ghost.config import Settings
 from ghost.log import add_secret
 from ghost.security.approval import ApprovalRequest, printable, reminder
 from ghost.services.catalogue import CATALOGUE
-from ghost.services.store import ServiceError, Services, own_url, token_shaped
+from ghost.services.client import token_shaped
+from ghost.services.store import ServiceError, Services, own_url
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
-from ghost.tools.base import CancelToken, ToolRegistry
+from ghost.tools.base import CancelToken, ToolError, ToolRegistry
 
 log = logging.getLogger("ghost.ui")
 
@@ -174,6 +181,8 @@ class UiSession:
         self._settings = settings
         self._services = services or (Services(settings.data_dir) if settings else None)
         self._connecting = False
+        self._signin: tuple[str, CancelToken] | None = None  # (name, cancel) of the open one
+        self._pending_signin: tuple[str, str] | None = None  # (id, service) awaiting a confirm
         self._pending_server: tuple[str, str] | None = None  # (id, address) awaiting a confirm
         self._pending: tuple[str, str] | None = None  # (id, resolved folder) awaiting a confirm
         self.page: Page | None = None
@@ -201,7 +210,13 @@ class UiSession:
                 summary = summarize(self._settings)
             except Exception as e:
                 log.warning("the settings could not be read: %s", type(e).__name__)
-        return StatusMsg(running=self._running, connecting=self._connecting, settings=summary)
+        signing = self._signin
+        return StatusMsg(
+            running=self._running,
+            connecting=self._connecting,
+            signing_in=signing[0] if signing else "",
+            settings=summary,
+        )
 
     def attach(self, page: Page) -> None:
         """This page is the one page now. The old one is told, and closed.
@@ -212,7 +227,7 @@ class UiSession:
         """
         with self._lock:
             old, self.page = self.page, page
-            self._pending = self._pending_server = None  # the new page did not ask for them
+            self._pending = self._pending_server = self._pending_signin = None  # not this page's
             if old is not None:
                 old.send(NoticeMsg(text="Another page took over this Ghost session."))
                 old.close(REPLACED)
@@ -297,11 +312,47 @@ class UiSession:
             if settings is None or services is None:
                 self.emit(NoticeMsg(text="Connections cannot be changed here."))
                 return
-            if self._running or self._connecting:
+            if isinstance(msg, SigninCancel):
+                self._pending_signin = None
+                if self._signin:
+                    self._signin[1].cancel()
+                return
+            if self._running or self._connecting or self._signin:
                 self.emit(NoticeMsg(text="Busy: change connections when this has ended."))
                 return
             pending, self._pending_server = self._pending_server, None  # good for one message
+            asked, self._pending_signin = self._pending_signin, None
             try:
+                if isinstance(msg, SigninAsk):
+                    known = CATALOGUE.get(msg.service)
+                    if known is None or known.signin is None:
+                        self.emit(NoticeMsg(text="There is no sign-in for that."))
+                        return
+                    self._pending_signin = (secrets.token_hex(8), known.id)
+                    self.emit(
+                        SigninPendingMsg(
+                            id=self._pending_signin[0],
+                            name=known.name,
+                            host=urlsplit(known.url).netloc,
+                            sign_in_host=urlsplit(known.signin.issuer).netloc,
+                        )
+                    )
+                    return
+                if isinstance(msg, SigninConfirm):
+                    if asked is None or msg.id != asked[0]:
+                        self.emit(NoticeMsg(text="There is no such sign-in waiting. Try again."))
+                        return
+                    cancel = CancelToken()
+                    self._signin = (CATALOGUE[asked[1]].name, cancel)
+                    self.emit(self.status())
+                    # it waits for the owner and the network: not on the server's loop
+                    threading.Thread(
+                        target=self._sign_in,
+                        args=(services, settings, asked[1], cancel),
+                        name="ghost-ui-sign-in",
+                        daemon=True,
+                    ).start()
+                    return
                 if isinstance(msg, ConnectionAdd | ConnectionConfirm):
                     if isinstance(msg, ConnectionConfirm):
                         if pending is None or msg.id != pending[0]:
@@ -327,11 +378,23 @@ class UiSession:
                         daemon=True,
                     ).start()
                     return
+                if isinstance(msg, ConnectionRemove) and any(
+                    c.service == msg.service and c.signed_in for c in services.all()
+                ):  # the service is asked to cancel the sign-in: over the network
+                    self._connecting = True
+                    self.emit(self.status())
+                    threading.Thread(
+                        target=self._disconnect,
+                        args=(services, settings, msg.service),
+                        name="ghost-ui-disconnect",
+                        daemon=True,
+                    ).start()
+                    return
                 audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
                 if isinstance(msg, ConnectionTick):
                     services.tick(msg.service, msg.tool, msg.version, msg.on, audit, caller="ui")
                 else:
-                    gone = services.disconnect(msg.service, audit, caller="ui")
+                    gone, _ = services.disconnect(msg.service, audit, caller="ui")
                     if gone.token:
                         text = f"Disconnected. Delete the token at {gone.name} too."
                         self.emit(NoticeMsg(text=printable(text)))
@@ -343,11 +406,56 @@ class UiSession:
                 self.emit(NoticeMsg(text=text))
             self.emit(self.status())
 
+    def _sign_in(
+        self, services: Services, settings: Settings, service: str, cancel: CancelToken
+    ) -> None:
+        def check() -> None:
+            if cancel.cancelled:
+                raise ToolError("the sign-in was cancelled")
+
+        notice = ""
+        try:
+            audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
+            notice = services.sign_in(service, audit, caller="ui", check=check).note
+        except (ServiceError, ToolError) as e:
+            notice = str(e)
+        except Exception as e:  # never its text: it could quote a token or the code
+            log.warning("signing in failed: %s", type(e).__name__)
+            notice = f"Not connected ({type(e).__name__})."
+        finally:
+            with self._lock:
+                self._signin = None
+                if notice:
+                    self.emit(NoticeMsg(text=printable(notice)))
+                self.emit(self.status())
+
+    def _disconnect(self, services: Services, settings: Settings, service: str) -> None:
+        notice = ""
+        try:
+            audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
+            gone, revoked = services.disconnect(service, audit, caller="ui")
+            if not revoked:
+                notice = (
+                    f"Disconnected, but {gone.name} did not confirm that it cancelled the "
+                    f"access: remove Ghost in the settings of {gone.name}."
+                )
+        except ServiceError as e:
+            notice = str(e)
+        except Exception as e:
+            log.warning("disconnecting failed: %s", type(e).__name__)
+            notice = f"The connections could not be changed ({type(e).__name__})."
+        finally:
+            with self._lock:
+                self._connecting = False
+                if notice:
+                    self.emit(NoticeMsg(text=printable(notice)))
+                self.emit(self.status())
+
     def _connect(self, services: Services, settings: Settings, target: str, token: str) -> None:
         notice = ""
         try:
             audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
-            services.connect(target, token, audit, caller="ui")
+            notice = services.connect(target, token, audit, caller="ui").note
         except ServiceError as e:
             notice = str(e)
         except Exception as e:  # never its text: it could quote the token
@@ -372,7 +480,9 @@ class UiSession:
                 self.emit(self.status())
                 return
             cancel = CancelToken()
-            self._pending = None
+            self._pending = self._pending_signin = None
+            if self._signin:  # a task closes an open sign-in
+                self._signin[1].cancel()
             if not follow_up:  # a new chat: nothing earlier, no mark
                 self._turns, self._private = [], False
             status = self.status()
@@ -432,6 +542,8 @@ class UiSession:
 
     def shutdown(self, wait: float = 20.0) -> None:
         """The server is ending (Ctrl+C): stop the task and give it time to clean up."""
+        if signing := self._signin:
+            signing[1].cancel()
         self.stop()
         thread = self._thread
         if thread is not None and thread.is_alive():

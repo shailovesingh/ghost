@@ -6,6 +6,16 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class SignIn:
+    """Where one signs in to a service (D73). Fixed here: nothing a server says can move it."""
+
+    issuer: str  # every endpoint must be on its host
+    scope: str  # the fewest rights that do the job
+    # Accept a reply without `iss`: only for a service that does not say that it sends it
+    iss_optional: bool = False
+
+
+@dataclass(frozen=True)
 class Service:
     id: str
     name: str
@@ -14,6 +24,8 @@ class Service:
     about: str
     how: str  # how to connect with the fewest rights
     default_tools: frozenset[str]  # ticked at the first connection (find, read, create)
+    signin: SignIn | None = None  # can be connected by signing in
+    prompt: str = ""  # what the prompt adds to the id, where the name says more (A224)
 
 
 CATALOGUE: dict[str, Service] = {
@@ -33,6 +45,7 @@ CATALOGUE: dict[str, Service] = {
                     "microsoft_docs_fetch",
                 }
             ),
+            prompt="Microsoft Learn",
         ),
         Service(
             "deepwiki",
@@ -69,8 +82,8 @@ CATALOGUE: dict[str, Service] = {
             "https://mcp.linear.app/mcp",
             True,
             "Find, read and create issues.",
-            "Linear > Settings > Security and access > personal API keys. Limit the key to one "
-            "team and to the permissions you need.",
+            "Sign in, or paste a key: Linear > Settings > Security and access > personal API "
+            "keys. Limit the key to one team and to the permissions you need.",
             frozenset(
                 {
                     "list_issues",
@@ -82,6 +95,7 @@ CATALOGUE: dict[str, Service] = {
                     "get_project",
                 }
             ),
+            signin=SignIn("https://mcp.linear.app", "read write"),
         ),
         Service(
             "airtable",
@@ -101,6 +115,68 @@ CATALOGUE: dict[str, Service] = {
                     "create_records_for_table",
                 }
             ),
+        ),
+        Service(
+            "notion",
+            "Notion",
+            "https://mcp.notion.com/mcp",
+            False,
+            "Search, read and create pages.",
+            "You sign in on Notion's own page and choose what Ghost may see there.",
+            frozenset({"notion-search", "notion-fetch", "notion-create-pages"}),
+            signin=SignIn("https://mcp.notion.com", "default"),
+        ),
+        Service(
+            "todoist",
+            "Todoist",
+            "https://ai.todoist.net/mcp",
+            False,
+            "Find, read and add tasks.",
+            "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+            frozenset(
+                {
+                    "search",
+                    "find-tasks",
+                    "find-tasks-by-date",
+                    "find-projects",
+                    "find-sections",
+                    "get-overview",
+                    "add-tasks",
+                }
+            ),
+            signin=SignIn("https://todoist.com", "data:read_write", iss_optional=True),
+        ),
+        Service(
+            "atlassian",
+            "Atlassian",
+            "https://mcp.atlassian.com/v2/mcp",
+            False,
+            "Jira and Confluence: find, read and create issues and pages.",
+            "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to "
+            "delete or manage.",
+            frozenset(
+                {
+                    "searchJiraIssuesUsingJql",
+                    "getJiraIssue",
+                    "listJiraProjects",
+                    "createJiraIssue",
+                    "searchConfluence",
+                    "getConfluenceContent",
+                    "listConfluenceSpaces",
+                    "createConfluenceContent",
+                }
+            ),
+            signin=SignIn(
+                "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
+                "offline_access "
+                + " ".join(
+                    f"{right}:{product}:agent-interface"
+                    for product in ("jira", "confluence")
+                    for right in ("read", "search", "write")
+                ),
+                iss_optional=True,
+            ),
+            prompt="Jira, Confluence",
         ),
     )
 }

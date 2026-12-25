@@ -7,12 +7,13 @@ import { GhostMark } from "./GhostMark";
 import { Icon } from "./Icon";
 import { Arriving } from "./RichText";
 
-export function Conversation({ task, onAnswer }: {
-  task: Task;
+/** A chat: every turn, oldest first. Each is a task of its own, with its own record. */
+export function Conversation({ turns, onAnswer }: {
+  turns: Task[];
   onAnswer: (a: Approval, approve: boolean) => void;
 }) {
   const end = useRef<HTMLDivElement | null>(null);
-  const phase = phaseOf(task);
+  const task = turns[turns.length - 1];
   const open = openApproval(task);
   // Follow the task as it goes on, but not while a question is open: the card shows itself, and
   // nothing may move under the pointer.
@@ -20,11 +21,24 @@ export function Conversation({ task, onAnswer }: {
     if (!open) end.current?.scrollIntoView({ block: "end" });
   }, [task.id, task.items.length, task.result, open]);
 
+  return (
+    <div className="conversation">
+      {turns.map((t) => (
+        <Turn key={t.id} task={t} onAnswer={onAnswer} />
+      ))}
+      <div ref={end} className="conversation-end" />
+    </div>
+  );
+}
+
+function Turn({ task, onAnswer }: { task: Task; onAnswer: (a: Approval, approve: boolean) => void }) {
+  const phase = phaseOf(task);
+  const open = openApproval(task);
   const answered = task.items.filter((i) => i.kind === "approval" && i.closed !== null);
   const step = task.items.findLast((i) => i.kind === "step");
 
   return (
-    <div className="conversation">
+    <section className="turn">
       <article className="from-user" aria-label="You">
         <p>{task.text}</p>
         <time dateTime={new Date(task.startedAt).toISOString()}>{clock(task.startedAt)}</time>
@@ -55,8 +69,7 @@ export function Conversation({ task, onAnswer }: {
           )}
         </div>
       </article>
-      <div ref={end} className="conversation-end" />
-    </div>
+    </section>
   );
 }
 

@@ -41,6 +41,9 @@ export interface Service {
   has_token: boolean;
   tools: ServiceTool[];
   left_out: number; // tools Ghost cannot use
+  sign_in_host: string; // "": no sign-in
+  signed_in: boolean;
+  expired: boolean; // sign in again
 }
 
 export interface Folder {
@@ -56,7 +59,8 @@ export interface ActionLine {
 }
 
 export type ServerMessage =
-  | { type: "status"; running: boolean; connecting: boolean; settings: Settings }
+  | { type: "status"; running: boolean; connecting: boolean; signing_in: string; settings: Settings }
+  | { type: "signin_pending"; id: string; name: string; host: string; sign_in_host: string }
   | { type: "connection_pending"; id: string; host: string; url: string }
   | { type: "step"; line: string }
   | {
@@ -98,7 +102,10 @@ export type ClientMessage =
   | { type: "connection_add"; target: string; token: string }
   | { type: "connection_confirm"; id: string; token: string }
   | { type: "connection_tick"; service: string; tool: string; version: string; on: boolean }
-  | { type: "connection_remove"; service: string };
+  | { type: "connection_remove"; service: string }
+  | { type: "connection_signin"; service: string }
+  | { type: "connection_signin_confirm"; id: string }
+  | { type: "connection_signin_cancel" };
 
 type Obj = Record<string, unknown>;
 
@@ -110,8 +117,8 @@ const isStrList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isS
 function isService(v: unknown): v is Service {
   return (
     isObj(v) &&
-    [v.id, v.name, v.host, v.about, v.how].every(isStr) &&
-    [v.needs_token, v.connected, v.has_token].every((b) => typeof b === "boolean") &&
+    [v.id, v.name, v.host, v.about, v.how, v.sign_in_host].every(isStr) &&
+    [v.needs_token, v.connected, v.has_token, v.signed_in, v.expired].every((b) => typeof b === "boolean") &&
     typeof v.left_out === "number" &&
     Array.isArray(v.tools) &&
     v.tools.every(
@@ -163,8 +170,21 @@ export function parseServerMessage(text: string): ServerMessage | null {
   if (!isObj(v)) return null;
   switch (v.type) {
     case "status":
-      return typeof v.running === "boolean" && typeof v.connecting === "boolean" && isSettings(v.settings)
-        ? { type: "status", running: v.running, connecting: v.connecting, settings: v.settings }
+      return typeof v.running === "boolean" &&
+        typeof v.connecting === "boolean" &&
+        isStr(v.signing_in) &&
+        isSettings(v.settings)
+        ? {
+            type: "status",
+            running: v.running,
+            connecting: v.connecting,
+            signing_in: v.signing_in,
+            settings: v.settings,
+          }
+        : null;
+    case "signin_pending":
+      return isStr(v.id) && isStr(v.name) && isStr(v.host) && isStr(v.sign_in_host)
+        ? { type: "signin_pending", id: v.id, name: v.name, host: v.host, sign_in_host: v.sign_in_host }
         : null;
     case "connection_pending":
       return isStr(v.id) && isStr(v.host) && isStr(v.url)

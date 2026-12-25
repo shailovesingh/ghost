@@ -12,6 +12,8 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from fake_signin import NAMES, FakeSignIn
+
 from ghost.services.client import Net
 from ghost.services.store import Services
 
@@ -114,6 +116,9 @@ class FakeMcp:
     def open(self, host: str, addresses: list[str], timeout: float) -> FakeConnection:
         return FakeConnection(self, host, list(addresses))
 
+    def route(self, method: str, path: str, headers: dict[str, str], body: bytes):
+        return self.handle(headers, body)
+
 
 class _Response(io.BytesIO):
     def __init__(self, status: int, headers: dict[str, str], body: bytes) -> None:
@@ -126,7 +131,7 @@ class _Response(io.BytesIO):
 
 
 class FakeConnection:
-    def __init__(self, server: FakeMcp, host: str, addresses: list[str]) -> None:
+    def __init__(self, server: Any, host: str, addresses: list[str]) -> None:
         self.server, self.host, self.addresses = server, host, addresses
         self.sock = None
         self.auto_open = 1
@@ -135,7 +140,7 @@ class FakeConnection:
         pass
 
     def request(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> None:
-        self._answer = self.server.handle(headers, body)
+        self._answer = self.server.route(method, path, headers, body)
 
     def getresponse(self) -> _Response:
         return _Response(*self._answer)
@@ -153,6 +158,7 @@ class World:
         self.default = default or FakeMcp()
         self.addresses: dict[str, list[str]] = {}
         self.connected: list[tuple[str, tuple[str, ...]]] = []
+        self.signin = FakeSignIn()
 
     def server(self, host: str) -> FakeMcp:
         return self.servers.get(host, self.default)
@@ -162,7 +168,7 @@ class World:
 
     def open(self, host: str, addresses: list[str], timeout: float) -> FakeConnection:
         self.connected.append((host, tuple(addresses)))
-        return self.server(host).open(host, addresses, timeout)
+        return FakeConnection(_Host(self, host), host, list(addresses))
 
     def services(self, data_dir) -> Services:
         return Services(
@@ -170,7 +176,21 @@ class World:
             net=Net(self.resolve, self.open),
             protect=lambda data: b"sealed:" + data[::-1],
             unprotect=_unprotect,
+            open_browser=self.signin.browse,
         )
+
+
+class _Host:
+    """One host of the world: its sign-in addresses go to the sign-in server, the rest to its
+    MCP server."""
+
+    def __init__(self, world: World, host: str) -> None:
+        self.world, self.host = world, host
+
+    def route(self, method: str, path: str, headers: dict[str, str], body: bytes):
+        if path.startswith("/.well-known/") or path.rsplit("/", 1)[-1] in NAMES:
+            return self.world.signin.handle(self.host, method, path, headers, body)
+        return self.world.server(self.host).handle(headers, body)
 
 
 def _unprotect(data: bytes) -> bytes:

@@ -30,6 +30,7 @@ export type Item =
 
 export interface Task {
   id: number;
+  chat: number; // the id of the chat's first task: a chat is its turns (D68)
   text: string;
   startedAt: number;
   endedAt: number | null;
@@ -62,23 +63,26 @@ export interface State {
   running: boolean;
   notice: string;
   tasks: Task[];
-  selected: number | null; // null: the start screen
+  selected: number | null; // the chat shown; null: the start screen
   view: "work" | "settings" | "connections";
   pendingFolder: { id: string; path: string } | null; // resolved by the server, not yet added
   pendingServer: { id: string; host: string; url: string } | null; // shown, not yet connected
   connecting: boolean;
+  signingIn: string; // the service whose sign-in page is open
+  pendingSignin: { id: string; name: string; host: string; signInHost: string } | null;
 }
 
 export type Action =
   | { type: "message"; msg: ServerMessage; now: number }
   | { type: "open" }
   | { type: "closed"; why: string; now: number }
-  | { type: "start"; text: string; now: number }
+  | { type: "start"; text: string; followUp: boolean; now: number }
   | { type: "stopping" }
   | { type: "select"; id: number | null }
   | { type: "settings" }
   | { type: "connections" }
   | { type: "forgetServer" }
+  | { type: "forgetSignin" }
   | { type: "dismiss" }
   | { type: "forgetFolder" };
 
@@ -97,6 +101,8 @@ export function initialState(token: string | null): State {
     pendingFolder: null,
     pendingServer: null,
     connecting: false,
+    signingIn: "",
+    pendingSignin: null,
   };
 }
 
@@ -137,8 +143,12 @@ function outcomeState(text: string): StepState {
   return text.startsWith("denied") ? "denied" : "bad";
 }
 
-const newTask = (id: number, text: string, now: number): Task => ({
+/** The turns of one chat, oldest first. */
+export const turnsOf = (tasks: Task[], chat: number | null): Task[] => tasks.filter((t) => t.chat === chat);
+
+const newTask = (id: number, text: string, now: number, chat: number = id): Task => ({
   id,
+  chat,
   text,
   startedAt: now,
   endedAt: null,
@@ -185,13 +195,15 @@ function receive(s: State, msg: ServerMessage, now: number): State {
         settings: msg.settings,
         running: msg.running,
         connecting: msg.connecting,
+        signingIn: msg.signing_in,
+        pendingSignin: null,
         pendingFolder: null,
         pendingServer: null,
       };
       if (msg.running && !activeTask(s)) {
         // this page connected while a task was already running
         const t = newTask(s.tasks.length, "Task started from another window", now);
-        return { ...next, tasks: [...s.tasks, t], selected: t.id, view: "work" };
+        return { ...next, tasks: [...s.tasks, t], selected: t.chat, view: "work" };
       }
       return msg.running
         ? next
@@ -208,7 +220,7 @@ function receive(s: State, msg: ServerMessage, now: number): State {
       // A question has a time limit: bring it to the front, whatever page is open.
       return {
         ...patch(s, () => ({ ...t, items: [...t.items, { kind: "approval", key, at: now, approval, closed: null }] })),
-        selected: t.id,
+        selected: t.chat,
         view: "work",
       };
     }
@@ -222,9 +234,13 @@ function receive(s: State, msg: ServerMessage, now: number): State {
     case "folder_pending":
       return { ...s, pendingFolder: { id: msg.id, path: msg.path }, notice: "" };
     case "notice":
-      return { ...s, notice: msg.text, pendingFolder: null, pendingServer: null };
+      return { ...s, notice: msg.text, pendingFolder: null, pendingServer: null, pendingSignin: null };
     case "connection_pending":
       return { ...s, pendingServer: { id: msg.id, host: msg.host, url: msg.url }, notice: "" };
+    case "signin_pending": {
+      const { id, name, host, sign_in_host: signInHost } = msg;
+      return { ...s, pendingSignin: { id, name, host, signInHost }, notice: "" };
+    }
   }
 }
 
@@ -242,8 +258,9 @@ export function reduce(s: State, a: Action): State {
         why: s.why || a.why,
       };
     case "start": {
-      const t = newTask(s.tasks.length, a.text, a.now);
-      return { ...s, tasks: [...s.tasks, t], selected: t.id, view: "work", running: true, notice: "" };
+      // a follow-up is sent for the newest chat only, so it belongs to the newest task's chat
+      const t = newTask(s.tasks.length, a.text, a.now, a.followUp ? s.tasks.at(-1)?.chat : undefined);
+      return { ...s, tasks: [...s.tasks, t], selected: t.chat, view: "work", running: true, notice: "" };
     }
     case "stopping":
       return patch(s, (t) => ({ ...t, stopping: true }));
@@ -255,6 +272,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, view: "connections" };
     case "forgetServer":
       return { ...s, pendingServer: null };
+    case "forgetSignin":
+      return { ...s, pendingSignin: null };
     case "dismiss":
       return { ...s, notice: "" };
     case "forgetFolder":

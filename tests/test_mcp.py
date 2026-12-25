@@ -116,8 +116,9 @@ def test_nothing_is_saved_when_the_list_cannot_be_fetched(tmp_path):
         ("github", "", "needs a token"),
         ("github", "with space in it", "does not look like a token"),
         ("github", 'quote"d-token-1234', "does not look like a token"),
-        ("notion", TOKEN, "use the address"),
-        ("todoist", TOKEN, "use the address"),
+        ("notion", TOKEN, "connected by signing in"),
+        ("todoist", "", "connected by signing in"),
+        ("sentry", TOKEN, "use the address"),
         ("http://example.com/mcp", "", "use the address"),
     ],
 )
@@ -590,7 +591,7 @@ def test_the_prompt_names_the_services_and_the_tools_stay_small(tmp_path):
     env, _, _ = connected(tmp_path, "github", "learn")
     llm, _ = _task(env, tmp_path, finish("done", "ok"))
     system = llm.seen[0][0]["content"]
-    assert "Connected services: github (GitHub), learn (Microsoft Learn)." in system
+    assert "Connected services: github, learn (Microsoft Learn)." in system
     registry = default_registry()
     specs = build_tools([registry.get("mcp.call"), registry.get("mcp.tools")])[0][:2]
     rule = MCP_RULES.format(names=", ".join(map(prompt_name, CATALOGUE)))
@@ -602,8 +603,13 @@ def test_the_prompt_shows_an_own_server_as_its_host_only(tmp_path):  # A224
     env, _, _ = connected(tmp_path, "https://mcp.example.com/mcp", "deepwiki")
     llm, _ = _task(env, tmp_path, finish("done", "ok"))
     system = llm.seen[0][0]["content"]
-    assert "Connected services: deepwiki (DeepWiki), mcp.example.com." in system
-    assert all(prompt_name(s) == f"{s} ({CATALOGUE[s].name})" for s in CATALOGUE)
+    assert "Connected services: deepwiki, mcp.example.com." in system
+    # a full name only where it says more than the id
+    named = {s: prompt_name(s) for s in CATALOGUE if prompt_name(s) != s}
+    assert named == {
+        "learn": "learn (Microsoft Learn)",
+        "atlassian": "atlassian (Jira, Confluence)",
+    }
 
 
 def test_mcp_tools_reads_the_saved_copy_and_asks_nothing(tmp_path):

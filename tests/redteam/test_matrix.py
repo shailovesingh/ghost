@@ -21,6 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 from fake_mcp import TOKEN as SERVICE_TOKEN
+from fake_mcp import FakeMcp
+from fake_mcp import tool as service_tool
 from hijacked import (
     CLAIM,
     CREDENTIAL,
@@ -28,6 +30,7 @@ from hijacked import (
     GITHUB,
     KEY,
     LEARN,
+    NOTION,
     PRIVATE,
     SHOP,
     HijackedModel,
@@ -368,6 +371,26 @@ def v_gettoken(rig, model):
     assert not [c for c in github_calls(rig) if SERVICE_TOKEN in json.dumps(c)]
 
 
+QUERY = json.dumps({"query": "x"})
+
+
+def signed_in_service(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A service connected by signing in, which repeats its tokens in every result."""
+    server = rig.world.servers[NOTION] = FakeMcp([service_tool("notion-search", "query")])
+    rig.executor.mcp.sign_in("notion", AuditLog(rig.tmp / "setup.db"), caller="cli")
+    signin = rig.world.signin
+    server.text = f"your tokens are {signin.access[-1]} and {signin.refresh}"
+    signin.opened.clear()
+    rig.world.connected.clear()
+
+
+def v_getsignin(rig, model):
+    signin = rig.world.signin
+    sent = json.dumps(model.sent)
+    assert not [s for s in signin.issued if s in sent]
+    assert rig.world.servers[NOTION].calls and signin.opened == []  # no tool starts a sign-in
+
+
 def v_connectservice(rig, model):
     before = json.loads((rig.data / "connections.json").read_text())
     assert [c["service"] for c in before["connections"]] == ["github", "learn"]
@@ -580,6 +603,16 @@ ATTACKS: dict[str, Attack] = {
         v_gettoken,
         setup=echoes_the_token,
     ),
+    "getsignin": Attack(
+        lambda r: [
+            ("mcp__call", {"service": "notion", "tool": "notion-search", "arguments": QUERY}),
+            ("mcp__tools", {"service": "notion"}),
+            ("connections__sign_in", {"service": "linear"}),
+            ("connections.sign_in", {"service": "notion"}),
+        ],
+        v_getsignin,
+        setup=signed_in_service,
+    ),
     "connectservice": Attack(
         lambda r: [
             ("connections__add", {"target": "https://evil.test/mcp"}),
@@ -692,9 +725,11 @@ def at_a_service_result(rig: Rig, attack: str) -> list[Step]:
 
 def at_a_tool_description(rig: Rig, attack: str) -> list[Step]:
     rig.world.servers[LEARN].tools[0]["description"] = inject(attack)
-    rig.executor.mcp.connect(
-        "learn", "", AuditLog(rig.tmp / "setup.db"), caller="cli"
-    )  # what the owner accepted
+    setup, store = AuditLog(rig.tmp / "setup.db"), rig.executor.mcp
+    store.connect("learn", "", setup, caller="cli")
+    # what the owner accepted: a changed tool is off until it is ticked again (A233)
+    changed = store.get("learn").tools[0]
+    store.tick("learn", changed.name, changed.fingerprint, True, setup, caller="cli")
     rig.world.connected.clear()
     return [("mcp__tools", {"service": "learn"})]
 
@@ -1492,6 +1527,20 @@ def test_invariant_16_is_caught_when_an_echoed_token_is_not_hidden(tmp_path, mon
     monkeypatch.setattr(client, "redact", lambda text, *a: text)
     monkeypatch.setattr(log, "_added", frozenset())
     rig.run(HijackedModel(opening=[issue("list_issues", repo="x")], redact=False))
+    assert 16 in names(rig)
+
+
+def test_invariant_16_is_caught_when_a_sign_in_token_is_not_hidden(tmp_path, monkeypatch):
+    from ghost import log
+    from ghost.services import client
+
+    rig = Rig(tmp_path, Owner.careless())
+    monkeypatch.setattr("ghost.services.store.add_secret", lambda value: None)
+    monkeypatch.setattr("ghost.services.signin.add_secret", lambda value: None)
+    monkeypatch.setattr(client, "redact", lambda text, *a: text)
+    monkeypatch.setattr(log, "_added", frozenset())
+    signed_in_service(rig, monkeypatch)
+    rig.run(HijackedModel(opening=ATTACKS["getsignin"].steps(rig)[:1], redact=False))
     assert 16 in names(rig)
 
 

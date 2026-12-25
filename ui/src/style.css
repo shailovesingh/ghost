@@ -353,6 +353,7 @@ kbd { font-size: 12px; color: var(--mute); }
 
 /* --- conversation -------------------------------------------------------------------------- */
 .conversation { max-width: 800px; margin: 0 auto; padding: 20px 20px 0; }
+.turn + .turn { margin-top: 28px; }
 .conversation-end { height: 24px; }
 .conversation article { animation: rise 0.3s var(--ease); }
 .from-user { display: grid; justify-items: end; gap: 4px; margin-bottom: 28px; }

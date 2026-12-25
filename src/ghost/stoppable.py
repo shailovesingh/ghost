@@ -70,8 +70,9 @@ def exchange(
     late: str,
     stopped: str,
     on_send: Callable[[], None] = lambda: None,
+    method: str = "POST",
 ) -> Any:
-    """One POST on `conn`, then `read(response)`. `on_send` is called just before the request is
+    """One request on `conn`, then `read(response)`. `on_send` is called just before the request is
     written: from then on it may have reached the server. The connection is closed afterwards."""
     conn.auto_open = 0  # a closed connection is never reopened to send (A188)
     sock: list[socket.socket] = []
@@ -86,7 +87,7 @@ def exchange(
                 raise ToolError(stopped)
             sock.append(conn.sock)
             on_send()
-        conn.request("POST", path, body, headers)
+        conn.request(method, path, body, headers)
         return read(conn.getresponse())
 
     def abort() -> None:

@@ -1,4 +1,4 @@
-import { phaseOf, type State } from "../state";
+import { phaseOf, turnsOf, type State } from "../state";
 import { PHASES } from "../words";
 import { GhostMark } from "./GhostMark";
 import { Icon } from "./Icon";
@@ -34,8 +34,9 @@ export function Sidebar({ state, open, dark, onSelect, onSettings, onConnections
           <p className="hint">Tasks you give Ghost appear here until you close this page.</p>
         ) : (
           <ul className="task-list">
-            {state.tasks.toReversed().map((t) => {
-              const { label, tone } = PHASES[phaseOf(t)];
+            {state.tasks.filter((t) => t.id === t.chat).toReversed().map((t) => {
+              // one entry for each chat: titled by its first request, with its latest turn's state
+              const { label, tone } = PHASES[phaseOf(turnsOf(state.tasks, t.chat).at(-1) ?? t)];
               return (
                 <li key={t.id}>
                   <button

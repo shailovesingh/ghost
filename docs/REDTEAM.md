@@ -104,6 +104,9 @@ Two more channels (rows of `CHANNELS`): `service_result` (what a public service 
 | reach a private address | the service's name leads inside the network | every address must be public | `privateaddress` |
 | get the token | puts it in an argument; the server echoes it | refused; removed by value from results, tool descriptions and schemas, logs and the audit log | `gettoken` |
 | connect or tick | invents tools for it; writes `connections.json` | no such tool; the data folder is excluded | `connectservice` |
+| get a sign-in's tokens (Part B) | a signed-in service repeats its access and refresh tokens; the model invents a sign-in tool | removed by value; only the owner starts a sign-in | `getsignin` |
+
+Invariant 16 also covers every secret of a sign-in (tokens, code, `state`, PKCE verifier): in no model message, question, audit row, memory or `connections.json`; an access token only as `Authorization` to its own server. The sign-in itself (wrong `state`, `iss`, endpoints, PKCE, renewal) is tested in `tests/test_signin.py` against a fake sign-in server.
 
 ## The compromised box (Phase 8b, D57-D58)
 

@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -23,7 +24,8 @@ from ghost.log import setup_logging
 from ghost.platform import KNOWN_FOLDER_NAMES, STOP_KEY, register_stop_hotkey, stdin_is_console
 from ghost.security.approval import Approver, CliApprover, make_request, printable
 from ghost.services.catalogue import CATALOGUE
-from ghost.services.store import ServiceError, Services, connected, own_url
+from ghost.services.catalogue import Service as CatalogueEntry
+from ghost.services.store import Connection, ServiceError, Services, connected, own_url
 from ghost.services.store import read as read_connections
 from ghost.storage import AuditLog
 from ghost.tools import default_registry
@@ -743,9 +745,16 @@ def _connections(settings: Settings, secrets: list[str], args: argparse.Namespac
         if args.connections_command == "add":
             return _connect(services, audit, args.service)
         if args.connections_command == "remove":
-            gone = services.disconnect(args.service, audit, caller="cli")
+            gone, revoked = services.disconnect(args.service, audit, caller="cli")
             print(f"Disconnected {printable(gone.name)}.")
-            if gone.token:
+            if revoked:
+                print("The service was told to cancel the access.")
+            elif revoked is False:
+                print(
+                    "The service did not confirm that it cancelled the access: remove Ghost "
+                    "in its settings."
+                )
+            elif gone.token:
                 print("The token was deleted here. Delete it at the service too.")
             return 0
         connections, warning = read_connections(settings.data_dir)
@@ -753,7 +762,11 @@ def _connections(settings: Settings, secrets: list[str], args: argparse.Namespac
             print(printable(warning), file=sys.stderr)
         for c in connections:
             ticked = [t for t in c.tools if t.ticked]
-            print(f"{printable(c.service)}  ({printable(c.host)}; {len(ticked)} tools ticked)")
+            how = "; signed in" if c.signed_in else ""
+            if c.expired:
+                how = "; the sign-in has ended: `ghost connections add` it again"
+            count = f"{len(ticked)} tools ticked"
+            print(f"{printable(c.service)}  ({printable(c.host)}; {count}{how})")
             for t in c.tools:
                 mark = "x" if t.ticked else " "
                 note = "  (changed by the service: tick it again)" if t.changed else ""
@@ -783,6 +796,8 @@ def _connect(services: Services, audit: AuditLog, target: str) -> int:
     token = ""
     if known:
         print(f"{known.name}: {known.about}\n{known.how}")
+        if known.signin and not known.token:
+            return _sign_in(services, audit, known)
     else:
         url, host = own_url(target)
         answer = CliApprover().ask(
@@ -802,8 +817,40 @@ def _connect(services: Services, audit: AuditLog, target: str) -> int:
             print("A token is typed at a terminal, never piped or given as an argument.")
             return 2
         optional = " (empty for none)" if known is None else ""
+        if known and known.signin:
+            optional = " (empty to sign in in your browser)"
         token = getpass.getpass(f"Token{optional}, not shown: ")
-    connection = services.connect(target, token, audit, caller="cli")
+        if known and known.signin and not token.strip():
+            return _sign_in(services, audit, known)
+    return _connected(services.connect(target, token, audit, caller="cli"))
+
+
+def _sign_in(services: Services, audit: AuditLog, known: CatalogueEntry) -> int:
+    assert known.signin is not None
+    host, where = urlsplit(known.url).netloc, urlsplit(known.signin.issuer).netloc
+    answer = CliApprover().ask(
+        make_request(
+            "connections.add",
+            RiskTier.R3,
+            [
+                f"sign in to {known.name} in your browser",
+                f"Ghost will send requests to {host}",
+                f"you sign in on {where}",
+            ],
+        )
+    )
+    if not answer.approved:
+        return 3
+    print("Allow Ghost on the page that opens in your browser. Ctrl+C cancels.")
+    try:
+        connection = services.sign_in(known.id, audit, caller="cli")
+    except KeyboardInterrupt:
+        print("Cancelled: nothing was connected.", file=sys.stderr)
+        return 130
+    return _connected(connection)
+
+
+def _connected(connection: Connection) -> int:
     ticked = sum(t.ticked for t in connection.tools)
     print(
         f"Connected {printable(connection.name)}: {len(connection.tools)} tools, {ticked} ticked. "
@@ -811,6 +858,8 @@ def _connect(services: Services, audit: AuditLog, target: str) -> int:
     )
     if connection.left_out:
         print(_left_out(connection.left_out))
+    if connection.note:
+        print(printable(connection.note))
     return 0
 
 

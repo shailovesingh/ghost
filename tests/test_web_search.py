@@ -822,7 +822,7 @@ def test_a_connection_made_after_stop_is_closed_at_once(monkeypatch, loopback):
 # --- A195: the largest results with everything switched on ---------------------------------------
 
 
-@pytest.mark.parametrize(("address", "kept"), [(100, 10), (300, 6)])
+@pytest.mark.parametrize(("address", "kept"), [(100, 10), (300, 7)])
 def test_two_of_the_largest_results_fit_one_request_with_everything_on(tmp_path, address, kept):
     """Titles, extracts and queries of the largest size. With ordinary addresses every one stays;
     with the longest, the newest result keeps all five and the older one as many as fit."""
@@ -831,9 +831,13 @@ def test_two_of_the_largest_results_fit_one_request_with_everything_on(tmp_path,
     )
     # and every service of the catalogue connected (D66): both tools and the rule are sent too
     store = World().services(tmp_path)
-    for service in CATALOGUE:
-        token = "made-up-token-000000" if CATALOGUE[service].token else ""
-        store.connect(service, token, AuditLog(tmp_path / "ghost.db"), caller="cli")
+    for service, known in CATALOGUE.items():
+        audit = AuditLog(tmp_path / "ghost.db")
+        if known.signin and not known.token:
+            store.sign_in(service, audit, caller="cli")
+        else:
+            token = "made-up-token-000000" if known.token else ""
+            store.connect(service, token, audit, caller="cli")
     registry = default_registry()
     names = agent_tool_names(registry, settings)
     assert {"mcp.call", "mcp.tools"} <= names

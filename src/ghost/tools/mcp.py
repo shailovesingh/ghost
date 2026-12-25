@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import Field
 
 from ghost.security.mcp import MAX_ARGUMENT_BYTES, WARNING, argument_lines
-from ghost.services.client import Refused
+from ghost.services.client import Refused, Unauthorized
 from ghost.services.store import SavedTool, Services
 from ghost.tools.base import (
     MAY_HAVE_RUN,
@@ -100,11 +100,23 @@ def _call(args: CallArgs, ctx: ToolContext) -> dict[str, Any]:
         or saved.fingerprint != decided["version"]
     ):
         raise ToolError("the connection or the tool changed since it was approved", denied=True)
-    session = services.session(connection, ctx.check)
+    assert ctx.audit is not None
+    before = services.token(connection)
+    session = services.session(connection, ctx.check, ctx.audit)
+    renewed = session.token != before  # at most one renewal for one call
     try:
-        now = next((t for t in session.list_tools() if t.name == args.tool), None)
+        try:
+            listed = session.list_tools()
+        except Unauthorized:
+            if not connection.signed_in or renewed:
+                raise
+            # nothing has been called yet, so it is safe to renew once and ask again
+            connection = services.renew(args.service, session.token or "", ctx.audit, ctx.check)
+            session = services.session(connection, ctx.check, ctx.audit)
+            renewed = True
+            listed = session.list_tools()
+        now = next((t for t in listed if t.name == args.tool), None)
         if now is None or now.fingerprint != saved.fingerprint:
-            assert ctx.audit is not None
             services.switch_off(args.service, args.tool, now, ctx.audit)
             what = (
                 "the service changed this tool since you accepted it: nothing was called, and "
@@ -121,6 +133,8 @@ def _call(args: CallArgs, ctx: ToolContext) -> dict[str, Any]:
             raise Interrupted(e.reason, note=MAY_HAVE_RUN) from None
         raise
     except ToolError as e:
+        if isinstance(e, Unauthorized) and connection.signed_in and renewed:
+            services.ended(args.service, session.token or "", ctx.audit)
         if session.sent and not isinstance(e, Refused):
             raise ToolError(f"{e}. {MAY_HAVE_RUN}", e.data) from None
         raise

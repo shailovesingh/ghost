@@ -94,8 +94,8 @@ def start_task(page, text="move a.txt to b.txt"):
 
 def full_report(page) -> str:
     """Open the full report, which the page keeps folded, and return its text."""
-    page.get_by_text("Full report", exact=True).click()
-    return page.locator("pre.report").inner_text()
+    page.get_by_text("Full report", exact=True).last.click()  # a chat has one for each turn
+    return page.locator("pre.report").last.inner_text()
 
 
 def test_task_approve_and_report(chromium, live):
@@ -155,7 +155,7 @@ def test_stop_during_a_question(chromium, live):
     live.llm.script = [reply(finish("done", "again"))]
     page.get_by_label("What should Ghost do?").fill("again")
     page.get_by_role("button", name="Start").click()
-    page.get_by_text("Completed", exact=True).first.wait_for()  # (a string predicate is eval)
+    page.locator(".claim", has_text="again").wait_for()  # (a string predicate is eval)
     assert "Result: DONE" in full_report(page)
     page.close()
 
@@ -563,4 +563,92 @@ def test_connecting_a_service_and_ticking_its_tools(chromium, live):  # D66
     confirm = own.get_by_role("group", name="Confirm the server")
     assert "mcp.made-up.example" in confirm.inner_text()
     assert [host for host, _ in live.world.connected if host == "mcp.made-up.example"] == []
+    page.close()
+
+
+# The typing effect's 30 ms timer never fires here, so what it does is seen without a race.
+HELD_TYPING = """
+    const set = window.setInterval.bind(window), clear = window.clearInterval.bind(window);
+    window.__typing = new Set();
+    window.setInterval = (fn, ms) => {
+      if (ms !== 30) return set(fn, ms);
+      const id = set(() => {}, 1e9);
+      window.__typing.add(id);
+      return id;
+    };
+    window.clearInterval = (id) => { window.__typing.delete(id); clear(id); };
+"""
+
+
+def ask(page, text: str, answer: str) -> None:
+    page.get_by_label("What should Ghost do?").fill(text)
+    page.get_by_role("button", name="Start").click()
+    page.locator(".claim", has_text=answer).wait_for()
+
+
+def test_typing_a_click_shows_all_no_replay_and_leaving_stops_the_timer(chromium, live):  # A230
+    live.llm.script = [reply(finish("done", f"answer {n} " + "word " * 100)) for n in (1, 2)]
+    page = chromium.new_page(reduced_motion="no-preference")
+    page.add_init_script(HELD_TYPING)
+    page.goto(live.url)
+    typing, running = page.locator(".typing-top"), "() => window.__typing.size"
+    ask(page, "first", "answer 1")
+    typing.wait_for()
+    page.locator(".typing").click()
+    typing.wait_for(state="detached")
+    assert page.evaluate(running) == 0
+    ask(page, "second", "answer 2")
+    typing.wait_for()
+    assert typing.count() == 1 and page.evaluate(running) == 1  # the older answer stays whole
+    page.get_by_role("button", name="Settings", exact=True).click()  # leaving midway
+    page.get_by_role("region", name="Computer capabilities").wait_for()
+    assert page.evaluate(running) == 0
+    page.get_by_role("navigation").get_by_role("button", name="first").click()
+    page.locator(".claim", has_text="answer 2").wait_for()
+    assert typing.count() == 0 and page.evaluate(running) == 0
+    page.close()
+
+
+def test_a_chat_is_one_entry_with_every_turn(chromium, live):  # A231
+    words = ["one", "two", "three", "four", "five"]
+    live.llm.script = [reply(finish("done", f"answer {w}")) for w in words]
+    page = chromium.new_page(reduced_motion="reduce")
+    page.goto(live.url)
+    entries = page.locator(".task-list button")
+    asked = page.locator(".from-user p")
+    hint = page.locator(".dock > .hint")
+    ask(page, "alpha", "answer one")
+    ask(page, "alpha again", "answer two")
+    ask(page, "alpha once more", "answer three")
+    assert entries.count() == 1 and "alpha" in entries.inner_text()
+    assert asked.all_inner_texts() == ["alpha", "alpha again", "alpha once more"]
+    page.get_by_role("button", name="New chat").click()
+    ask(page, "beta", "answer four")
+    assert entries.count() == 2 and asked.all_inner_texts() == ["beta"]
+    entries.filter(has_text="alpha").click()
+    assert asked.all_inner_texts() == ["alpha", "alpha again", "alpha once more"]
+    assert "only the newest chat" in hint.inner_text()
+    ask(page, "gamma", "answer five")  # from the older chat: a new one
+    assert entries.count() == 3 and asked.all_inner_texts() == ["gamma"]
+    follow_ups = [any("EARLIER IN THIS CHAT" in str(m) for m in sent) for sent in live.llm.seen]
+    assert follow_ups == [False, True, True, False, False]
+    page.close()
+
+
+def test_signing_in_shows_both_hosts_then_connected(chromium, live):  # D73
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_role("button", name="Connections").click()
+    notion = page.get_by_role("region", name="Notion")
+    notion.get_by_role("button", name="Connect", exact=True).click()
+    confirm = notion.get_by_role("group", name="Confirm the sign-in to Notion")
+    assert confirm.inner_text().count("mcp.notion.com") == 2
+    assert live.world.signin.opened == []  # nothing before the yes
+    confirm.get_by_role("button", name="Open the sign-in page").click()
+    notion.get_by_role("button", name="Disconnect").wait_for()
+    content = page.content()
+    assert not [s for s in live.world.signin.issued if s in content]
+    notion.get_by_role("button", name="Disconnect").click()
+    notion.get_by_role("button", name="Connect", exact=True).wait_for()
+    assert len(live.world.signin.revoked) == 2
     page.close()

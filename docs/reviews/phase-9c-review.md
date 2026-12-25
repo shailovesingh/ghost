@@ -313,3 +313,177 @@ The limit test has 1 token left with the longest addresses. I tried it with thre
 - **Take the room from repeated data, not from rules.** A shrunk search result still repeats the query, which is already in the call right before it, and carries an empty `"extract": ""` per hit. Without these two, 7 of 10 of the longest addresses stay **with** the three new services (4,926), which is better than today. The change belongs in `_fit_search`, with the test's demand raised from 6 to 7.
 - **The 250-token limit** for the service rule is a second, separate limit with one token left. The names of the owner's services are data and grow with the list. Measure the rule and the two tools without the names against a fixed limit, and let the full-load test, which counts everything, judge the names. This is a change of what the approved plan (section 9) says, so it belongs in the Part B plan for the owner's approval.
 - Do not remove security wording for space.
+
+## Part B, round 1 (2026-12-25)
+
+Reviewed: the uncommitted diff and new files on `phase-9c` after `4bc1f1f`, against `docs/plans/phase-9c.md` sections 6-13, D66, D71, D73, D74; also A230 and A231. AgentForge's `oauth/flow.py` was read for comparison.
+
+**Verdict: CHANGES REQUIRED.** 0 BLOCKER, 3 MAJOR, 3 MINOR, 1 NIT. I found no way to steal a token, redirect a login or start a sign-in without the owner. The three MAJOR are: a sign-in with a long token looks connected but never works, signing in again silently undoes the owner's ticks, and important lines have no test.
+
+### Findings
+
+### A232 [MAJOR] A token over 4,096 characters connects, and then can never be used or cancelled
+- Where: `services/signin.py` `_SECRET` (up to 16,384), `services/store.py` `_TOKEN` / `token_shaped` (up to 4,096), used in `_unsealed`
+- Problem: the sign-in accepts and saves the token, the page says "Connected", and every later read refuses it as "cannot be read". Disconnecting cannot unseal it either, so the service is never asked to cancel it. A refresh token or client secret over 4,096 characters is read, but is not given to `add_secret` after a restart, so it is not masked.
+- Evidence: my probe with an Atlassian sign-in: 4,096 characters work; 4,097, 6,000 and 16,384 give "connected", then "the saved token cannot be read", and on disconnect 0 tokens cancelled. The developer's report says that up to 16,384 works.
+- Recommendation: one rule for a sign-in's secrets, used when saving, reading and masking. A pasted token may keep its own limit. Test the whole way (sign in, new `Services`, call, disconnect) at 4,097 and 16,384, and masking after a restart for all three secrets.
+- Why it matters: two checks of the same thing in two places drift apart, and the stricter one then breaks what the other let in.
+
+### A233 [MAJOR] Signing in again undoes the owner's ticks, also for a tool the service changed
+- Where: `services/store.py` `_add` (`t.name in ticked`)
+- Problem: every connection starts with the default ticks. In Part B "Sign in again" is the normal way back after an ended sign-in, so a tool the owner switched off comes back on, and nothing says so. It also passes the wall against changed tools: a tool that changed at the service is accepted and ticked in its new form without the owner having looked. The plan (section 8.6) and the catalogue's own comment say "ticked at **first**".
+- Evidence: probe. The owner unticks `notion-search` and `notion-create-pages` and ticks `notion-other`; the service changes `notion-create-pages`; after signing in again both are ticked and `notion-other` is not.
+- Recommendation: if the service is already connected, keep the tick of every tool with the same fingerprint; a changed tool is off and marked as changed; a new tool is off. The defaults apply only when there was no connection. The same for connecting again with a pasted token. Say it on the page and in the documents.
+- Why it matters: every call is still asked, so nothing runs by itself. But a choice the owner made must not be reversed by a repair.
+
+### A234 [MAJOR] Security lines of the sign-in can be removed and every sign-in test still passes
+- Where: `tests/test_signin.py`, `tests/fake_signin.py`
+- Problem and evidence: I removed one line at a time in a copy outside the repository and ran `test_signin.py` and `test_signin_ui.py`. Caught: `state`, `Host`, `iss`, marking before sending, the stale-token check, the lock. **Not caught (76 passed):**
+  - `resource` in the code exchange, and in the renewal (it binds the token to the one service);
+  - the check of the sealed token endpoint against the fixed sign-in server at a renewal;
+  - `client_secret_basic`, the default when a service gives a secret without saying how to show it. No test uses it; Atlassian gives a secret;
+  - `token_type` must be bearer; the size limit of an answer;
+  - the check for a running task before the browser opens (`Services.sign_in`).
+  - Two more survive these two files only: the token bound to its address, and the check for a running task when saving. `test_mcp.py` tests both for a pasted token; a sign-in needs its own test of the first.
+- Recommendation: let the fake sign-in server refuse a token request without the right `resource`, and check the client's secret in the way it registered (basic, post, none). Add one test for each other line.
+- Why it matters: a fake that accepts everything proves only that the code runs. Nobody has signed in for real yet, so these tests are the only proof there is.
+
+### A235 [MINOR] Tokens that Ghost drops are not always cancelled at the service
+- Where: `services/store.py` `sign_in` (`except Exception`), `_add`
+- Problem: (1) signing in again replaces the old tokens without asking the service to cancel them; a later Disconnect cancels only the new ones, though the page says it cancels the access. (2) Ctrl+C on the console while the tool list is fetched is a `KeyboardInterrupt`, which `except Exception` does not catch: "nothing was connected", but the service keeps the access.
+- Evidence: probes. After a second sign-in, 0 revocations; after Ctrl+C, 1 token issued and 0 cancelled.
+- Recommendation: (1) after the new connection is saved, cancel the old grant with its own client id, and say it if that was not confirmed. The orchestrator should check at Todoist that this does not end the new one. (2) `except BaseException`.
+- Why it matters: access nobody uses and nobody sees is the kind that is forgotten.
+
+### A236 [MINOR] A 403 renews tokens, and some ended sign-ins are never shown as ended
+- Where: `tools/mcp.py` `except Refused`, `services/client.py` `Refused` (401 **and** 403), `services/store.py` `renew`
+- Problem: (1) 403 means "not allowed", for example when an organisation's admin blocks the program. New tokens do not help, yet every call uses up a one-time refresh token, and each use risks losing the sign-in. (2) With no refresh token, or when the new token is refused as well, the connection is not marked, so the page never offers "Sign in again" (plan 8.5).
+- Evidence: probe: three calls against a 403 made three renewals, `expired` stayed false. A 401 without a refresh token tells the model "sign in again", but the page shows nothing.
+- Recommendation: renew only after a 401. Mark the connection as ended when there is no refresh token, or when a 401 follows a successful renewal.
+- Why it matters: 401 is "who are you", 403 is "I know you, and no". Only the first is cured by a new token.
+
+### A237 [MINOR] A program that reads `connections.json` at the wrong moment costs the owner the sign-in
+- Where: `services/store.py` `_change` (`os.replace`)
+- Problem: on Windows a file cannot be replaced while another program has it open. If that happens after a successful renewal, the new tokens are lost and the old refresh token is used up. Until now a failed save cost one click; now it costs a sign-in. Readers are the page's status, a second Ghost, an indexer or a virus scanner.
+- Evidence: probe with the file held open for reading during a renewal: `PermissionError`, `expired: True`.
+- Recommendation: repeat only the `os.replace` for up to about 2 seconds on `PermissionError`.
+- Why it matters: the step after something that cannot be undone needs the most patience.
+
+### A238 [NIT] Three sentences for the documents
+- R21 says what PKCE stops, but not what it leaves: a program under your account that reads the address of the sign-in page knows the `state` **and** the challenge. It could answer with a code of its own account, and Ghost would then be connected to a stranger's workspace. Out of scope like the rest of that row, but it should say so.
+- Stop during a renewal ends the sign-in (probe). That is the safe choice; write it under the known limits.
+- LEARNING_GUIDE: "Ghost's own server list cannot use sign-in" should be "your own server cannot use sign-in".
+
+### What I attacked and what held
+
+- **Listener.** 300 half-open connections did not delay the right answer. A broken request line, a 80,000-character path, 50 parameters, odd bytes in `state`, a wrong path, `Host` or method neither end nor block the sign-in and print nothing. A web page cannot end it: it does not know the `state`. An answer that ends it wrongly needs the right `state`.
+- **Errors.** No path quotes the code, a token, the secret, the verifier or the state: only fixed sentences, the HTTP status and the exception's type.
+- **Endpoints, `iss`, PKCE, redirects.** As planned and as in AgentForge. Leaving out the discovery of the resource's metadata (RFC 9728) is right here: both addresses are in the code.
+- **Renewal.** Two Ghosts renew once. A crash or lost answer never leads to a second use of the refresh token. A connection moved to another service in the file is refused, because the token is sealed with its address. An old Part A file works.
+- **Where the token goes.** Only to the fixed address, as `Authorization`. Not in the box, prompt, page, history, audit log or the file. Red-team invariant 16 became stricter, not looser.
+- **Consent.** Page and console show both hosts first; the page can name a service, never an address; an id works once. A page that takes over sees the open sign-in and can cancel it, and cannot confirm the other page's question. Starting a task closes a sign-in.
+- **Rights and default ticks.** As in the plan. Prompt: 250 of 250, full load with 7 addresses.
+- **A231.** One value decides both `follow_up` and the grouping. A turn without a result changes nothing on the server, the mark a result carries is the server's for the whole chat, and a lost page does not reconnect. So the shown private mark is always the server's, also when `replyTo` is an earlier turn. Approvals open in the newest chat, the only one that can run.
+- **Changed tests.** None loosened. `full_report` opens the last report because a chat now has several.
+- **A230** is fixed.
+
+### Verification (run by me)
+
+- `ruff check .`: "All checks passed!"; `ruff format --check .`: "207 files already formatted".
+- Default suite, in parts: 456 + 414 + 968 + 522 + 711 + 674 + 55 = 3,800 passed, 2 skipped. `-m ui`: 27 passed.
+- Not repeated: `-m sandbox`. Not proven by anyone: code exchange, renewal and cancelling at a real service.
+
+### Later
+- Cancelling at the service on Disconnect can take up to a minute if the service does not answer, and cannot be stopped.
+
+## Part B, round 2 (2026-12-25)
+
+Reviewed: the fixes of A232-A238, uncommitted on `phase-9c`.
+
+**Verdict: CHANGES REQUIRED**, for one finding: A239. All seven earlier findings are fixed. A239 is a mistake in the fix of A235; it needs a few lines and a check of those lines, not another full review.
+
+**Nothing open must block a sign-in with a real account.** A239 can leave a connection that looks connected and is not; it leaks nothing and gives no access, and signing in again repairs it. It should be fixed before the commit.
+
+### Status
+
+| ID | Status | Checked by |
+|---|---|---|
+| A232 | fixed | one rule, `client.token_shaped`; the tests go the whole way at 4,097 and 16,384 characters, masking after a restart included. Removing the masking of the other secrets is caught |
+| A233 | fixed | probe with Linear: key, then sign-in, then key again. An unticked default stays off, a deleting tool the owner ticked stays on, a changed one is off and marked, also at the next connection; a tool that went away and came back is off |
+| A234 | fixed | all nine uncaught mutations of round 1 repeated: each now fails a test. The fake sign-in server checks `resource` and how the program shows itself |
+| A235 | fixed as asked, **but see A239** | the old one is cancelled after the new one is saved, with its own client id, and the lock is free during the request |
+| A236 | fixed | 403 renews nothing; at most one renewal for one call; a `tools/call` is never repeated; ended is marked only for the token that was refused |
+| A237 | fixed | with a real open file: a reader of 0.7 s costs 0.9 s, one that never closes gives an error after 2.3 s |
+| A238 | fixed | read |
+
+### A239 [MAJOR] An interruption after saving cancels the new sign-in, and Ghost still shows "Connected"
+- Where: `services/store.py` `sign_in` (`except BaseException: signin.revoke(known, grant, ...)`) around `_add`
+- Problem: since A235, `_add` also cancels the **old** sign-in after the new one is saved. Whatever is raised from the moment of saving (Ctrl+C during that request, a failed `audit.update` after the file was replaced) runs the handler for "not saved" and cancels the **new** tokens. The console then says "nothing was connected", the page "Not connected", while the saved connection is shown as connected and holds dead tokens. The `audit.update` case needs no Ctrl+C and no earlier sign-in: a locked or full audit database is enough.
+- Evidence: found by the orchestrator and by me separately. Probes: `KeyboardInterrupt` in the first or in the second request that cancels the old tokens; `KeyboardInterrupt` or `sqlite3.OperationalError` in `audit.update`. All four: new connection saved, `expired: False`, its tokens cancelled.
+- A second way to the same end: if a service gives the same access token again, cancelling the old one ends the new one (probe with a fake that does this; whether a real service does is not known).
+- Recommendation: cancel the new grant only while it is not saved, for example only if the saved connection does not have the new id. Cancel the old one after and outside that `try`; if that is interrupted, the new connection is good and only the note is missing. The console must not say "nothing was connected" when it was. When cancelling the old grant, leave out every token that the new one also has. One test for each of the four cases, and one for the same token.
+- Why it matters: an "undo" may only cover what has not been completed. When a step is added after the commit point, the undo has to end before it.
+- Blocks a real sign-in: no. Fix before the commit.
+
+### A240 [NIT] A service that lists tools without checking the token never leads to "sign in again"
+- Where: `tools/mcp.py`, the handler of `Unauthorized`
+- Problem: only a 401 on the list renews. If the list is given to anyone and only the call answers 401, nothing is renewed and nothing is marked, call after call (probe: three calls, no renewal, `expired: False`). It needs a service that also does not say when the token ends. The message does say "connect again".
+- Recommendation: after a 401 on the call, renew before the **next** call, or mark the sign-in as ended. Never repeat the call itself.
+- Blocks a real sign-in: no. Look at it only if a real service behaves so.
+
+### A241 [NIT] Three more lines without a test
+- Removed one at a time, all 100 sign-in tests pass: the check of the sealed **revocation** endpoint against the fixed sign-in server; "at most one renewal for one call" (`or renewed`); in `ended`, that the refused token is still the saved one (it protects a renewal by another Ghost).
+- The code is right in all three. Blocks a real sign-in: no.
+
+### Answers to the questions of this round
+
+- **Is it said before the owner can use it?** Yes. The console prints which tools were turned off, the page shows it as a notice, and the tool itself says "It changed: read it, then tick it again".
+- **A crash between saving the new and cancelling the old sign-in** leaves the old access at the service, unannounced. Acceptable: the other order could leave the owner with neither.
+- **A 401 for another reason** right after a successful renewal ends the sign-in although it may be good. The connection is TLS to the service's own host, so it is the service that says it. The cost is one more sign-in.
+- **Time under the lock** in a renewal is at most about 34 s (2 s for each of two saves, 30 s for the request). Another process waits 40 s for its own renewal. Ticking or disconnecting waits 2 s and then says "try again".
+- **The red-team channel `tool_description`** is still fair, and closer to the truth: the owner accepts a changed tool without reading, the hostile text reaches the model, and the walls must hold. The channel still checks that the model saw it. No assertion was loosened.
+
+### Verification (run by me)
+
+- `ruff check .`: "All checks passed!"; `ruff format --check .`: "207 files already formatted".
+- Default suite in 5 parts: 658 + 857 + 504 + 1131 + 674 = 3,824 passed, 2 skipped. `-m ui`: 27 passed. `-m sandbox tests/sandbox`: 15 passed, 1 skipped.
+- 20 mutations in a copy outside the repository: 17 caught, 3 are A241.
+- Still proven by nobody: the exchange of a code, renewal and cancelling at a real service. At the first real sign-ins, sign in twice at Todoist and check that cancelling the old access leaves the new one alive.
+
+## Part B, closing check (2026-12-25)
+
+Reviewed: only the fixes of A239 and A241, uncommitted on `phase-9c`.
+
+**Verdict: APPROVED.** Nothing must be fixed before the commit. Open nits: A240, A242 (and A223 from Part A).
+
+| ID | Status | Checked by |
+|---|---|---|
+| A239 | fixed | `_add` raises only if the new connection is not in the file (looked up by its id); the old sign-in is cancelled afterwards, outside the undo, without any token the new one also has. My probes of round 2 now end with a saved, living connection |
+| A240 | open [NIT] | left as agreed |
+| A241 | fixed | a test for each of the three lines, read; the developer's report shows each failing without its line |
+
+### Can anyone believe something was saved that was not, or the reverse?
+
+I let `audit.update` fail, with a database error and with Ctrl+C, at every kind of change (add, tick, remove, renew, renewed, not sent), and let the save itself fail together with the audit log (add, tick, remove, renewed).
+
+- **Database error after the save:** every caller goes on, and the change is in the file.
+- **Save failed:** every caller gets an error, also when the audit log fails as well. A new sign-in is then cancelled at the service, the old one stays and is not cancelled.
+- **Interrupted before the file is replaced:** the old connection stays, the new tokens are cancelled, no temporary file is left.
+- **The audit row "started"** is honest: it says that a change was begun and that its end was not recorded. It does not say which end; the file does. No row says "ok" for something that was not saved.
+- **Ctrl+C right after the first mark of a renewal** (a very short moment) leaves the sign-in marked as ended although nothing was sent. That is the safe direction and costs one sign-in.
+
+### Is an interrupt swallowed?
+
+Only after a new connection is saved: in `_add`, and while the old sign-in is being cancelled. The command then prints the true result ("Connected", with the note about the old access) and ends by itself, so nothing goes on that the owner wanted to stop. Everywhere else Ctrl+C passes through.
+
+### A242 [NIT] Two sentences on the console after Ctrl+C
+- Where: `__main__.py` `_sign_in`, and `connections remove`
+- Problem: (1) the window the developer names, between saving and cancelling the old sign-in: "nothing was connected" is then untrue. It is a few instructions long, the connection is good, and `ghost connections` shows it. **Acceptable.** (2) Ctrl+C while `connections remove` waits for the service: the connection is gone here, but the command ends with a traceback and does not say that the service may still list the access (probe).
+- Recommendation: (1) "Cancelled. `ghost connections` shows what is connected." (2) Catch it and print the sentence that is already there for "did not confirm".
+
+### Verification (run by me)
+
+- `ruff check .`: "All checks passed!"; `ruff format --check .`: "208 files already formatted".
+- `test_signin.py` and `test_signin_ui.py`: 112 and `test_mcp.py` and `test_mcp_ui.py`: 156, together 268 passed.
+- 5 mutations of the A239 lines in a copy outside the repository: all caught (two of them by the escaping Ctrl+C that ends the test run).
+- Not repeated: the full default suite, `-m ui`, `-m sandbox`. Still proven by nobody: a real sign-in.

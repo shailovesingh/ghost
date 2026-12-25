@@ -43,6 +43,16 @@ _ARGUMENT = re.compile(r"[A-Za-z0-9_.$@:-]{1,64}")
 _SESSION = re.compile(r"[\x21-\x7e]{1,512}")
 _VERSION = re.compile(r"\d{4}-\d{2}-\d{2}")
 _UNSUPPORTED_VERSION, _NO_METHOD = -32022, -32601
+# What a token or a sign-in's secret looks like, for everything that takes, saves, sends or masks
+# one (A232). Printable ASCII without space, quote and backslash: it goes into a header, and stays
+# itself when a log line is written as JSON.
+_TOKEN = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]{16,16384}")
+
+
+def token_shaped(text: str) -> bool:
+    """Could this be a token? Only then may it be given to `add_secret`: a mistyped letter would
+    be masked in everything Ghost logs, audits and sends from then on (A204)."""
+    return _TOKEN.fullmatch(text) is not None
 
 
 class _Pinned(http.client.HTTPSConnection):
@@ -89,6 +99,10 @@ class Listed:
 
 class Refused(ToolError):
     """HTTP 401 or 403: the request was not carried out."""
+
+
+class Unauthorized(Refused):
+    """HTTP 401, "who are you": the one refusal a new token can cure (A236)."""
 
 
 class _Error(BaseModel):
@@ -172,6 +186,23 @@ def _listed(tool: dict[str, Any]) -> Listed | None:
     )
 
 
+def public_addresses(net: Net, host: str, check: Check, timeout: float) -> list[str]:
+    """The addresses of `host`, every one public, looked up once for the connection."""
+    found = wait(
+        lambda: list(net.resolve(host)),
+        check,
+        timeout,
+        "the service's address could not be looked up in time",
+    )
+    try:
+        public = bool(found) and all(is_public(ipaddress.ip_address(a)) for a in found)
+    except ValueError:
+        public = False
+    if not public:  # one private answer refuses the whole name
+        raise ToolError("the service's name does not lead to a public address")
+    return found
+
+
 class Session:
     """One operation against one server. `sent` turns True when a `tools/call` may have reached
     it: from then on nothing is known if the answer is lost."""
@@ -190,6 +221,10 @@ class Session:
         self.sent = False
         self.left_out = 0  # tools of the last list that Ghost cannot use
 
+    @property
+    def token(self) -> str | None:
+        return self._token
+
     def _left(self) -> float:
         left = self._deadline - time.monotonic()
         if left <= 0:
@@ -198,19 +233,7 @@ class Session:
 
     def _resolve(self) -> list[str]:
         if self._addresses is None:
-            found = wait(
-                lambda: list(self._net.resolve(self.host)),
-                self._check,
-                self._left(),
-                "the service's address could not be looked up in time",
-            )
-            try:
-                public = bool(found) and all(is_public(ipaddress.ip_address(a)) for a in found)
-            except ValueError:
-                public = False
-            if not public:  # one private answer refuses the whole name
-                raise ToolError("the service's name does not lead to a public address")
-            self._addresses = found
+            self._addresses = public_addresses(self._net, self.host, self._check, self._left())
         return self._addresses
 
     # -- the wire ---------------------------------------------------------------------------
@@ -278,9 +301,10 @@ class Session:
         if _SESSION.fullmatch(session := response.getheader("Mcp-Session-Id") or ""):
             self._session = session
         if status in (401, 403):
+            refused = Unauthorized if status == 401 else Refused
             if self._token:
-                raise Refused("the service refused the token (or its rights): connect again")
-            raise Refused(f"the service refused the request (HTTP {status})")
+                raise refused("the service refused the token (or its rights): connect again")
+            raise refused(f"the service refused the request (HTTP {status})")
         if want is None:
             if status >= 300:
                 raise ToolError(f"the service answered HTTP {status}")

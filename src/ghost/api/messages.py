@@ -106,7 +106,32 @@ class ConnectionRemove(_FromPage):
     service: str = Field(max_length=100)
 
 
-ConnectionMessage = ConnectionAdd | ConnectionConfirm | ConnectionTick | ConnectionRemove
+class SigninAsk(_FromPage):
+    """Ask to sign in to a service of Ghost's list: only shown back, with both hosts. The page
+    names a service, never an address."""
+
+    type: Literal["connection_signin"]
+    service: str = Field(max_length=100)
+
+
+class SigninConfirm(_FromPage):
+    type: Literal["connection_signin_confirm"]
+    id: str = Field(max_length=64)  # of the `signin_pending` that showed the hosts
+
+
+class SigninCancel(_FromPage):
+    type: Literal["connection_signin_cancel"]
+
+
+ConnectionMessage = (
+    ConnectionAdd
+    | ConnectionConfirm
+    | ConnectionTick
+    | ConnectionRemove
+    | SigninAsk
+    | SigninConfirm
+    | SigninCancel
+)
 Message = (
     Hello | Start | Answer | Stop | FolderAdd | FolderConfirm | FolderRemove | ConnectionMessage
 )
@@ -154,6 +179,9 @@ class ServiceInfo(BaseModel):
     has_token: bool
     tools: list[ToolInfo] = Field(default_factory=list)
     left_out: int = 0  # tools Ghost cannot use
+    sign_in_host: str = ""  # empty: this service has no sign-in
+    signed_in: bool = False
+    expired: bool = False  # sign in again
 
 
 def _services(settings: Settings) -> list[ServiceInfo]:
@@ -187,7 +215,12 @@ def _services(settings: Settings) -> list[ServiceInfo]:
             how=how,
             needs_token=needs,
             connected=c is not None,
-            has_token=c is not None and c.token is not None,
+            has_token=c is not None and c.token is not None and not c.signed_in,
+            sign_in_host=urlsplit(known.signin.issuer).netloc
+            if (known := CATALOGUE.get(service)) and known.signin
+            else "",
+            signed_in=c is not None and c.signed_in,
+            expired=c is not None and c.expired,
             tools=tools,
             left_out=c.left_out if c else 0,
         )
@@ -253,7 +286,16 @@ class StatusMsg(BaseModel):
     type: Literal["status"] = "status"
     running: bool
     connecting: bool = False  # a service's tools are being fetched
+    signing_in: str = ""  # the name of the service whose sign-in page is open
     settings: Summary
+
+
+class SigninPendingMsg(BaseModel):
+    type: Literal["signin_pending"] = "signin_pending"
+    id: str
+    name: str
+    host: str  # where Ghost sends its requests
+    sign_in_host: str  # where the owner signs in
 
 
 class StepMsg(BaseModel):

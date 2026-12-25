@@ -382,8 +382,8 @@ The owner accepts a tool as it was described. A server can change it afterwards 
 ### 2.69 An approval shows what is sent *(built: 9c Part A)*
 Parse the model's JSON once, refuse what two readers could read differently (a repeated key, NaN), show invisible characters as codes, and send the same object you showed. The approval hash covers those lines.
 
-### 2.70 Signing in with PKCE *(planned: 9c Part B, D73)*
-The sign-in for Notion and Todoist: an authorization code bound to a secret only Ghost made (PKCE), a one-use `state`, a listener on `127.0.0.1`, and sign-in servers fixed in the code. Not built yet.
+### 2.70 Signing in with PKCE *(built: 9c Part B, D73; tested with fakes only)*
+OAuth's authorization code flow lets you allow a program without giving it your password. Ghost registers itself at the service (dynamic registration), opens the service's page, and the service sends your browser back to `127.0.0.1` with a one-use code, which Ghost trades for tokens. A desktop program cannot keep a secret, so **PKCE** binds the code to it: Ghost sends the hash of a random verifier when it starts and the verifier itself when it trades the code, so a stolen code is useless. `state` ties the answer to the request, `iss` (RFC 9207) to the sign-in server. A **refresh token** gets a new access token; some services accept each only once and cancel everything on a second use, so Ghost marks the connection before sending and never retries.
 
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
 
@@ -613,7 +613,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 ### `tests/helpers/target_window.py` and `tests/fake_desktop.py` *(Phase 1b)*
 `open_dialog.py`: a Ghost-owned process that shows the standard Open or Save dialog (`open|save` argument) on an empty folder (for the address-bar and file-dialog tests); nothing is ever typed into it. `target_window.py`: a Ghost-owned Win32 window written with ctypes (a multi-line EDIT, a BUTTON that appends " [pressed]" to the title, a password EDIT; it closes itself after three minutes). The `-m desktop` tests start it as a subprocess with a unique title and kill it by pid; they never touch any other window. `fake_desktop.py`: an in-memory `DesktopAdapter` for the platform-neutral tests.
 
-### `tests/`: 3707 tests (2 of them skipped) by default (Phase 9c Part A; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 24 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
+### `tests/`: 3838 tests (2 of them skipped) by default (Phase 9c; the opt-in counts after this are from 8b), plus 32 opt-in desktop tests, 531 opt-in browser tests, 16 opt-in llm tests, 1 opt-in vision test, 27 opt-in ui tests and the opt-in sandbox tests (15, and the whole red-team matrix through a box)
 - `conftest.py`: an **autouse fixture** that removes every `GHOST_*`/`GROQ_*` variable and runs each test from an empty temp directory. Tests can't accidentally depend on your real `.env` or machine settings. **Test isolation** is a concept worth mentioning. Phase 1a adds an `env` fixture (allowed root, outside dir, data dir, audit log, `FakeApprover`, executor, all inside `tmp_path`, so the real folders are never touched).
 - `test_config.py`: defaults, fail-fast validation, case-insensitive log level, secret never leaks, allowed-root validation.
 - `test_log.py`: valid JSON, extra fields, redaction in message *and* extras, tracebacks.
@@ -660,6 +660,12 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - `stoppable.py` (**new**): the Stop-safe request code moved out of `tools/web.py`, so it exists once.
 - `ui/src/components/ConnectionsPage.tsx` (**new**): the cards, the hidden token field, the tick boxes. Everything a service says is shown as plain text.
 - `tests/fake_mcp.py`, `tests/test_mcp.py`, `tests/test_mcp_ui.py` (**new**): a fake server in memory (and on 127.0.0.1), the client, the tools, the page and the CLI.
+
+### Phase 9c Part B: signing in *(built: D73, D74; tests use fakes, no real sign-in tried)*
+- `services/signin.py` (**new**): the whole sign-in. Why its own module: it is the most delicate code of the phase. The listener takes one request with the right path, `Host` and `state`, writes nothing down and its reply page holds no text from the request. Trade-off: the sign-in servers are fixed in the code, so a service that moves its login breaks until Ghost is updated, and your own server cannot use sign-in.
+- `services/store.py`: seals the tokens, renews under the lock file, revokes on disconnect.
+- `tests/fake_signin.py`, `tests/test_signin.py`, `tests/test_signin_ui.py` (**new**): a fake sign-in server and browser, the attacks, the page and the console.
+- Page: a chat is now a list of turns (A231). Each turn is still its own task with its own limits and approvals (D68); the grouping and `follow_up` come from one decision.
 
 ---
 
@@ -996,6 +1002,15 @@ A: `sk-...` matched inside "disk-encryption-overview", so a documentation addres
 
 **Q: Two programs can change the same file. How do you avoid a lost update?** *(built: A213)*
 A: Do the slow part (asking the server) first, then take a file lock, read again and write. Without the second read, a connection removed meanwhile came back with its token.
+
+**Q: Why does Ghost not discover the sign-in server from the service, as the MCP specification allows?** *(built: D73)*
+A: Because then a hostile or broken server chooses where your login goes. Ghost only signs in to services in its list, with the sign-in server written in the code, and requires every endpoint to be on that host.
+
+**Q: A token renewal was sent and the answer never came. What do you do?** *(built: 9c Part B)*
+A: Ask the owner to sign in again. Some services accept a refresh token once and cancel every token when it is used twice, so a retry can do more harm than a new sign-in. The connection is marked "expired" on disk before the request leaves, so this also holds if Ghost is killed.
+
+**Q: Why PKCE if the listener is on your own computer?** *(built)*
+A: Other programs can watch addresses or listen locally. With PKCE, a code is worthless without the verifier, which only Ghost's memory holds.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
 

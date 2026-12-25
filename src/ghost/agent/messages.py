@@ -72,9 +72,10 @@ MCP_RULES = (
 
 def prompt_name(service: str) -> str:
     """How the prompt names a connected service. The model picks web search over "learn" but not
-    over "learn (Microsoft Learn)" (A224). The name is Ghost's own; an owner's server has none."""
+    over "learn (Microsoft Learn)" (A224). The words are Ghost's own, only where they say more
+    than the id."""
     known = CATALOGUE.get(service)
-    return f"{service} ({known.name})" if known else service
+    return f"{service} ({known.prompt})" if known and known.prompt else service
 
 
 # The record of earlier tasks of a follow-up (D68): a message of its own before the new request.
@@ -346,13 +347,18 @@ def _fit_search(body: dict[str, Any], data: Any, cap: int) -> str | None:
     results = data.get("results") if isinstance(data, dict) else None
     if not results:
         return None
+    # the query is left out: the call this answers holds it
+    rest = {k: v for k, v in data.items() if k != "query"}
     out = None
     for chars, title in ((400, None), (200, None), (80, None), (0, None), (0, 40)):
-        short = [
-            r | {"extract": r.get("extract", "")[:chars], "title": r.get("title", "")[:title]}
-            for r in results
-        ]
-        out = _dumps({**body, "truncated": True, "untrusted_data": data | {"results": short}})
+        short = []
+        for r in results:
+            kept = {k: v for k, v in r.items() if k != "extract"}
+            kept["title"] = r.get("title", "")[:title]
+            if extract := r.get("extract", "")[:chars]:
+                kept["extract"] = extract
+            short.append(kept)
+        out = _dumps({**body, "truncated": True, "untrusted_data": rest | {"results": short}})
         if len(out) <= cap:
             break
     return out

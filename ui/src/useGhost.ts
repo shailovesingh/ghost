@@ -45,7 +45,7 @@ export function useGhost(token: string | null) {
 
   const start = useCallback(
     (task: string, followUp: boolean) => {
-      dispatch({ type: "start", text: task, now: Date.now() });
+      dispatch({ type: "start", text: task, followUp, now: Date.now() });
       send({ type: "start", task, follow_up: followUp });
     },
     [send],
@@ -69,6 +69,9 @@ export function useGhost(token: string | null) {
     tick: (service: string, tool: string, version: string, on: boolean) =>
       send({ type: "connection_tick", service, tool, version, on }),
     remove: (service: string) => send({ type: "connection_remove", service }),
+    signIn: (service: string) => send({ type: "connection_signin", service }),
+    signInConfirm: (id: string) => send({ type: "connection_signin_confirm", id }),
+    signInCancel: () => send({ type: "connection_signin_cancel" }),
   };
   const folders = { add: addFolder, confirm: confirmFolder, remove: removeFolder };
 

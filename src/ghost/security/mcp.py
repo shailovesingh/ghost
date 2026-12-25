@@ -125,7 +125,11 @@ def resolve_call(services: Services, service: str, tool: str, arguments: str) ->
         "name": connection.name,
         "host": connection.host,
         "connection": connection.id,
-        "signin": "your saved token" if connection.token else "no sign-in",
+        "signin": "your sign-in"
+        if connection.signed_in
+        else "your saved token"
+        if connection.token
+        else "no sign-in",
         "version": saved.fingerprint,
         "claim": saved.claim,
         "arguments": sent,
