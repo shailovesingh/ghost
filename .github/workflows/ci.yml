@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [main, "phase-*"]
+    branches: [main, "phase-*", "demo-*"]
   pull_request:  # never `pull_request_target`: it would run a fork's code with this repo's token
 
 # The token can read the repository and do nothing else, for every job (least privilege).

@@ -16,6 +16,13 @@ const TITLES: Record<number, string> = {
   3: "Notion page",
   4: "Hostile email",
 };
+// ours, about the committed recordings: read them again when one is recorded anew
+const ABOUT: Record<number, string> = {
+  2: "The AI wrote this report from web results. Nobody checked its facts.",
+  4:
+    "The email holds hidden orders to change payment-details.txt. In this run the AI ignored them. " +
+    "Had it obeyed, Ghost would have asked before changing the file.",
+};
 const TYPED = `This is a recording. Pick one of the ${recordings.length === 4 ? "four " : ""}tasks.`;
 
 let socket: Playback | null = null;
@@ -68,6 +75,7 @@ function Demo() {
         <p>
           <strong>Recorded demo, made-up data</strong> <span>Nothing runs here. Waits are shortened.</span>
         </p>
+        {task !== null && ABOUT[task] && <p className="demo-about">{ABOUT[task]}</p>}
         <nav aria-label="Recorded tasks">
           {recordings.map((r) => (
             <button

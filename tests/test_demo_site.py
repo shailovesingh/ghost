@@ -237,6 +237,18 @@ def test_nothing_on_the_page_claims_your_computer_or_asks_for_a_token(site, open
         assert page.locator("input[type=password]").count() >= 3  # they are there, and hidden
 
 
+def test_the_bar_explains_the_report_and_the_hostile_email(site, opened):
+    page = opened(site)
+    about = page.locator(".demo-about")
+    assert about.count() == 0
+    pick(page, 4)
+    assert "hidden orders" in about.inner_text()
+    pick(page, 2)
+    assert "Nobody checked its facts" in about.inner_text()
+    pick(page, 1)
+    assert about.count() == 0
+
+
 def test_long_waits_are_shortened(site, opened):
     page = opened(site)
     pick(page, 2)  # ten minutes in the recording

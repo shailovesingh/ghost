@@ -13,6 +13,7 @@
 }
 .demo-bar p { font-size: 13px; color: var(--mute); }
 .demo-bar p strong { font-size: 15px; color: var(--wait); }
+.demo-bar .demo-about { flex-basis: 100%; order: 1; color: inherit; }
 .demo-bar nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .demo-bar button { min-height: 30px; padding: 0 10px; border-color: var(--wait-line); font-size: 13px; }
 .demo-bar button[aria-pressed="true"], .demo-bar .demo-reply { border-color: var(--wait); font-weight: 600; }
