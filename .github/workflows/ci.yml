@@ -44,6 +44,8 @@ jobs:
       fail-fast: false  # one platform failing must not hide the result on the other
       matrix:
         os: [windows-latest, ubuntu-latest]
+        # two halves side by side, together the whole suite: in one job Windows took over 30 minutes
+        tests: [tests/redteam, tests --ignore=tests/redteam]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -61,7 +63,7 @@ jobs:
       - shell: bash
         run: |
           set -o pipefail
-          uv run pytest -q -rfE | tee "$RUNNER_TEMP/pytest.txt" || {
+          uv run pytest ${{ matrix.tests }} -q -rfE | tee "$RUNNER_TEMP/pytest.txt" || {
             grep -aE '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.txt" | head -9 | cut -c1-500 | sed 's/^/::error::/'
             exit 1
           }

@@ -506,6 +506,20 @@ def test_sort_looks_at_every_file_before_it_cuts(env, box):
     assert find(env, box)["matches"][0]["modified"].startswith("2026-03-05")
 
 
+def test_by_name_does_not_depend_on_the_order_of_the_disk(env, box, monkeypatch):
+    for name in ("a.txt", "b.txt", "c.txt"):
+        make(box, name)
+    real = os.walk
+
+    def backwards(*args, **kw):
+        for top, dirs, files in real(*args, **kw):
+            yield top, dirs, sorted(files, reverse=True)
+
+    monkeypatch.setattr(os, "walk", backwards)
+    found = [Path(m["path"]).name for m in find(env, box, limit=2)["matches"]]
+    assert found == ["a.txt", "b.txt"]
+
+
 def test_a_search_that_is_stopped_says_it_is_not_complete(env, box, monkeypatch):
     for i in range(5):
         make(box, f"{i}.txt")

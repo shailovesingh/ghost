@@ -174,8 +174,8 @@ def _find_files(args: FindFilesArgs, ctx: ToolContext) -> dict[str, Any]:
         with many_paths():
             for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
                 # Never enter (or report) symlinks and junctions: they can lead out of scope.
-                dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
-                names = [*dirnames, *filenames]
+                dirnames[:] = sorted(d for d in dirnames if not _is_link(os.path.join(dirpath, d)))
+                names = [*dirnames, *sorted(filenames)]  # not every disk lists by name
                 if not args.recursive:
                     dirnames.clear()  # stop os.walk from descending
                 allowed = None  # checked only for a folder with a match (A273)
