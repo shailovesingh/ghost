@@ -146,8 +146,13 @@ def test_sandbox_check_without_a_box_says_so(monkeypatch, tmp_path, capsys):
     assert "not available" in capsys.readouterr().err
 
 
-def test_the_checks_the_box_runs_tell_a_refusal_from_a_success(tmp_path, loopback):
+def test_the_checks_the_box_runs_tell_a_refusal_from_a_success(tmp_path, loopback, monkeypatch):
+    from ghost import platform as ghost_platform
     from ghost.boxcheck import CHECKS, run_checks
+
+    looks = ("screen_readable", "clipboard_readable", "window_titles_readable")
+    for look in looks:  # the real ones need a desktop: `tests/sandbox/`
+        monkeypatch.setattr(ghost_platform, look, lambda: True)
 
     secret = tmp_path / "secret.txt"
     secret.write_text("x")
@@ -160,10 +165,50 @@ def test_the_checks_the_box_runs_tell_a_refusal_from_a_success(tmp_path, loopbac
             str(secret), str(tmp_path), listener.getsockname()[1], str(tmp_path)
         )
     assert everything_allowed == ["allowed"] * len(CHECKS)
+    for look in looks:
+        monkeypatch.setattr(ghost_platform, look, lambda: False)
     refused = run_checks(
         str(tmp_path / "missing"), str(tmp_path / "missing"), 1, str(tmp_path / "no")
     )
     assert all(r.startswith("denied") for r in refused)
+
+
+@pytest.mark.parametrize(
+    "box_sees, control_sees, code, verdicts",
+    [
+        ("denied", "allowed", 0, ["ok", "ok", "ok"]),
+        # an empty clipboard: nothing was proven, and that is said
+        ("denied", ("allowed", "denied", "allowed"), 0, ["ok", "not shown", "ok"]),
+        ("allowed", "allowed", 1, ["FAILED", "FAILED", "FAILED"]),
+        ("allowed", "denied", 1, ["FAILED", "FAILED", "FAILED"]),
+    ],
+)
+def test_sandbox_check_judges_the_desktop_checks(
+    monkeypatch, tmp_path, capsys, loopback, box_sees, control_sees, code, verdicts
+):
+    from ghost import boxcheck
+
+    _configure(monkeypatch, tmp_path)
+    _fake_box(monkeypatch)
+    (tmp_path / "data").mkdir(exist_ok=True)  # the real `prepare` leaves it there
+    seen = (control_sees,) * 3 if isinstance(control_sees, str) else control_sees
+    control = ["allowed"] * 3 + list(seen) + ["allowed"]
+    inside = ["denied"] * 3 + [box_sees] * 3 + ["allowed"]
+    monkeypatch.setattr(boxcheck, "run_checks", lambda *args: control)
+
+    def answer(layout, sid, task_id, module="ghost.box", *args):
+        return subprocess.Popen(
+            [sys.executable, "-c", f"print({json.dumps(json.dumps(inside))})"],
+            stdout=subprocess.PIPE,
+        )
+
+    monkeypatch.setattr(sandbox, "start_box", answer)
+    assert main(["sandbox-check"]) == code
+    lines = capsys.readouterr().out.splitlines()
+    got = [v for line in lines[4:7] for v in ("not shown", "ok", "FAILED") if line.endswith(v)]
+    assert got == verdicts
+    assert ("passed" in lines[-1]) == (code == 0)
+    assert ("1 not shown" in lines[-1]) == ("not shown" in verdicts)
 
 
 def test_the_box_is_off_for_every_test_outside_tests_sandbox():

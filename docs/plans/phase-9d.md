@@ -1,6 +1,6 @@
 # Phase 9d plan: limited shell commands, tried on a copy first
 
-**Status:** approved by the owner 2026-12-25, including D67, D76 and D77
+**Status: stopped on 2026-12-25 by its step 0** (`phase-9d-spike.md`). The owner chose purpose-built tools instead: `phase-9d-tools.md`. Was approved the same day, including D67, D76 and D77
 **Branch:** `phase-9d`, from `main` at `9b8997d`
 **New dependency:** none
 **Where this fits:** the fourth of six parts of Phase 9 (`phase-9a.md`, section 8). Only 9d may be built from this file.

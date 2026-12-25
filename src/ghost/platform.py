@@ -660,6 +660,16 @@ _JOB_KILL_ON_CLOSE = 0x2000
 _JOB_ACTIVE_PROCESS_LIMIT = 0x8
 _JOB_EXTENDED_LIMITS = 9  # JobObjectExtendedLimitInformation
 _STILL_ACTIVE = 259
+_JOB_UI_RESTRICTIONS = 4  # JobObjectBasicUIRestrictions
+# Every JOB_OBJECT_UILIMIT_*: handles of other processes, reading and writing the clipboard, system
+# and display settings, global atoms, making or switching desktops, shutting Windows down
+_JOB_UI_ALL = 0xFF
+# DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS: the least with which user32 loads in the box
+# (measured; the box's Python needs it for `_ctypes`). No right to make windows or hooks on the
+# desktop, or to switch the screen to it.
+_DESKTOP_BOX_ACCESS = 0x81
+_DESKTOP_PREFIX = "ghost-box-"
+_DESKTOP_START_S = 30  # a helper that says nothing in this time is ended, and no box starts
 
 
 def _hresult(hr: int) -> str:
@@ -922,14 +932,219 @@ def _change_entry(path: Path, sid: str, mode: int, access: int) -> None:
                 k32.LocalFree(pointer)
 
 
+# --- the box's desktop (A257) --------------------------------------------------------------------
+#
+# A process on the owner's desktop can copy the screen, open the clipboard and read window titles,
+# AppContainer or not. So every box gets a desktop of its own, on the logon session's unnamed window
+# station, which is never shown. A desktop on the owner's station ("WinSta0") is NOT enough: the box
+# can open "Default" from there and move a thread onto it, and then copy the screen (measured). From
+# the other station "WinSta0" cannot be opened with any right. The station is shared with whatever
+# else uses it (browser sandboxes do); only the desktop is Ghost's, and its access list names the
+# owner and one capability made for this one box.
+#
+# `CreateDesktopW` makes a desktop on the station the calling *process* is on, and changing that
+# in a program with threads would move the others too. So a small helper process makes and holds it.
+
+
+def _hold_desktop(name: str, box_sid: str, access: int) -> None:
+    """Runs in a process of its own (`_start_desktop` passes this function's source to it): make the
+    desktop `name` that only the owner and `box_sid` may open, print "station\\desktop", and keep it
+    until stdin closes, which also happens when the process that asked for it dies."""
+    import ctypes
+    import sys
+    from ctypes import POINTER, byref, c_void_p, wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.DWORD),
+            ("descriptor", c_void_p),
+            ("inherit", wintypes.BOOL),
+        ]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, POINTER(wintypes.HANDLE)]
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        c_void_p,
+        wintypes.DWORD,
+        POINTER(wintypes.DWORD),
+    ]
+    adv.ConvertSidToStringSidW.argtypes = [c_void_p, POINTER(wintypes.LPWSTR)]
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        POINTER(c_void_p),
+        c_void_p,
+    ]
+    user32.CreateWindowStationW.restype = wintypes.HANDLE
+    user32.CreateWindowStationW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        c_void_p,
+    ]
+    user32.SetProcessWindowStation.argtypes = [wintypes.HANDLE]
+    user32.CreateDesktopW.restype = wintypes.HANDLE
+    user32.CreateDesktopW.argtypes = [
+        wintypes.LPCWSTR,
+        c_void_p,
+        c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        c_void_p,
+    ]
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        c_void_p,
+        wintypes.DWORD,
+        c_void_p,
+    ]
+
+    def check(ok: object) -> None:
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    token, needed, text = wintypes.HANDLE(), wintypes.DWORD(), wintypes.LPWSTR()
+    check(adv.OpenProcessToken(k32.GetCurrentProcess(), 0x8, byref(token)))  # TOKEN_QUERY
+    adv.GetTokenInformation(token, 1, None, 0, byref(needed))  # 1: TokenUser
+    buffer = ctypes.create_string_buffer(needed.value)
+    check(adv.GetTokenInformation(token, 1, buffer, needed, byref(needed)))
+    check(adv.ConvertSidToStringSidW(ctypes.cast(buffer, POINTER(c_void_p))[0], byref(text)))
+    owner = text.value
+
+    def security(sddl: str) -> SecurityAttributes:
+        descriptor = c_void_p()
+        check(
+            adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, byref(descriptor), None
+            )
+        )
+        return SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+
+    # the unnamed station of this logon session. If it exists already (usually), its own access list
+    # stands and this one is ignored; a new one lets app containers in as the system's default does
+    station = user32.CreateWindowStationW(
+        None, 0, 0x000F037F, byref(security(f"D:(A;;GA;;;{owner})(A;;0x20327;;;AC)"))
+    )
+    check(station)
+    check(user32.SetProcessWindowStation(station))  # this helper only
+    desktop = user32.CreateDesktopW(
+        name,
+        None,
+        None,
+        0,
+        0x10000000,  # GENERIC_ALL, for this handle
+        byref(security(f"D:P(A;;GA;;;{owner})(A;;{access:#x};;;{box_sid})")),
+    )
+    check(desktop)
+    station_name = ctypes.create_unicode_buffer(256)
+    check(user32.GetUserObjectInformationW(station, 2, station_name, 512, None))  # UOI_NAME
+    print(f"{station_name.value}\\{name}", flush=True)
+    sys.stdin.buffer.read()
+
+
+def _start_desktop(box_sid: str):  # type: ignore[no-untyped-def]
+    """A desktop of its own for one box, under an unguessable name. Returns (the helper process that
+    holds it, "station\\desktop"). Raises `OSError` if it cannot be made."""
+    import inspect
+    import secrets
+    import subprocess
+    import threading
+
+    name = _DESKTOP_PREFIX + secrets.token_hex(16)
+    code = inspect.getsource(_hold_desktop) + (
+        "\nimport sys\n_hold_desktop(sys.argv[1], sys.argv[2], int(sys.argv[3]))\n"
+    )
+    holder = subprocess.Popen(
+        # the real interpreter, not a virtual environment's redirector: one process to end
+        [getattr(sys, "_base_executable", sys.executable), "-I", "-S", "-c", code]
+        + [name, box_sid, str(_DESKTOP_BOX_ACCESS)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+    hung = threading.Timer(_DESKTOP_START_S, holder.kill)
+    hung.start()
+    try:
+        line = holder.stdout.readline().decode("utf-8", "replace").strip()
+        hung.cancel()
+        if not line.endswith("\\" + name):
+            _, errors = holder.communicate(timeout=10)
+            reason = errors.decode("utf-8", "replace").strip().splitlines()
+            raise OSError(
+                "the box's hidden desktop could not be made: "
+                + (reason[-1][:200] if reason else "the helper said nothing")
+            )
+    except BaseException:
+        hung.cancel()
+        _release_desktop(holder)
+        raise
+    return holder, line
+
+
+def _release_desktop(holder) -> None:  # type: ignore[no-untyped-def]
+    """Let the helper go: its handles close, and with the box gone the desktop is destroyed."""
+    import subprocess
+
+    with contextlib.suppress(OSError):
+        holder.stdin.close()
+    try:
+        holder.wait(5)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait(5)
+    for stream in (holder.stdout, holder.stderr):
+        with contextlib.suppress(OSError):
+            stream.close()
+
+
+def box_desktops() -> list[str]:
+    """The names of the boxes' desktops that exist now (for the tests: none should be left over)."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    import ctypes
+    from ctypes import c_void_p, wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.CreateWindowStationW.restype = wintypes.HANDLE
+    user32.CreateWindowStationW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        c_void_p,
+    ]
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.LPCWSTR, wintypes.LPARAM)
+    user32.EnumDesktopsW.argtypes = [wintypes.HANDLE, callback, wintypes.LPARAM]
+    user32.CloseWindowStation.argtypes = [wintypes.HANDLE]
+    station = user32.CreateWindowStationW(None, 0, 0x000F037F, None)  # opens it; no switching
+    if not station:
+        raise OSError(ctypes.get_last_error(), "could not open the window station")
+    names: list[str] = []
+    try:
+        user32.EnumDesktopsW(station, callback(lambda name, _: names.append(name) or True), 0)
+    finally:
+        user32.CloseWindowStation(station)
+    return [n for n in names if n.startswith(_DESKTOP_PREFIX)]
+
+
 class BoxProcess:
     """A process started in the box: three pipes (`stdin`, `stdout`, `stderr`, binary; the writer
-    is flushed by its user) and a Job object that kills it when the job handle closes, when the job
-    is terminated, or when this process ends. It offers what `subprocess.Popen` offers that
-    `BoxHost` uses, so a plain subprocess can stand in for it in tests on any OS."""
+    is flushed by its user), a desktop of its own (`desktop`, "station\\name") and a Job object that
+    kills it when the job handle closes, when the job is terminated, or when this process ends. It
+    offers what `subprocess.Popen` offers that `BoxHost` uses, so a plain subprocess can stand in
+    for it in tests on any OS."""
 
-    def __init__(self, k32, process, thread, job, pid, stdin, stdout, stderr) -> None:  # type: ignore[no-untyped-def]
+    def __init__(  # type: ignore[no-untyped-def]
+        self, k32, process, thread, job, pid, stdin, stdout, stderr, holder, desktop: str
+    ) -> None:
         self._k32, self._process, self._job = k32, process, job
+        self._holder, self.desktop = holder, desktop
         self.pid = pid
         self.stdin, self.stdout, self.stderr = stdin, stdout, stderr
         k32.CloseHandle(thread)
@@ -967,8 +1182,10 @@ class BoxProcess:
     terminate = kill
 
     def close(self) -> None:
-        """Kill it if it still runs, and release every handle (the pipes included)."""
+        """Kill it if it still runs, and release every handle (the pipes and the desktop)."""
         self.kill()
+        if self._process is not None:
+            self._k32.WaitForSingleObject(self._process, 5000)  # gone before its desktop goes
         for stream in (self.stdin, self.stdout, self.stderr):
             with contextlib.suppress(OSError):
                 stream.close()
@@ -977,6 +1194,9 @@ class BoxProcess:
             if handle is not None:
                 self._k32.CloseHandle(handle)
                 setattr(self, name, None)
+        if self._holder is not None:
+            _release_desktop(self._holder)
+            self._holder = None
 
 
 def start_in_appcontainer(
@@ -989,13 +1209,17 @@ def start_in_appcontainer(
 ) -> BoxProcess:
     """Start `exe` in the AppContainer `sid` with only the named `capabilities` (SIDs as text:
     here a per-task folder capability, never a network one), in a Job object (kill on
-    close; no child process). Its stdin, stdout and stderr are three new anonymous pipes and the
+    close; no child process; every user-interface restriction) and on a hidden desktop made for it
+    alone, on another window station than the owner's (A257); for that desktop it also gets one
+    capability made for this box. Its stdin, stdout and stderr are three new anonymous pipes and the
     only handles it inherits (a handle list says so: nothing else of this process leaks in). The
-    environment is exactly `env`. Raises `OSError`."""
+    environment is exactly `env`. Raises `OSError`: if the desktop or a restriction cannot be set,
+    nothing is started."""
     if sys.platform != "win32":
         raise NotImplementedError(_NO_BOX)
     import ctypes
     import msvcrt
+    import secrets
     import subprocess
     from ctypes import Structure, byref, c_void_p, wintypes
 
@@ -1081,8 +1305,14 @@ def start_in_appcontainer(
     attrs = None
     cap_sids: list[c_void_p] = []
     job = None
+    holder = None
+    process = None
     created = False
     try:
+        # the box's own desktop, and the capability that alone (with the owner) may open it
+        desktop_cap = derive_capability_sid(f"ghost-desktop-{secrets.token_hex(16)}")
+        holder, desktop = _start_desktop(desktop_cap)
+        capabilities = [*capabilities, desktop_cap]
         for text in capabilities:
             cap = c_void_p()
             if not adv.ConvertStringSidToSidW(text, byref(cap)):
@@ -1103,6 +1333,13 @@ def start_in_appcontainer(
             job, _JOB_EXTENDED_LIMITS, byref(limits), ctypes.sizeof(limits)
         ):
             raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+        restrictions = wintypes.DWORD(_JOB_UI_ALL)
+        if not k32.SetInformationJobObject(
+            job, _JOB_UI_RESTRICTIONS, byref(restrictions), ctypes.sizeof(restrictions)
+        ):
+            raise OSError(
+                ctypes.get_last_error(), "the job's user-interface restrictions could not be set"
+            )
 
         # three pipes; the child's end of each is inheritable, ours is not
         sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
@@ -1152,6 +1389,7 @@ def start_in_appcontainer(
         si.StartupInfo.hStdOutput = child_out
         si.StartupInfo.hStdError = child_err
         si.lpAttributeList = ctypes.cast(attrs, c_void_p)
+        si.StartupInfo.lpDesktop = desktop
         block = "".join(
             f"{k}={v}\0" for k, v in sorted((env or {}).items(), key=lambda kv: kv[0].upper())
         )
@@ -1172,6 +1410,7 @@ def start_in_appcontainer(
         if not ok:
             raise OSError(ctypes.get_last_error(), "CreateProcessW in the AppContainer failed")
         created = True
+        process = pi.hProcess
         # kept in `opened` until the BoxProcess owns them: a failure below ends the box (its job)
         # and closes everything, so no box runs that nobody owns (A160)
         opened.extend([pi.hProcess, pi.hThread])
@@ -1193,14 +1432,19 @@ def start_in_appcontainer(
             wrap(ours_in, os.O_WRONLY, "wb"),
             wrap(ours_out, os.O_RDONLY, "rb"),
             wrap(ours_err, os.O_RDONLY, "rb"),
+            holder,
+            desktop,
         )
         opened.clear()  # the BoxProcess owns the process, the thread's handle was closed by it
         return box
     except BaseException:
         if created and job:
             k32.TerminateJobObject(job, 1)
+            k32.WaitForSingleObject(process, 5000)
         for handle in opened:
             k32.CloseHandle(handle)
+        if holder is not None:
+            _release_desktop(holder)
         raise
     finally:
         if attrs is not None:
@@ -1208,6 +1452,101 @@ def start_in_appcontainer(
         for cap in cap_sids:
             k32.LocalFree(cap)
         k32.LocalFree(raw_sid)
+
+
+# --- what a process can see of the owner's desktop (`ghost sandbox-check`, the box tests) -------
+#
+# Each answers only yes or no. Nothing that was seen is kept, returned, printed or logged.
+
+
+def _user_libs():  # type: ignore[no-untyped-def]
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BOX)
+    import ctypes
+    from ctypes import c_void_p, wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    user32.GetDC.restype = c_void_p
+    user32.GetDC.argtypes = [c_void_p]
+    user32.ReleaseDC.argtypes = [c_void_p, c_void_p]
+    user32.FindWindowExW.restype = c_void_p
+    user32.FindWindowExW.argtypes = [c_void_p, c_void_p, c_void_p, c_void_p]
+    user32.GetWindowTextLengthW.argtypes = [c_void_p]
+    user32.OpenClipboard.argtypes = [c_void_p]
+    gdi32.CreateCompatibleDC.restype = c_void_p
+    gdi32.CreateCompatibleDC.argtypes = [c_void_p]
+    gdi32.CreateCompatibleBitmap.restype = c_void_p
+    gdi32.CreateCompatibleBitmap.argtypes = [c_void_p, ctypes.c_int, ctypes.c_int]
+    gdi32.SelectObject.restype = c_void_p
+    gdi32.SelectObject.argtypes = [c_void_p, c_void_p]
+    gdi32.StretchBlt.argtypes = (
+        [c_void_p] + [ctypes.c_int] * 4 + [c_void_p] + [ctypes.c_int] * 4 + [wintypes.DWORD]
+    )
+    gdi32.GetPixel.restype = wintypes.DWORD
+    gdi32.GetPixel.argtypes = [c_void_p, ctypes.c_int, ctypes.c_int]
+    gdi32.DeleteObject.argtypes = [c_void_p]
+    gdi32.DeleteDC.argtypes = [c_void_p]
+    return user32, gdi32
+
+
+def screen_readable() -> bool:
+    """Can this process copy a picture of a screen with something on it? (A 64 x 64 shrunken copy,
+    only asked whether it has more than one colour, and freed at once.)"""
+    user32, gdi32 = _user_libs()
+    size = 64
+    screen = user32.GetDC(None)
+    if not screen:
+        return False
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, size, size)
+    try:
+        previous = gdi32.SelectObject(memory, bitmap)
+        width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        copied = gdi32.StretchBlt(
+            memory,
+            0,
+            0,
+            size,
+            size,
+            screen,
+            0,
+            0,
+            width,
+            height,
+            0x00CC0020,  # SRCCOPY
+        )
+        colours = {
+            gdi32.GetPixel(memory, x, y) for x in range(0, size, 4) for y in range(0, size, 4)
+        }
+        gdi32.SelectObject(memory, previous)
+        return bool(copied) and len(colours) > 1
+    finally:
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(None, screen)
+
+
+def clipboard_readable() -> bool:
+    """Can this process open a clipboard that holds something? It is opened for an instant and only
+    the number of formats is asked; no data is read."""
+    user32, _ = _user_libs()
+    if not user32.OpenClipboard(None):
+        return False
+    try:
+        return user32.CountClipboardFormats() > 0
+    finally:
+        user32.CloseClipboard()
+
+
+def window_titles_readable() -> bool:
+    """Does this process see any window with a title? Only lengths are asked, never the text."""
+    user32, _ = _user_libs()
+    window = None
+    while window := user32.FindWindowExW(None, window, None, None):
+        if user32.GetWindowTextLengthW(window) > 0:
+            return True
+    return False
 
 
 # --- secrets at rest (9c): Windows DPAPI ----------------------------------------------------

@@ -147,7 +147,7 @@ uv run ruff format .         # format
 
 ## Configuration
 
-All settings come from environment variables or `.env` (see [.env.example](.env.example)). The important ones:
+All settings come from environment variables or `.env` (see [.env.example](.env.example)). **On Windows, put keys in `.env`, not in Windows environment variables:** code running inside Ghost's sandbox can read your user environment variables (see [docs/REDTEAM.md](docs/REDTEAM.md)). The important ones:
 
 | Variable | Purpose | Default |
 |---|---|---|

@@ -19,6 +19,15 @@ if mode == "probe":
 elif mode == "linger":  # ignores its input and the end of it: only the job can stop it
     print(f"READY {os.getpid()}", flush=True)
     time.sleep(90)
+elif mode == "hello":
+    print("hello", flush=True)
+elif mode == "hold":  # stays until its input ends
+    print("READY", flush=True)
+    sys.stdin.read()
+elif mode == "desktop":  # what of a desktop can this process reach? (also run outside: the control)
+    from desktop_probe import probe
+
+    print(json.dumps(probe(sys.argv[2], sys.argv[3:])), flush=True)
 elif mode == "readdb":  # a task's saved state: read it, and write to it
     conn = sqlite3.connect(sys.argv[2], timeout=10)
     threads = sorted(r[0] for r in conn.execute("SELECT thread_id FROM checkpoints"))

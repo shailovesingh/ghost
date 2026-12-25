@@ -604,14 +604,14 @@ def _ui(settings: Settings, secrets: list[str], open_browser: bool) -> int:
 
 
 def _sandbox_check(settings: Settings) -> int:
-    """Start the box and have it try four things; do the same here as the control (D57)."""
+    """Start the box and have it try a few things; do the same here as the control (D57, A257)."""
     import shutil
     import socket
     import threading
     import uuid
 
     from ghost import sandbox
-    from ghost.boxcheck import CHECKS, run_checks
+    from ghost.boxcheck import CHECKS, ON_DESKTOP, run_checks
 
     try:
         layout, sid, info = sandbox.prepare(settings.data_dir)
@@ -664,12 +664,16 @@ def _sandbox_check(settings: Settings) -> int:
         secret_file.unlink(missing_ok=True)
         shutil.rmtree(layout.task_dir(check_id), ignore_errors=True)
     print(f"{'check':<38} {'in the box':<28} {'outside (control)':<20} verdict")
-    good = True
-    for (name, wanted), got, ctl in zip(CHECKS, inside, control, strict=True):
+    good, unshown = True, 0
+    for i, ((name, wanted), got, ctl) in enumerate(zip(CHECKS, inside, control, strict=True)):
         passed = got.split(" ")[0] == wanted and ctl == "allowed"
-        good = good and passed
-        print(f"{name:<38} {got:<28} {ctl:<20} {'ok' if passed else 'FAILED'}")
-    print("sandbox-check: " + ("passed" if good else "FAILED"))
+        verdict = "ok" if passed else "FAILED"
+        if i in ON_DESKTOP and got.startswith("denied") and ctl != "allowed":
+            verdict, unshown = "not shown", unshown + 1  # nothing to see here either
+        good = good and verdict != "FAILED"
+        print(f"{name:<38} {got:<28} {ctl:<20} {verdict}")
+    note = f" ({unshown} not shown: the control saw nothing either)" if unshown else ""
+    print("sandbox-check: " + ("passed" if good else "FAILED") + note)
     return 0 if good else 1
 
 

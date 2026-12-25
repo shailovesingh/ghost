@@ -114,7 +114,7 @@ def test_the_box_has_no_environment_and_cannot_start_a_process(tmp_path, real_bo
     assert not seen["child"].startswith("started"), seen["child"]
 
 
-def test_the_four_checks_of_sandbox_check_with_their_control(
+def test_the_checks_of_sandbox_check_with_their_control(
     tmp_path, real_box, monkeypatch, capsys, loopback
 ):
     env, layout = world(tmp_path, real_box)
@@ -126,12 +126,15 @@ def test_the_four_checks_of_sandbox_check_with_their_control(
     monkeypatch.setenv("GHOST_DATA_DIR", str(env.data))
     monkeypatch.setenv("GHOST_ALLOWED_ROOTS", json.dumps([str(env.root)]))
     from ghost.__main__ import main
+    from ghost.boxcheck import CHECKS
     from ghost.config import get_settings
 
     get_settings.cache_clear()
     assert main(["sandbox-check"]) == 0
     out = capsys.readouterr().out
-    assert out.count(" ok") == 4 and "FAILED" not in out, out
+    # an empty clipboard or a locked screen shows nothing in the control: "not shown", not "ok"
+    assert out.count(" ok") + out.count("  not shown") == len(CHECKS) and "FAILED" not in out, out
+    assert "read window titles" in out and out.count(" ok") >= 5
     assert "denied" in out and "allowed" in out
     assert not list(env.data.glob("sandbox-check-*"))  # the made-up file is deleted
 

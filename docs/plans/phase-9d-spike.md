@@ -174,7 +174,7 @@ With it, every tested route to the message box is closed, because each needs a .
 ## 6. What the design in section 5 of the plan must change (if the phase goes on)
 
 1. **One AppContainer profile per run, deleted afterwards** (and at the next start after a crash). It closes the run-to-run access and the persistent `AC` folder and registry hive.
-2. **A hidden desktop per run and all job UI limits.** Without it the command sees the screen and clipboard. A desktop on `WinSta0` measured the same as a separate station and is simpler (no process-wide `SetProcessWindowStation`). `platform.py` needs `lpDesktop` and the UI limits.
+2. **A hidden desktop per run and all job UI limits.** Without it the command sees the screen and clipboard. ~~A desktop on `WinSta0` measured the same as a separate station and is simpler.~~ **Wrong (found later, A257):** the probe did not try `SetThreadDesktop("Default")` with ordinary rights. From a desktop on `WinSta0` the box can do that and copy the screen. The desktop must be on another window station (`phase-8b-desktop.md`).
 3. **Constrained Language Mode** as the first line, if the owner accepts what it breaks; the model must be told what is not available. A `using` statement in a command would then fail.
 4. Write the letter down before mapping it; clean up at start by exact match. Read the copy back through its **real path, never the letter**.
 5. In the comparison, still refuse reparse points and files with more than one link, though the box could make neither here.
@@ -199,7 +199,7 @@ The probe's last block checks and printed, for the final full runs: no folders, 
 
 **DNS.** `--network --only DNS`: `DnsQuery` is refused in the box (status 5). The `getaddrinfo` row said `YES`, but its answer was `HostNotFound`, which an error in the box gives as well. Settled with a name that exists, in the agent box of Phase 8b: `example.com` resolves outside the box and fails inside. So no sign that a lookup leaves the box. The other `--network` rows were not run.
 
-**The Phase 8b agent box has part of the same weakness (A257, open).** Measured with its own Python and its real launcher (control outside the box in brackets; nothing read was kept or printed):
+**The Phase 8b agent box has part of the same weakness (A257; fixed the same day, `phase-8b-desktop.md`).** Measured with its own Python and its real launcher (control outside the box in brackets; nothing read was kept or printed):
 
 | The agent box can... | Box | Control |
 |---|---|---|

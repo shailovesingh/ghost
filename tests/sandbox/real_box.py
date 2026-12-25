@@ -77,6 +77,7 @@ def _real_box_fixture(tmp_path_factory):
         sandbox.build_runtime(base, sid)
         shutil.copy(HERE / "box_probe.py", base.runtime / "src" / "box_probe.py")
         shutil.copy(HERE / "gonogo_child.py", base.runtime / "src" / "gonogo_child.py")
+        shutil.copy(HERE / "desktop_probe.py", base.runtime / "src" / "desktop_probe.py")
         yield RealBox(name, sid, base.runtime)
     finally:
         ghost_platform.appcontainer_delete(name)

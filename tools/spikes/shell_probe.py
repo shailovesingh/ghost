@@ -21,6 +21,10 @@ fix, so that nothing the box tries can appear on the screen. Condition 6 itself 
 (`--desktop`): its control and unfixed variants flash test windows for up to a second, and one
 message box stays up to 5 seconds. Each closes itself.
 
+Since A257 `ghost.platform.start_in_appcontainer` itself puts every box on a hidden desktop on a
+window station that is not the owner's, with all job UI restrictions. So a new run's "plan" and
+"ui" columns show that box, not the old one in the report's table.
+
 `fixes_tried` measures the two candidates for what stays open: LPAC, and PowerShell's Constrained
 Language Mode set by the host as the first line of the script.
 
