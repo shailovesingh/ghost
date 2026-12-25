@@ -1,8 +1,8 @@
 # Phase 9c Part B owner acceptance (manual)
 
-> **Status: not run yet.** Nothing here is verified by the owner.
+> **Status (2026-12-25): partly verified.** The owner reported that all steps matched and asked for the merge. The audit log (rows 45 to 53) shows steps 1 and 2: a real sign-in at Notion and one approved call that created the page. It has no rows for Todoist or Atlassian (steps 3, 4, 8), the private-data step (6) or disconnecting (10), and step 9 needs more than an hour. Refusing at a login page (5) and the one-chat view (7) leave no rows of their own, so for those there is only the owner's report.
 
-**Checked before you:** all automatic suites on Windows with fake services, the architect's review, and Ghost's own sign-in code against the real Notion, Todoist and Atlassian up to their login pages. **Never tried:** allowing access on those pages, staying signed in, and cancelling at a real service.
+**Checked before you:** all automatic suites on Windows with fake services, the architect's review, and Ghost's own sign-in code against the real Notion, Todoist and Atlassian up to their login pages. **Never tried before the owner's run:** allowing access on those pages, staying signed in, and cancelling at a real service.
 
 **Quota:** about 25 of the 100 Groq requests a day. "Rate limit reached" is that limit, not an error in Ghost: wait and repeat the step.
 

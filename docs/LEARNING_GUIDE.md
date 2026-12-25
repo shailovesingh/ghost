@@ -382,7 +382,7 @@ The owner accepts a tool as it was described. A server can change it afterwards 
 ### 2.69 An approval shows what is sent *(built: 9c Part A)*
 Parse the model's JSON once, refuse what two readers could read differently (a repeated key, NaN), show invisible characters as codes, and send the same object you showed. The approval hash covers those lines.
 
-### 2.70 Signing in with PKCE *(built: 9c Part B, D73; tested with fakes only)*
+### 2.70 Signing in with PKCE *(built: 9c Part B, D73; tests use fakes; tried for real with Notion only)*
 OAuth's authorization code flow lets you allow a program without giving it your password. Ghost registers itself at the service (dynamic registration), opens the service's page, and the service sends your browser back to `127.0.0.1` with a one-use code, which Ghost trades for tokens. A desktop program cannot keep a secret, so **PKCE** binds the code to it: Ghost sends the hash of a random verifier when it starts and the verifier itself when it trades the code, so a stolen code is useless. `state` ties the answer to the request, `iss` (RFC 9207) to the sign-in server. A **refresh token** gets a new access token; some services accept each only once and cancel everything on a second use, so Ghost marks the connection before sending and never retries.
 
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
@@ -661,7 +661,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - `ui/src/components/ConnectionsPage.tsx` (**new**): the cards, the hidden token field, the tick boxes. Everything a service says is shown as plain text.
 - `tests/fake_mcp.py`, `tests/test_mcp.py`, `tests/test_mcp_ui.py` (**new**): a fake server in memory (and on 127.0.0.1), the client, the tools, the page and the CLI.
 
-### Phase 9c Part B: signing in *(built: D73, D74; tests use fakes, no real sign-in tried)*
+### Phase 9c Part B: signing in *(built: D73, D74; tests use fakes, tried for real with Notion only)*
 - `services/signin.py` (**new**): the whole sign-in. Why its own module: it is the most delicate code of the phase. The listener takes one request with the right path, `Host` and `state`, writes nothing down and its reply page holds no text from the request. Trade-off: the sign-in servers are fixed in the code, so a service that moves its login breaks until Ghost is updated, and your own server cannot use sign-in.
 - `services/store.py`: seals the tokens, renews under the lock file, revokes on disconnect.
 - `tests/fake_signin.py`, `tests/test_signin.py`, `tests/test_signin_ui.py` (**new**): a fake sign-in server and browser, the attacks, the page and the console.
