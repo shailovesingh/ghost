@@ -14,3 +14,5 @@ dist/
 
 # the page (Phase 6): its dependencies are installed with `npm ci --ignore-scripts`, never committed
 ui/node_modules/
+# the demo website's build (D75): uploaded by hand, never committed
+ui/demo-dist/

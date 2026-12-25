@@ -385,6 +385,10 @@ Parse the model's JSON once, refuse what two readers could read differently (a r
 ### 2.70 Signing in with PKCE *(built: 9c Part B, D73; tests use fakes; tried for real with Notion only)*
 OAuth's authorization code flow lets you allow a program without giving it your password. Ghost registers itself at the service (dynamic registration), opens the service's page, and the service sends your browser back to `127.0.0.1` with a one-use code, which Ghost trades for tokens. A desktop program cannot keep a secret, so **PKCE** binds the code to it: Ghost sends the hash of a random verifier when it starts and the verifier itself when it trades the code, so a stolen code is useless. `state` ties the answer to the request, `iss` (RFC 9207) to the sign-in server. A **refresh token** gets a new access token; some services accept each only once and cancel everything on a second use, so Ghost marks the connection before sending and never retries.
 
+### 2.71 A recorded demo: replaying a protocol *(built: D75; not recorded from real runs or published yet)*
+
+The page only knows Ghost through the messages of one WebSocket. So a website can show the real page with no Ghost behind it: replace `window.WebSocket` with an object that has the same four things (`send`, `close`, `onmessage`, `readyState`) and feed it saved messages. This is a **test double** put to another use. The limits are the point: a static site with no server, no key and a Content Security Policy of `connect-src 'none'` cannot leak or be abused, because there is nothing behind it. The risk moves to the recordings, which are published text: they are made on made-up data, checked by code, and read by a person before they go out, because a public page cannot be taken back.
+
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
 
 ### `pyproject.toml`
@@ -668,6 +672,18 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - Page: a chat is now a list of turns (A231). Each turn is still its own task with its own limits and approvals (D68); the grouping and `follow_up` come from one decision.
 
 ---
+
+### The demo website *(built: D75; recordings and publishing still to come)*
+
+| File | Why it exists | How it works, and the trade-off |
+|---|---|---|
+| `ui/demo/main.tsx` | The demo's own entry, so `ui/src` stays untouched and `ghost ui`'s build identical | Replaces `window.WebSocket`, renders `App` with a dummy token, adds the bar with the task buttons. To start a task it types into the page's own box and presses its own Start button: a few lines of DOM code that depend on the page's markup (a test would catch a change) |
+| `ui/demo/player.ts` | Plays a recording | Waits capped at 2 s; stops at each question; the visitor's answer is matched to the question's id and hash. Only the recorded answer goes on: the other one ends the run, so no outcome is ever invented |
+| `ui/demo/vite.config.mjs` | The demo build | A ten-line plugin bundles whichever `recordings/task1..4.json` exist, and fails with a message when there is none |
+| `ui/demo/demo.css`, `index.html` | The bar | `contain: layout` keeps the page's fixed side panels under the bar, so "Recorded demo" is on every screen |
+| `ui/demo/public/vercel.json` | Security headers | `default-src 'none'`, own script and style only, `connect-src 'none'`, no framing |
+| `tools/demo/record.py` | Makes a recording | Runs the real `ghost ui` with an empty data folder and overrides every setting but the keys (a variable wins over `.env`); takes each answer from a person (keys typed earlier are thrown away); refuses a broken-off run (its report can quote a provider's error, with your account id); runs the content check before writing. Looking for this machine's exact secrets is stronger than guessing their shape |
+| `tests/test_demo_record.py`, `test_demo_site.py`, `demo_fixtures.py` | Proof | One planted example per content rule; the built site in Chromium with the real headers; recordings in tests are hand-written and never shipped |
 
 ## Part 4: Decisions and trade-offs (be ready to defend these)
 
@@ -1011,6 +1027,9 @@ A: Ask the owner to sign in again. Some services accept a refresh token once and
 
 **Q: Why PKCE if the listener is on your own computer?** *(built)*
 A: Other programs can watch addresses or listen locally. With PKCE, a code is worthless without the verifier, which only Ghost's memory holds.
+
+**Q: Your agent works on your own computer. How can there be a live demo of it?** *(built; not published yet)*
+There is no live one, and the page says so. It is Ghost's real page, byte for byte the same source, with its WebSocket replaced by a player of recorded server messages. Visitors approve or reject, but only the recorded answer continues: for the other one the demo says in its own words that the recording ends there, so it never shows something that did not happen. It is static files with `connect-src 'none'`, so it cannot send anything anywhere. The recordings are made with made-up data and an empty data folder, checked for user paths, addresses and key shapes, and read by a person before publishing.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
 

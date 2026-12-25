@@ -38,7 +38,13 @@ FORBIDDEN = {
 
 
 def sources() -> list[Path]:
-    return [p for p in (UI / "src").rglob("*") if p.suffix in {".ts", ".tsx", ".css"}]
+    """The page's own source, and the demo website's entry around it (D75)."""
+    return [
+        p
+        for folder in ("src", "demo")
+        for p in (UI / folder).rglob("*")
+        if p.suffix in {".ts", ".tsx", ".css"}
+    ]
 
 
 def problems(text: str) -> list[str]:
@@ -78,7 +84,8 @@ def test_the_page_source_has_none_of_the_forbidden_things():
 
 
 def test_the_page_imports_only_react():
-    allowed = {"react", "react-dom/client", "react/jsx-runtime"}
+    # "virtual:recordings" is the demo's own recordings, put together by its build
+    allowed = {"react", "react-dom/client", "react/jsx-runtime", "virtual:recordings"}
     for p in sources():
         if p.suffix == ".css":
             continue

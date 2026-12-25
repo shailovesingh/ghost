@@ -6,7 +6,8 @@
   "description": "The page `ghost ui` serves. Built output is committed in src/ghost/api/static/.",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "build:demo": "tsc --noEmit -p demo && vite build --config demo/vite.config.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

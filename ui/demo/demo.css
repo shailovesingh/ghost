@@ -1,0 +1,23 @@
+/* Only the demo's own bar. The page under it is the real one, styled by ../src/style.css. */
+#root { display: flex; flex-direction: column; }
+/* `contain` keeps the page's fixed panels inside it, so they never cover the bar */
+#page { flex: 1 1 0; min-height: 0; contain: layout; }
+.demo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--wait-line);
+  background: var(--wait-bg);
+}
+.demo-bar p { font-size: 13px; color: var(--mute); }
+.demo-bar p strong { font-size: 15px; color: var(--wait); }
+.demo-bar nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.demo-bar button { min-height: 30px; padding: 0 10px; border-color: var(--wait-line); font-size: 13px; }
+.demo-bar button[aria-pressed="true"], .demo-bar .demo-reply { border-color: var(--wait); font-weight: 600; }
+.demo-bar .demo-reply { padding-block: 4px; text-align: left; }
+.demo-bar a { font-size: 13px; color: var(--accent); }
+/* true for `ghost ui`, not for a website; and nobody should type a token here */
+.link-state, .home .lead, .service form,
+section[aria-label="AI model"] .setting:last-child { display: none; }

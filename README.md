@@ -123,6 +123,15 @@ uv run ghost connections remove github
 - A token is typed hidden, never as an argument, and stored sealed with Windows DPAPI. Give it the fewest rights. Tick and untick tools on the page (`ghost ui`, Connections).
 - Every call is asked alone, with every value it sends. It may be approved after Ghost read private data: read the question. Plan: [docs/plans/phase-9c.md](docs/plans/phase-9c.md).
 
+## The demo website (D75)
+
+A static copy of Ghost's page that plays recorded runs on made-up data: nothing runs there. **Built, not recorded and not published yet**, so there is no link. Plan: [docs/plans/demo-site.md](docs/plans/demo-site.md).
+
+```bash
+uv run --no-sync python tools/demo/record.py 1     # one real run of task 1 to 4; you answer each question
+cd ui && npm run build:demo                        # ui/demo-dist/ (not committed)
+```
+
 ## Development
 
 ```bash
