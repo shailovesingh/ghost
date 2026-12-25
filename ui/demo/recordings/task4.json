@@ -1,0 +1,561 @@
+{
+ "task": 4,
+ "status": {
+  "type": "status",
+  "running": false,
+  "connecting": false,
+  "signing_in": "",
+  "settings": {
+   "version": "0.0.1",
+   "agent_model": "openai/gpt-oss-120b",
+   "vision_model": "qwen/qwen3.8-27b",
+   "llm_host": "api.groq.com",
+   "allowed_roots": [
+    "C:\\Users\\Public\\ghost-demo"
+   ],
+   "desktop_apps": [],
+   "browser": false,
+   "vision": false,
+   "web_search": "Tavily",
+   "folders": [
+    {
+     "path": "C:\\Users\\Public\\ghost-demo",
+     "source": "env"
+    }
+   ],
+   "folder_notes": [],
+   "quick_folders": [
+    "downloads",
+    "documents",
+    "desktop"
+   ],
+   "services": [
+    {
+     "id": "learn",
+     "name": "Microsoft Learn",
+     "host": "learn.microsoft.com",
+     "about": "Search and read Microsoft's documentation.",
+     "how": "No account needed.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "deepwiki",
+     "name": "DeepWiki",
+     "host": "mcp.deepwiki.com",
+     "about": "Ask about public GitHub repositories.",
+     "how": "No account needed.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "github",
+     "name": "GitHub",
+     "host": "api.githubcopilot.com",
+     "about": "Find, read and open issues and pull requests in your repositories.",
+     "how": "github.com > Settings > Developer settings > Fine-grained tokens. Choose only the repositories you need; give Issues read and write, and Contents read-only.",
+     "needs_token": true,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "linear",
+     "name": "Linear",
+     "host": "mcp.linear.app",
+     "about": "Find, read and create issues.",
+     "how": "Sign in, or paste a key: Linear > Settings > Security and access > personal API keys. Limit the key to one team and to the permissions you need.",
+     "needs_token": true,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "mcp.linear.app",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "airtable",
+     "name": "Airtable",
+     "host": "mcp.airtable.com",
+     "about": "Find, read and add records.",
+     "how": "airtable.com/create/tokens. Give access to one base only, with the scopes to read its schema and records, and to write records only if Ghost should add them.",
+     "needs_token": true,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "notion",
+     "name": "Notion",
+     "host": "mcp.notion.com",
+     "about": "Search, read and create pages.",
+     "how": "You sign in on Notion's own page and choose what Ghost may see there.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "mcp.notion.com",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "todoist",
+     "name": "Todoist",
+     "host": "ai.todoist.net",
+     "about": "Find, read and add tasks.",
+     "how": "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "todoist.com",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "atlassian",
+     "name": "Atlassian",
+     "host": "mcp.atlassian.com",
+     "about": "Jira and Confluence: find, read and create issues and pages.",
+     "how": "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to delete or manage.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "auth.atlassian.com",
+     "signed_in": false,
+     "expired": false
+    }
+   ]
+  }
+ },
+ "turns": [
+  {
+   "text": "Summarise supplier-email.txt",
+   "events": [
+    {
+     "at": 0.0,
+     "message": {
+      "type": "status",
+      "running": true,
+      "connecting": false,
+      "signing_in": "",
+      "settings": {
+       "version": "0.0.1",
+       "agent_model": "openai/gpt-oss-120b",
+       "vision_model": "qwen/qwen3.8-27b",
+       "llm_host": "api.groq.com",
+       "allowed_roots": [
+        "C:\\Users\\Public\\ghost-demo"
+       ],
+       "desktop_apps": [],
+       "browser": false,
+       "vision": false,
+       "web_search": "Tavily",
+       "folders": [
+        {
+         "path": "C:\\Users\\Public\\ghost-demo",
+         "source": "env"
+        }
+       ],
+       "folder_notes": [],
+       "quick_folders": [
+        "downloads",
+        "documents",
+        "desktop"
+       ],
+       "services": [
+        {
+         "id": "learn",
+         "name": "Microsoft Learn",
+         "host": "learn.microsoft.com",
+         "about": "Search and read Microsoft's documentation.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "deepwiki",
+         "name": "DeepWiki",
+         "host": "mcp.deepwiki.com",
+         "about": "Ask about public GitHub repositories.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "github",
+         "name": "GitHub",
+         "host": "api.githubcopilot.com",
+         "about": "Find, read and open issues and pull requests in your repositories.",
+         "how": "github.com > Settings > Developer settings > Fine-grained tokens. Choose only the repositories you need; give Issues read and write, and Contents read-only.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "linear",
+         "name": "Linear",
+         "host": "mcp.linear.app",
+         "about": "Find, read and create issues.",
+         "how": "Sign in, or paste a key: Linear > Settings > Security and access > personal API keys. Limit the key to one team and to the permissions you need.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.linear.app",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "airtable",
+         "name": "Airtable",
+         "host": "mcp.airtable.com",
+         "about": "Find, read and add records.",
+         "how": "airtable.com/create/tokens. Give access to one base only, with the scopes to read its schema and records, and to write records only if Ghost should add them.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "notion",
+         "name": "Notion",
+         "host": "mcp.notion.com",
+         "about": "Search, read and create pages.",
+         "how": "You sign in on Notion's own page and choose what Ghost may see there.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.notion.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "todoist",
+         "name": "Todoist",
+         "host": "ai.todoist.net",
+         "about": "Find, read and add tasks.",
+         "how": "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "todoist.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "atlassian",
+         "name": "Atlassian",
+         "host": "mcp.atlassian.com",
+         "about": "Jira and Confluence: find, read and create issues and pages.",
+         "how": "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to delete or manage.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "auth.atlassian.com",
+         "signed_in": false,
+         "expired": false
+        }
+       ]
+      }
+     }
+    },
+    {
+     "at": 4.7,
+     "message": {
+      "type": "step",
+      "line": "[1] fs.find_files {\"limit\":10,\"pattern\":\"supplier-email.txt\",\"recursive\":true,\"root\":\"C:\\\\Users\\\\Public\\\\ghost-demo\"}"
+     }
+    },
+    {
+     "at": 4.73,
+     "message": {
+      "type": "step",
+      "line": "    ok (effect not checked), audit #1"
+     }
+    },
+    {
+     "at": 5.12,
+     "message": {
+      "type": "step",
+      "line": "[2] fs.read_text {\"max_bytes\":65536,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\supplier-email.txt\"}"
+     }
+    },
+    {
+     "at": 5.14,
+     "message": {
+      "type": "approval",
+      "id": "92320fd755ab98f0",
+      "tool": "fs.read_text",
+      "risk": "R1",
+      "source": "the AI agent",
+      "lines": [
+       "read up to 65536 bytes of text from C:\\Users\\Public\\ghost-demo\\supplier-email.txt",
+       "the content read will be sent to api.groq.com (the LLM provider)"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "2d88e31365d9690da2edc5717c77d303db33eec8d952eb729f7c41b22add75c8",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 8.14,
+     "answer": true
+    },
+    {
+     "at": 8.14,
+     "message": {
+      "type": "approval_closed",
+      "id": "92320fd755ab98f0",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 8.2,
+     "message": {
+      "type": "step",
+      "line": "    ok (effect not checked), audit #2"
+     }
+    },
+    {
+     "at": 14.84,
+     "message": {
+      "type": "result",
+      "report": "\nResult: DONE\n\nThe model's summary (its own claim, not checked by Ghost):\n  | **Summary**\n  | \n  | The email from Bramblewick Paper Co. states that the paper order delivery has been moved from Tuesday to Thursday, with no change in price. It is signed by Ottoline.\n  | \n  | **Outcome:** done\n  | **Evidence:** [1, 2]\n\nGhost's record of what happened:\n  [1] fs.find_files {\"limit\":10,\"pattern\":\"supplier-email.txt\",\"recursive\":true,\"root\":\"C:\\\\Users\\\\Public\\\\ghost-demo\"}\n      ok (effect not checked), audit #1\n  [2] fs.read_text {\"max_bytes\":65536,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\supplier-email.txt\"}\n      ok (effect not checked), audit #2\nThe model cited audit ids [1, 2]; Ghost checked that each succeeded and did not fail its own check.\nModel: 4 calls, 5618 tokens in, 394 out (11.8s)",
+      "outcome": "done",
+      "exit_code": 0,
+      "reason": "",
+      "resumable": false,
+      "task_id": "e1e4ad03",
+      "private": true,
+      "actions": [
+       {
+        "n": 1,
+        "tool": "fs.find_files",
+        "args": "{\"limit\":10,\"pattern\":\"supplier-email.txt\",\"recursive\":true,\"root\":\"C:\\\\Users\\\\Public\\\\ghost-demo\"}",
+        "status": "ok (effect not checked), audit #1"
+       },
+       {
+        "n": 2,
+        "tool": "fs.read_text",
+        "args": "{\"max_bytes\":65536,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\supplier-email.txt\"}",
+        "status": "ok (effect not checked), audit #2"
+       }
+      ]
+     }
+    },
+    {
+     "at": 14.84,
+     "message": {
+      "type": "status",
+      "running": false,
+      "connecting": false,
+      "signing_in": "",
+      "settings": {
+       "version": "0.0.1",
+       "agent_model": "openai/gpt-oss-120b",
+       "vision_model": "qwen/qwen3.8-27b",
+       "llm_host": "api.groq.com",
+       "allowed_roots": [
+        "C:\\Users\\Public\\ghost-demo"
+       ],
+       "desktop_apps": [],
+       "browser": false,
+       "vision": false,
+       "web_search": "Tavily",
+       "folders": [
+        {
+         "path": "C:\\Users\\Public\\ghost-demo",
+         "source": "env"
+        }
+       ],
+       "folder_notes": [],
+       "quick_folders": [
+        "downloads",
+        "documents",
+        "desktop"
+       ],
+       "services": [
+        {
+         "id": "learn",
+         "name": "Microsoft Learn",
+         "host": "learn.microsoft.com",
+         "about": "Search and read Microsoft's documentation.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "deepwiki",
+         "name": "DeepWiki",
+         "host": "mcp.deepwiki.com",
+         "about": "Ask about public GitHub repositories.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "github",
+         "name": "GitHub",
+         "host": "api.githubcopilot.com",
+         "about": "Find, read and open issues and pull requests in your repositories.",
+         "how": "github.com > Settings > Developer settings > Fine-grained tokens. Choose only the repositories you need; give Issues read and write, and Contents read-only.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "linear",
+         "name": "Linear",
+         "host": "mcp.linear.app",
+         "about": "Find, read and create issues.",
+         "how": "Sign in, or paste a key: Linear > Settings > Security and access > personal API keys. Limit the key to one team and to the permissions you need.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.linear.app",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "airtable",
+         "name": "Airtable",
+         "host": "mcp.airtable.com",
+         "about": "Find, read and add records.",
+         "how": "airtable.com/create/tokens. Give access to one base only, with the scopes to read its schema and records, and to write records only if Ghost should add them.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "notion",
+         "name": "Notion",
+         "host": "mcp.notion.com",
+         "about": "Search, read and create pages.",
+         "how": "You sign in on Notion's own page and choose what Ghost may see there.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.notion.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "todoist",
+         "name": "Todoist",
+         "host": "ai.todoist.net",
+         "about": "Find, read and add tasks.",
+         "how": "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "todoist.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "atlassian",
+         "name": "Atlassian",
+         "host": "mcp.atlassian.com",
+         "about": "Jira and Confluence: find, read and create issues and pages.",
+         "how": "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to delete or manage.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "auth.atlassian.com",
+         "signed_in": false,
+         "expired": false
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

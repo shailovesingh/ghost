@@ -1,6 +1,7 @@
 # Demo website plan: Ghost in the browser, from recordings
 
 **Status:** approved by the owner 2026-12-25, including D75
+**Amended 2026-12-25:** no private preview for the first upload, because Vercel always makes a project's first deployment public. The owner reviewed the built site on their own computer instead. Later versions can be uploaded as previews. Published with recordings 1, 2 and 4.
 **Branch:** `demo-site`, from `main` at `993f382`
 **New packages:** none. **New service:** Vercel (free Hobby plan), used only to serve files
 **Where this fits:** between Phase 9c and 9d. Only what is in this file may be built from it.

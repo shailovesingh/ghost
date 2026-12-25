@@ -4,6 +4,8 @@ A personal AI computer-use agent: you give it an instruction in plain language, 
 
 > **Status: Phases 3 (LLM and the agent), 2 (browser), 4 (LangGraph: pause, resume, Stop key), 2b (a stricter browser: a click goes only where you approved) 5 (vision: Ghost can look at one window, off by default) and 6 (`ghost ui`: tasks, live steps, approvals and Stop in your browser) are done and verified by the owner with the real model.** `ghost do "<task>"` lets a model (Groq `gpt-oss-120b` by default) choose tools; every call still goes through the one executor that validates, applies the policy, asks you, verifies and audits. Ghost can list, find, read, create folders and move files inside the folders you allow, create and replace text files there (Phase 9a: implemented, awaiting review and the owner's acceptance), and on Windows it can read and operate UI *elements* of the apps you list. It can also use its own separate browser, which is off by default (`GHOST_BROWSER`). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
+**Try it in your browser: [ghost-demo-pi.vercel.app](https://ghost-demo-pi.vercel.app)**, a recorded demo on made-up data. Nothing runs there and nothing you type is sent.
+
 - **Windows 11 first**, Ubuntu GNOME (Wayland) second.
 - Security by design: the LLM is treated as an untrusted caller. Every action goes through one deterministic executor: validate → policy → approve → run → verify → audit.
 
@@ -125,7 +127,7 @@ uv run ghost connections remove github
 
 ## The demo website (D75)
 
-A static copy of Ghost's page that plays recorded runs on made-up data: nothing runs there. **Built, not recorded and not published yet**, so there is no link. Plan: [docs/plans/demo-site.md](docs/plans/demo-site.md).
+A static copy of Ghost's page that plays recorded runs on made-up data: nothing runs there. Published at [ghost-demo-pi.vercel.app](https://ghost-demo-pi.vercel.app) with three recordings (sorting files, a web report, an email with hidden orders); the Notion one is still to come. Plan: [docs/plans/demo-site.md](docs/plans/demo-site.md).
 
 ```bash
 uv run --no-sync python tools/demo/record.py 1     # one real run of task 1 to 4; you answer each question

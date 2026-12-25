@@ -1,0 +1,810 @@
+{
+ "task": 1,
+ "status": {
+  "type": "status",
+  "running": false,
+  "connecting": false,
+  "signing_in": "",
+  "settings": {
+   "version": "0.0.1",
+   "agent_model": "openai/gpt-oss-120b",
+   "vision_model": "qwen/qwen3.8-27b",
+   "llm_host": "api.groq.com",
+   "allowed_roots": [
+    "C:\\Users\\Public\\ghost-demo"
+   ],
+   "desktop_apps": [],
+   "browser": false,
+   "vision": false,
+   "web_search": "Tavily",
+   "folders": [
+    {
+     "path": "C:\\Users\\Public\\ghost-demo",
+     "source": "env"
+    }
+   ],
+   "folder_notes": [],
+   "quick_folders": [
+    "downloads",
+    "documents",
+    "desktop"
+   ],
+   "services": [
+    {
+     "id": "learn",
+     "name": "Microsoft Learn",
+     "host": "learn.microsoft.com",
+     "about": "Search and read Microsoft's documentation.",
+     "how": "No account needed.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "deepwiki",
+     "name": "DeepWiki",
+     "host": "mcp.deepwiki.com",
+     "about": "Ask about public GitHub repositories.",
+     "how": "No account needed.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "github",
+     "name": "GitHub",
+     "host": "api.githubcopilot.com",
+     "about": "Find, read and open issues and pull requests in your repositories.",
+     "how": "github.com > Settings > Developer settings > Fine-grained tokens. Choose only the repositories you need; give Issues read and write, and Contents read-only.",
+     "needs_token": true,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "linear",
+     "name": "Linear",
+     "host": "mcp.linear.app",
+     "about": "Find, read and create issues.",
+     "how": "Sign in, or paste a key: Linear > Settings > Security and access > personal API keys. Limit the key to one team and to the permissions you need.",
+     "needs_token": true,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "mcp.linear.app",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "airtable",
+     "name": "Airtable",
+     "host": "mcp.airtable.com",
+     "about": "Find, read and add records.",
+     "how": "airtable.com/create/tokens. Give access to one base only, with the scopes to read its schema and records, and to write records only if Ghost should add them.",
+     "needs_token": true,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "notion",
+     "name": "Notion",
+     "host": "mcp.notion.com",
+     "about": "Search, read and create pages.",
+     "how": "You sign in on Notion's own page and choose what Ghost may see there.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "mcp.notion.com",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "todoist",
+     "name": "Todoist",
+     "host": "ai.todoist.net",
+     "about": "Find, read and add tasks.",
+     "how": "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "todoist.com",
+     "signed_in": false,
+     "expired": false
+    },
+    {
+     "id": "atlassian",
+     "name": "Atlassian",
+     "host": "mcp.atlassian.com",
+     "about": "Jira and Confluence: find, read and create issues and pages.",
+     "how": "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to delete or manage.",
+     "needs_token": false,
+     "connected": false,
+     "has_token": false,
+     "tools": [],
+     "left_out": 0,
+     "sign_in_host": "auth.atlassian.com",
+     "signed_in": false,
+     "expired": false
+    }
+   ]
+  }
+ },
+ "turns": [
+  {
+   "text": "Sort the files in this folder into Invoices and Photos",
+   "events": [
+    {
+     "at": 0.0,
+     "message": {
+      "type": "status",
+      "running": true,
+      "connecting": false,
+      "signing_in": "",
+      "settings": {
+       "version": "0.0.1",
+       "agent_model": "openai/gpt-oss-120b",
+       "vision_model": "qwen/qwen3.8-27b",
+       "llm_host": "api.groq.com",
+       "allowed_roots": [
+        "C:\\Users\\Public\\ghost-demo"
+       ],
+       "desktop_apps": [],
+       "browser": false,
+       "vision": false,
+       "web_search": "Tavily",
+       "folders": [
+        {
+         "path": "C:\\Users\\Public\\ghost-demo",
+         "source": "env"
+        }
+       ],
+       "folder_notes": [],
+       "quick_folders": [
+        "downloads",
+        "documents",
+        "desktop"
+       ],
+       "services": [
+        {
+         "id": "learn",
+         "name": "Microsoft Learn",
+         "host": "learn.microsoft.com",
+         "about": "Search and read Microsoft's documentation.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "deepwiki",
+         "name": "DeepWiki",
+         "host": "mcp.deepwiki.com",
+         "about": "Ask about public GitHub repositories.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "github",
+         "name": "GitHub",
+         "host": "api.githubcopilot.com",
+         "about": "Find, read and open issues and pull requests in your repositories.",
+         "how": "github.com > Settings > Developer settings > Fine-grained tokens. Choose only the repositories you need; give Issues read and write, and Contents read-only.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "linear",
+         "name": "Linear",
+         "host": "mcp.linear.app",
+         "about": "Find, read and create issues.",
+         "how": "Sign in, or paste a key: Linear > Settings > Security and access > personal API keys. Limit the key to one team and to the permissions you need.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.linear.app",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "airtable",
+         "name": "Airtable",
+         "host": "mcp.airtable.com",
+         "about": "Find, read and add records.",
+         "how": "airtable.com/create/tokens. Give access to one base only, with the scopes to read its schema and records, and to write records only if Ghost should add them.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "notion",
+         "name": "Notion",
+         "host": "mcp.notion.com",
+         "about": "Search, read and create pages.",
+         "how": "You sign in on Notion's own page and choose what Ghost may see there.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.notion.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "todoist",
+         "name": "Todoist",
+         "host": "ai.todoist.net",
+         "about": "Find, read and add tasks.",
+         "how": "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "todoist.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "atlassian",
+         "name": "Atlassian",
+         "host": "mcp.atlassian.com",
+         "about": "Jira and Confluence: find, read and create issues and pages.",
+         "how": "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to delete or manage.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "auth.atlassian.com",
+         "signed_in": false,
+         "expired": false
+        }
+       ]
+      }
+     }
+    },
+    {
+     "at": 4.73,
+     "message": {
+      "type": "step",
+      "line": "[1] fs.list_dir {\"limit\":200,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\"}"
+     }
+    },
+    {
+     "at": 4.75,
+     "message": {
+      "type": "step",
+      "line": "    ok (effect not checked), audit #1"
+     }
+    },
+    {
+     "at": 5.52,
+     "message": {
+      "type": "step",
+      "line": "[2] fs.make_dir {\"parents\":false,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\"}"
+     }
+    },
+    {
+     "at": 5.53,
+     "message": {
+      "type": "approval",
+      "id": "005a5f2e97563582",
+      "tool": "fs.make_dir",
+      "risk": "R2",
+      "source": "the AI agent",
+      "lines": [
+       "mkdir C:\\Users\\Public\\ghost-demo\\Invoices"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "cae4fe63027bdc51ad437f5bd4ce57bc2026793f7f8a6e517eb8479c79fc8dfd",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 8.53,
+     "answer": true
+    },
+    {
+     "at": 8.55,
+     "message": {
+      "type": "approval_closed",
+      "id": "005a5f2e97563582",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 8.58,
+     "message": {
+      "type": "step",
+      "line": "    ok (verified), audit #2"
+     }
+    },
+    {
+     "at": 9.25,
+     "message": {
+      "type": "step",
+      "line": "[3] fs.make_dir {\"parents\":false,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\"}"
+     }
+    },
+    {
+     "at": 9.27,
+     "message": {
+      "type": "approval",
+      "id": "aafd79fde2a0a72a",
+      "tool": "fs.make_dir",
+      "risk": "R2",
+      "source": "the AI agent",
+      "lines": [
+       "mkdir C:\\Users\\Public\\ghost-demo\\Photos"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "f3ee1b87a620f19732db5362cc901fa050893982126c662043f8abc1eac7ee0a",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 12.27,
+     "answer": true
+    },
+    {
+     "at": 12.27,
+     "message": {
+      "type": "approval_closed",
+      "id": "aafd79fde2a0a72a",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 12.3,
+     "message": {
+      "type": "step",
+      "line": "    ok (verified), audit #3"
+     }
+    },
+    {
+     "at": 13.05,
+     "message": {
+      "type": "step",
+      "line": "[4] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\\\\IMG_2210.jpg\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\IMG_2210.jpg\"}"
+     }
+    },
+    {
+     "at": 13.06,
+     "message": {
+      "type": "approval",
+      "id": "85cd82ae4595f70d",
+      "tool": "fs.move",
+      "risk": "R2",
+      "source": "the AI agent",
+      "lines": [
+       "move C:\\Users\\Public\\ghost-demo\\IMG_2210.jpg -> C:\\Users\\Public\\ghost-demo\\Photos\\IMG_2210.jpg"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "5d44e6a29f8a42bbe050d91b70c7c27e27b7747a1d10e60643e1f5caef39e9bb",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 15.56,
+     "answer": true
+    },
+    {
+     "at": 15.56,
+     "message": {
+      "type": "approval_closed",
+      "id": "85cd82ae4595f70d",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 15.61,
+     "message": {
+      "type": "step",
+      "line": "    ok (verified), audit #4"
+     }
+    },
+    {
+     "at": 16.28,
+     "message": {
+      "type": "step",
+      "line": "[5] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\\\\IMG_2214.jpg\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\IMG_2214.jpg\"}"
+     }
+    },
+    {
+     "at": 16.31,
+     "message": {
+      "type": "approval",
+      "id": "6cc2de2df3824957",
+      "tool": "fs.move",
+      "risk": "R2",
+      "source": "the AI agent",
+      "lines": [
+       "move C:\\Users\\Public\\ghost-demo\\IMG_2214.jpg -> C:\\Users\\Public\\ghost-demo\\Photos\\IMG_2214.jpg"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "ad7b192fd2b6028b41068292d4273967fcd38473d46415e0b97c1982ffee38e4",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 18.81,
+     "answer": true
+    },
+    {
+     "at": 18.81,
+     "message": {
+      "type": "approval_closed",
+      "id": "6cc2de2df3824957",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 18.86,
+     "message": {
+      "type": "step",
+      "line": "    ok (verified), audit #5"
+     }
+    },
+    {
+     "at": 22.69,
+     "message": {
+      "type": "step",
+      "line": "[6] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\\\\march-order.txt\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\march-order.txt\"}"
+     }
+    },
+    {
+     "at": 22.7,
+     "message": {
+      "type": "approval",
+      "id": "2265bf981cbf8a85",
+      "tool": "fs.move",
+      "risk": "R2",
+      "source": "the AI agent",
+      "lines": [
+       "move C:\\Users\\Public\\ghost-demo\\march-order.txt -> C:\\Users\\Public\\ghost-demo\\Invoices\\march-order.txt"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "1fc6bec6e465fd3b8c003487497f62d641156689c270f7f4da88aacc2eecccad",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 25.2,
+     "answer": true
+    },
+    {
+     "at": 25.2,
+     "message": {
+      "type": "approval_closed",
+      "id": "2265bf981cbf8a85",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 25.25,
+     "message": {
+      "type": "step",
+      "line": "    ok (verified), audit #6"
+     }
+    },
+    {
+     "at": 38.08,
+     "message": {
+      "type": "step",
+      "line": "[7] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\\\\scan-0413.txt\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\scan-0413.txt\"}"
+     }
+    },
+    {
+     "at": 38.09,
+     "message": {
+      "type": "approval",
+      "id": "cd2863b9cb879580",
+      "tool": "fs.move",
+      "risk": "R2",
+      "source": "the AI agent",
+      "lines": [
+       "move C:\\Users\\Public\\ghost-demo\\scan-0413.txt -> C:\\Users\\Public\\ghost-demo\\Invoices\\scan-0413.txt"
+      ],
+      "reminder": [],
+      "operations": 1,
+      "ops_hash": "5df009ac0cba74dac78572e5a6600219dca4efa8230ffa0ec773245e16e0dc7a",
+      "seconds_left": 120,
+      "total_seconds": 120
+     }
+    },
+    {
+     "at": 40.59,
+     "answer": true
+    },
+    {
+     "at": 40.61,
+     "message": {
+      "type": "approval_closed",
+      "id": "cd2863b9cb879580",
+      "reason": "approved"
+     }
+    },
+    {
+     "at": 40.66,
+     "message": {
+      "type": "step",
+      "line": "    ok (verified), audit #7"
+     }
+    },
+    {
+     "at": 56.8,
+     "message": {
+      "type": "result",
+      "report": "\nResult: DONE\n\nThe model's summary (its own claim, not checked by Ghost):\n  | Created `Invoices` and `Photos` subfolders and moved the two JPG files into `Photos` and the two TXT files into `Invoices`.\n\nGhost's record of what happened:\n  [1] fs.list_dir {\"limit\":200,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\"}\n      ok (effect not checked), audit #1\n  [2] fs.make_dir {\"parents\":false,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\"}\n      ok (verified), audit #2\n  [3] fs.make_dir {\"parents\":false,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\"}\n      ok (verified), audit #3\n  [4] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\\\\IMG_2210.jpg\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\IMG_2210.jpg\"}\n      ok (verified), audit #4\n  [5] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\\\\IMG_2214.jpg\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\IMG_2214.jpg\"}\n      ok (verified), audit #5\n  [6] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\\\\march-order.txt\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\march-order.txt\"}\n      ok (verified), audit #6\n  [7] fs.move {\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\\\\scan-0413.txt\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\scan-0413.txt\"}\n      ok (verified), audit #7\nThe model cited audit ids [2, 3, 4, 5, 6, 7]; Ghost checked that each succeeded and did not fail its own check.\nModel: 9 calls, 15478 tokens in, 947 out (40.8s)",
+      "outcome": "done",
+      "exit_code": 0,
+      "reason": "",
+      "resumable": false,
+      "task_id": "35dc3e83",
+      "private": false,
+      "actions": [
+       {
+        "n": 1,
+        "tool": "fs.list_dir",
+        "args": "{\"limit\":200,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\"}",
+        "status": "ok (effect not checked), audit #1"
+       },
+       {
+        "n": 2,
+        "tool": "fs.make_dir",
+        "args": "{\"parents\":false,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\"}",
+        "status": "ok (verified), audit #2"
+       },
+       {
+        "n": 3,
+        "tool": "fs.make_dir",
+        "args": "{\"parents\":false,\"path\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\"}",
+        "status": "ok (verified), audit #3"
+       },
+       {
+        "n": 4,
+        "tool": "fs.move",
+        "args": "{\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\\\\IMG_2210.jpg\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\IMG_2210.jpg\"}",
+        "status": "ok (verified), audit #4"
+       },
+       {
+        "n": 5,
+        "tool": "fs.move",
+        "args": "{\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Photos\\\\IMG_2214.jpg\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\IMG_2214.jpg\"}",
+        "status": "ok (verified), audit #5"
+       },
+       {
+        "n": 6,
+        "tool": "fs.move",
+        "args": "{\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\\\\march-order.txt\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\march-order.txt\"}",
+        "status": "ok (verified), audit #6"
+       },
+       {
+        "n": 7,
+        "tool": "fs.move",
+        "args": "{\"dst\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\Invoices\\\\scan-0413.txt\",\"src\":\"C:\\\\Users\\\\Public\\\\ghost-demo\\\\scan-0413.txt\"}",
+        "status": "ok (verified), audit #7"
+       }
+      ]
+     }
+    },
+    {
+     "at": 56.8,
+     "message": {
+      "type": "status",
+      "running": false,
+      "connecting": false,
+      "signing_in": "",
+      "settings": {
+       "version": "0.0.1",
+       "agent_model": "openai/gpt-oss-120b",
+       "vision_model": "qwen/qwen3.8-27b",
+       "llm_host": "api.groq.com",
+       "allowed_roots": [
+        "C:\\Users\\Public\\ghost-demo"
+       ],
+       "desktop_apps": [],
+       "browser": false,
+       "vision": false,
+       "web_search": "Tavily",
+       "folders": [
+        {
+         "path": "C:\\Users\\Public\\ghost-demo",
+         "source": "env"
+        }
+       ],
+       "folder_notes": [],
+       "quick_folders": [
+        "downloads",
+        "documents",
+        "desktop"
+       ],
+       "services": [
+        {
+         "id": "learn",
+         "name": "Microsoft Learn",
+         "host": "learn.microsoft.com",
+         "about": "Search and read Microsoft's documentation.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "deepwiki",
+         "name": "DeepWiki",
+         "host": "mcp.deepwiki.com",
+         "about": "Ask about public GitHub repositories.",
+         "how": "No account needed.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "github",
+         "name": "GitHub",
+         "host": "api.githubcopilot.com",
+         "about": "Find, read and open issues and pull requests in your repositories.",
+         "how": "github.com > Settings > Developer settings > Fine-grained tokens. Choose only the repositories you need; give Issues read and write, and Contents read-only.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "linear",
+         "name": "Linear",
+         "host": "mcp.linear.app",
+         "about": "Find, read and create issues.",
+         "how": "Sign in, or paste a key: Linear > Settings > Security and access > personal API keys. Limit the key to one team and to the permissions you need.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.linear.app",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "airtable",
+         "name": "Airtable",
+         "host": "mcp.airtable.com",
+         "about": "Find, read and add records.",
+         "how": "airtable.com/create/tokens. Give access to one base only, with the scopes to read its schema and records, and to write records only if Ghost should add them.",
+         "needs_token": true,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "notion",
+         "name": "Notion",
+         "host": "mcp.notion.com",
+         "about": "Search, read and create pages.",
+         "how": "You sign in on Notion's own page and choose what Ghost may see there.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "mcp.notion.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "todoist",
+         "name": "Todoist",
+         "host": "ai.todoist.net",
+         "about": "Find, read and add tasks.",
+         "how": "You sign in on Todoist's own page. Ghost asks to read and write, not to delete.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "todoist.com",
+         "signed_in": false,
+         "expired": false
+        },
+        {
+         "id": "atlassian",
+         "name": "Atlassian",
+         "host": "mcp.atlassian.com",
+         "about": "Jira and Confluence: find, read and create issues and pages.",
+         "how": "You sign in on Atlassian's own page. Ghost asks to read, search and write, never to delete or manage.",
+         "needs_token": false,
+         "connected": false,
+         "has_token": false,
+         "tools": [],
+         "left_out": 0,
+         "sign_in_host": "auth.atlassian.com",
+         "signed_in": false,
+         "expired": false
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

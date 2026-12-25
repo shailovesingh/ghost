@@ -385,7 +385,7 @@ Parse the model's JSON once, refuse what two readers could read differently (a r
 ### 2.70 Signing in with PKCE *(built: 9c Part B, D73; tests use fakes; tried for real with Notion only)*
 OAuth's authorization code flow lets you allow a program without giving it your password. Ghost registers itself at the service (dynamic registration), opens the service's page, and the service sends your browser back to `127.0.0.1` with a one-use code, which Ghost trades for tokens. A desktop program cannot keep a secret, so **PKCE** binds the code to it: Ghost sends the hash of a random verifier when it starts and the verifier itself when it trades the code, so a stolen code is useless. `state` ties the answer to the request, `iss` (RFC 9207) to the sign-in server. A **refresh token** gets a new access token; some services accept each only once and cancel everything on a second use, so Ghost marks the connection before sending and never retries.
 
-### 2.71 A recorded demo: replaying a protocol *(built: D75; not recorded from real runs or published yet)*
+### 2.71 A recorded demo: replaying a protocol *(built and published: D75)*
 
 The page only knows Ghost through the messages of one WebSocket. So a website can show the real page with no Ghost behind it: replace `window.WebSocket` with an object that has the same four things (`send`, `close`, `onmessage`, `readyState`) and feed it saved messages. This is a **test double** put to another use. The limits are the point: a static site with no server, no key and a Content Security Policy of `connect-src 'none'` cannot leak or be abused, because there is nothing behind it. The risk moves to the recordings, which are published text: they are made on made-up data, checked by code, and read by a person before they go out, because a public page cannot be taken back.
 
@@ -673,7 +673,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 
 ---
 
-### The demo website *(built: D75; recordings and publishing still to come)*
+### The demo website *(built and published: D75; the Notion recording is still to come)*
 
 | File | Why it exists | How it works, and the trade-off |
 |---|---|---|
@@ -1028,7 +1028,7 @@ A: Ask the owner to sign in again. Some services accept a refresh token once and
 **Q: Why PKCE if the listener is on your own computer?** *(built)*
 A: Other programs can watch addresses or listen locally. With PKCE, a code is worthless without the verifier, which only Ghost's memory holds.
 
-**Q: Your agent works on your own computer. How can there be a live demo of it?** *(built; not published yet)*
+**Q: Your agent works on your own computer. How can there be a live demo of it?** *(built and published)*
 There is no live one, and the page says so. It is Ghost's real page, byte for byte the same source, with its WebSocket replaced by a player of recorded server messages. Visitors approve or reject, but only the recorded answer continues: for the other one the demo says in its own words that the recording ends there, so it never shows something that did not happen. It is static files with `connect-src 'none'`, so it cannot send anything anywhere. The recordings are made with made-up data and an empty data folder, checked for user paths, addresses and key shapes, and read by a person before publishing.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
