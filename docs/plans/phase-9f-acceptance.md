@@ -1,6 +1,6 @@
 # Phase 9f: the owner's test
 
-**Status:** to do
+**Status:** accepted by the owner on 2026-12-26 ("all steps matched"). The audit log shows steps 1 and 2 (rows 124-127) and two scheduled listings that ended by themselves (118-123, 128-131). It shows no scheduled run that had to wait (step 4), no Run now, switching off or Delete (5, 7); a refused schedule (6) leaves no row. Automated tests cover those, and the orchestrator tried a waiting scheduled run with the real model
 
 Needs `ghost ui` with this phase and the made-up folder `C:\Users\Public\ghost-9f` (`notes.txt`, `trips.csv`, `reports\november.txt`). About 25 of the 100 free Groq requests of a day. Steps 2 to 4 need a time a few minutes ahead: pick **Once**, today, two minutes from now.
 
