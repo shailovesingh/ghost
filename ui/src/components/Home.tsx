@@ -89,11 +89,10 @@ const greeting = () => {
   return h < 5 ? "Hello" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 };
 
-export function Home({ settings, connected, onPick, waiting, children }: {
+export function Home({ settings, connected, onPick, children }: {
   settings: Settings | null;
   connected: boolean;
   onPick: (text: string) => void;
-  waiting: ReactNode; // the tasks that wait for the owner
   children: ReactNode; // the composer
 }) {
   const all = ideas(settings ?? UNKNOWN).map((i) => (connected && settings ? i : { ...i, off: "Not connected" }));
@@ -114,7 +113,6 @@ export function Home({ settings, connected, onPick, waiting, children }: {
         </ul>
       </div>
       {children}
-      {waiting}
       <ul className="pills" aria-label="More tasks">
         {all.slice(4).map((idea) => (
           <li key={idea.icon}>

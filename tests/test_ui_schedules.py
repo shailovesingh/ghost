@@ -195,6 +195,13 @@ def test_a_task_of_ghost_do_is_listed_and_a_crashed_one_says_so(tmp_path):
     with ui.connect() as sock:
         (waiting,) = lists(sock)["waiting"]
     assert waiting["reason"] == "stopped without a message"
+    long = "the model request failed: HTTP 429: Rate limit reached in organization `org_x`"
+    ui.store.set_state(task_id, "resumable", long)
+    with ui.connect() as sock:  # one short sentence in the list, not the provider's text
+        assert (
+            "request limit" in (text := lists(sock)["waiting"][0]["reason"]) and "org_x" not in text
+        )
+    ui.store.set_state(task_id, "running")
     lock = ui.store.lock(task_id)  # another Ghost is running it now
     try:
         with ui.connect() as sock:

@@ -34,10 +34,14 @@ export function Waiting({ tasks, onResume, onDelete }: {
   onResume: ((id: string) => void) | null; // null: not now
   onDelete: ((id: string) => void) | null;
 }) {
-  if (tasks.length === 0) return null;
   return (
-    <section className="group saved" aria-label="Waiting for you">
-      <h2>Waiting for you</h2>
+    <section className="settings saved" aria-label="Waiting for you">
+      <h1>Waiting for you</h1>
+      <p className="lead">
+        {tasks.length === 0
+          ? "Nothing waits for you."
+          : "These tasks stopped before they were done. Resume goes on where one left off. They are deleted after 7 days."}
+      </p>
       <ul>
         {tasks.map((t) => (
           <li key={t.id}>
@@ -54,7 +58,6 @@ export function Waiting({ tasks, onResume, onDelete }: {
           </li>
         ))}
       </ul>
-      <p className="hint">Saved tasks are deleted after 7 days.</p>
     </section>
   );
 }

@@ -83,7 +83,7 @@ uv run ghost forget <id>               # delete one saved task (or --all)
 
 ## Resume and schedules on the page (Phase 9f)
 
-- `ghost ui` shows **Waiting for you** on the start screen: every saved task, with **Resume** and **Delete**.
+- `ghost ui` shows **Waiting for you** in the sidebar when a task was stopped: every saved task, with **Resume** and **Delete**.
 - **Schedules** (in the sidebar): once, every day, weekdays or weekly at a time. They run **only while `ghost ui` is open**. Nothing is approved in advance: a run that has to read, change or send something asks and waits for you. A run more than an hour late is missed.
 
 ## Memory (Phase 7, on by default)

@@ -923,9 +923,7 @@ class UiSession:
                 id=r.task_id,
                 task=shown(r.task or r.title, 300),
                 updated=r.updated,
-                reason=printable(
-                    "stopped without a message" if r.state == "running" else r.reason or "stopped"
-                ),
+                reason=_short_reason(r.state, r.reason),
             )
             for r in store.all()
             if r.task_id not in old and not (r.state == "running" and store.is_running(r.task_id))
@@ -1092,6 +1090,15 @@ class UiSession:
     def _approval_closed(self, request_id: str, reason: str) -> None:
         with self._lock:
             self.emit(ApprovalClosedMsg(id=request_id, reason=reason))
+
+
+def _short_reason(state: str, reason: str) -> str:
+    """Why a saved task stopped, for a list: the task's own report has the whole message."""
+    if state == "running":
+        return "stopped without a message"
+    if "HTTP 429" in reason:
+        return "the request limit of the AI provider was reached"
+    return shown(reason or "stopped", 200)
 
 
 def _result_message(r: TaskResult, private: bool) -> ResultMsg:

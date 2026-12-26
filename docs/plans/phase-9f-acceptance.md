@@ -6,10 +6,10 @@ Needs `ghost ui` with this phase and the made-up folder `C:\Users\Public\ghost-9
 
 | # | Do | Expect |
 |---|---|---|
-| 1 | Start "Read notes.txt in C:\Users\Public\ghost-9f and tell me the rent". When Ghost asks, do **not** answer for two minutes. Then press **New task** | The task stops. The start screen shows it under **Waiting for you** |
+| 1 | Start "Read notes.txt in C:\Users\Public\ghost-9f and tell me the rent". When Ghost asks, do **not** answer for two minutes. Then press **New task** | The task stops. The sidebar shows **Waiting for you** with a count; the task is listed there |
 | 2 | Press **Resume** there and approve | Ghost asks the same question again, then answers 740 euro. The task leaves the list |
 | 3 | **Schedules**: "List the files in C:\Users\Public\ghost-9f with their sizes", once, in two minutes. Switch to another browser tab and come back after four minutes. (If you started `ghost ui` in your own console, close the tab instead and open the printed address again) | It ran without a question. The schedule shows "Last run ...: done"; open it to read the result |
-| 4 | Schedule "Read notes.txt in C:\Users\Public\ghost-9f and tell me what to do", once, in two minutes, and stay on another chat | What you have open stays open. The tab title and "Review request" say that Ghost waits. Do not answer: the schedule then says "waits for you". Resume it from the start screen and approve |
+| 4 | Schedule "Read notes.txt in C:\Users\Public\ghost-9f and tell me what to do", once, in two minutes, and stay on another chat | What you have open stays open. The tab title and "Review request" say that Ghost waits. Do not answer: the schedule then says "waits for you". Resume it under **Waiting for you** and approve |
 | 5 | Press **Run now** on the schedule of step 3 | It starts at once and ends by itself |
 | 6 | Try to schedule "List C:\Windows" | Not saved: the folder is not one of yours |
 | 7 | Switch a schedule off and on, then press **Delete** | Off: no next run. Delete asks once more, then it is gone |

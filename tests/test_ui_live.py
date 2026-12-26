@@ -723,6 +723,9 @@ def test_a_schedule_is_made_run_resumed_and_deleted_in_the_page(chromium, live, 
     live.session._timeout = 120.0
     live.llm.script = [move_script(live.env)[0], reply(finish("done", "moved", []))]
     page.get_by_role("button", name="New task").click()
+    assert page.get_by_role("button", name="Resume").count() == 0  # not on the start screen
+    entry = page.get_by_role("navigation").get_by_role("button", name="Waiting for you")
+    entry.click()
     waiting = page.get_by_role("region", name="Waiting for you")
     waiting.get_by_role("button", name="Resume").click()
     try:
@@ -735,7 +738,7 @@ def test_a_schedule_is_made_run_resumed_and_deleted_in_the_page(chromium, live, 
     assert "Result: DONE" in full_report(page)
     assert (live.env.root / "b.txt").exists()
     page.get_by_role("button", name="New task").click()
-    assert waiting.count() == 0
+    assert waiting.count() == 0 and entry.count() == 0
 
     # delete the schedule, asked once more
     page.get_by_role("button", name="Schedules").click()
@@ -789,10 +792,10 @@ def test_a_stopped_task_has_a_resume_button_and_can_be_deleted(chromium, live):
     page.get_by_role("button", name="Stop").click()
     page.get_by_text("A question it had is asked again").wait_for()
     assert page.get_by_role("button", name="Resume").is_enabled()
-    page.get_by_role("button", name="New task").click()
+    page.get_by_role("navigation").get_by_role("button", name="Waiting for you").click()
     waiting = page.get_by_role("region", name="Waiting for you")
     waiting.get_by_role("button", name="Delete").click()
     waiting.get_by_role("button", name="Yes, delete this task").click()
-    waiting.wait_for(state="detached")
+    waiting.get_by_text("Nothing waits for you.").wait_for()
     assert (live.env.root / "a.txt").exists()
     page.close()

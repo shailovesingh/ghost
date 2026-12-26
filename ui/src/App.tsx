@@ -69,6 +69,10 @@ export function App({ token }: { token: string | null }) {
     dispatch({ type: "connections" });
     leaveSidebar();
   };
+  const openWaiting = () => {
+    dispatch({ type: "waiting" });
+    leaveSidebar();
+  };
   const openSchedules = () => {
     dispatch({ type: "schedules" });
     leaveSidebar();
@@ -130,11 +134,11 @@ export function App({ token }: { token: string | null }) {
     />
   );
   const title =
-    { settings: "Settings", connections: "Connections", schedules: "Schedules", work: task?.text ?? "New task" }[state.view];
+    { settings: "Settings", connections: "Connections", schedules: "Schedules", waiting: "Waiting for you", work: task?.text ?? "New task" }[state.view];
 
   return (
     <div className={`app${sidebar ? " with-sidebar" : ""}${activity ? " with-activity" : ""}`}>
-      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} onConnections={openConnections} onSchedules={openSchedules} />
+      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} onConnections={openConnections} onSchedules={openSchedules} onWaiting={openWaiting} />
       <div className="main panel">
         <header className="topbar">
           <button
@@ -202,6 +206,12 @@ export function App({ token }: { token: string | null }) {
               pendingSignin={state.pendingSignin}
               onSigninCancel={() => dispatch({ type: "forgetSignin" })}
             />
+          ) : state.view === "waiting" ? (
+            <Waiting
+              tasks={state.waiting}
+              onResume={idle ? saved.resume : null}
+              onDelete={state.conn === "open" ? saved.forget : null}
+            />
           ) : state.view === "schedules" ? (
             <SchedulesPage
               schedules={state.schedules}
@@ -226,13 +236,6 @@ export function App({ token }: { token: string | null }) {
                 setDraft(text);
                 document.getElementById("task")?.focus();
               }}
-              waiting={
-                <Waiting
-                  tasks={state.waiting}
-                  onResume={idle ? saved.resume : null}
-                  onDelete={state.conn === "open" ? saved.forget : null}
-                />
-              }
             >
               {composer}
             </Home>

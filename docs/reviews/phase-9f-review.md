@@ -208,3 +208,4 @@ Approve after A327 and A328 are fixed and the orchestrator's full runs are green
 - **A327, fixed:** `_adopt` catches `(sqlite3.Error, OSError)`; years must be below 3000. Tests: `test_a_held_lock_file_stops_neither_the_page_nor_the_end_of_a_task` and a row with the year 3001 in the damaged-file table. Both fail without the fix.
 - **A328, fixed:** the message names `ghost forget <task id>`; the A321 test checks it.
 - **A326** stays open as a nit; the test prints the page and the log if it fails again.
+- **After the owner's first test (2026-12-26), page only, not reviewed by the architect:** "Waiting for you" moved from the start screen to a sidebar entry with a count, and a stopped task's reason is one short sentence there (`_short_reason`).

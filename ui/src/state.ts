@@ -68,7 +68,7 @@ export interface State {
   notice: string;
   tasks: Task[];
   selected: number | null; // the chat shown; null: the start screen
-  view: "work" | "settings" | "connections" | "schedules";
+  view: "work" | "settings" | "connections" | "schedules" | "waiting";
   waiting: WaitingTask[]; // saved tasks that can be resumed
   schedules: Schedule[];
   scheduleProblem: string;
@@ -90,6 +90,7 @@ export type Action =
   | { type: "settings" }
   | { type: "connections" }
   | { type: "schedules" }
+  | { type: "waiting" }
   | { type: "forgetServer" }
   | { type: "forgetSignin" }
   | { type: "dismiss" }
@@ -321,6 +322,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, view: "connections" };
     case "schedules":
       return { ...s, view: "schedules" };
+    case "waiting":
+      return { ...s, view: "waiting" };
     case "forgetServer":
       return { ...s, pendingServer: null };
     case "forgetSignin":

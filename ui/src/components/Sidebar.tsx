@@ -3,7 +3,7 @@ import { PHASES } from "../words";
 import { GhostMark } from "./GhostMark";
 import { Icon } from "./Icon";
 
-export function Sidebar({ state, open, dark, onSelect, onSettings, onConnections, onSchedules, onDark }: {
+export function Sidebar({ state, open, dark, onSelect, onSettings, onConnections, onSchedules, onWaiting, onDark }: {
   state: State;
   open: boolean;
   dark: boolean;
@@ -11,6 +11,7 @@ export function Sidebar({ state, open, dark, onSelect, onSettings, onConnections
   onSettings: () => void;
   onConnections: () => void;
   onSchedules: () => void;
+  onWaiting: () => void;
   onDark: (dark: boolean) => void;
 }) {
   const work = state.view === "work";
@@ -60,6 +61,18 @@ export function Sidebar({ state, open, dark, onSelect, onSettings, onConnections
           <p className="hint">
             Older tasks: run <code>ghost history</code> in the console.
           </p>
+          {(state.waiting.length > 0 || state.view === "waiting") && (
+            <button
+              type="button"
+              className="nav"
+              aria-current={state.view === "waiting" ? "page" : undefined}
+              onClick={onWaiting}
+            >
+              <Icon name="bookmark" />
+              Waiting for you
+              <span className="count">{state.waiting.length}</span>
+            </button>
+          )}
           <button
             type="button"
             className="nav"
