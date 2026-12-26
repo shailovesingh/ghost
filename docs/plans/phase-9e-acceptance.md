@@ -1,6 +1,11 @@
 # Phase 9e acceptance: read documents, Recycle Bin, undo
 
-Status: **not run by the owner yet.** Everything here is made up. The page uses the folder
+Status: **run and accepted by the owner on 2026-12-26** (audit log rows 66-115). Steps 1-3: the files
+were read (the log does not keep the answers). Steps 4, 5, 6, 8 and 9: as described; in step 8 the
+model looked for `plan.txt` but did not ask to delete it. Step 7 was not really tried: the file was
+not changed before Undo, so "a changed file is left alone" is covered by the automated tests only.
+Found in this run: without a folder in the request the model searches `C:\` (denied) and then each
+folder in turn (A306, fixed after the merge). Everything here is made up. The page uses the folder
 `C:\Users\Public\ghost-9e`; the orchestrator puts the test files there.
 
 Reload the page first (new address). The Groq free plan allows about 100 requests a day; these
