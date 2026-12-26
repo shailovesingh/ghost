@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 
 from ghost.agent.graph import run_task
 from ghost.agent.messages import agent_tool_names
+from ghost.agent.store import TaskStore
 from ghost.api.messages import summarize
 from ghost.api.server import create_app
 from ghost.api.session import Launch, UiSession
@@ -114,6 +115,14 @@ def make_launch(env: Env, llm: FakeLLM, launched: list, results: list, search=No
         return results[-1]
 
     return launch
+
+
+def ready_to_undo(session: UiSession, env: Env) -> None:
+    """As in `ghost ui`: the session knows the settings, and its tasks are saved, so that a
+    result has a task id."""
+    launch, store = session._launch, TaskStore(env.data)
+    session._settings = env.settings
+    session._launch = lambda *a, **kw: launch(*a, store=store, **kw)
 
 
 def make_ui(

@@ -470,8 +470,12 @@ def test_the_join_tool_checks_what_was_approved_itself(env, box):
 def test_a_failure_while_writing_leaves_no_half_file(env, box, monkeypatch):
     make(box, "a.txt")
 
+    calls = []
+
     def full(fd):
-        raise OSError("disk full")
+        calls.append(fd)
+        if len(calls) > 1:  # the first is the undo record
+            raise OSError("disk full")
 
     monkeypatch.setattr(os, "fsync", full)
     obs = join(env, box)

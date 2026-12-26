@@ -14,6 +14,7 @@ dependencies = [
     "playwright>=1.66,<2",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
+    "pypdf>=7.4,<8",
     "uiautomation>=2.0.29 ; sys_platform == 'win32'",
     "uvicorn>=0.58,<1",
     "websockets>=17,<18",
@@ -46,8 +47,9 @@ testpaths = ["tests"]
 # Chromium on pages made by the tests themselves (`pytest -m browser`); vision tests show a
 # Ghost-owned window to the real vision model (`pytest -m vision`); ui tests run `ghost ui` and a
 # real headless Chromium against it on 127.0.0.1 (`pytest -m ui`); sandbox tests start the real
-# AppContainer box (`pytest -m sandbox`, Windows). All six are opt-in.
-addopts = "-m 'not desktop and not llm and not browser and not vision and not ui and not sandbox'"
+# AppContainer box (`pytest -m sandbox`, Windows); bin tests put made-up files into the real Recycle
+# Bin and take them out again (`pytest -m bin`, Windows). All seven are opt-in.
+addopts = "-m 'not desktop and not llm and not browser and not vision and not ui and not sandbox and not bin'"
 markers = [
     "desktop: drives a Ghost-owned window on the live Windows desktop (opt-in)",
     "browser: starts a real headless Chromium on test-made pages, no real sites (opt-in)",
@@ -55,4 +57,5 @@ markers = [
     "vision: shows a Ghost-owned window to the real vision model, uses the owner's key (opt-in)",
     "ui: runs `ghost ui` and a real headless Chromium on 127.0.0.1, fake model, no internet; sends real Ctrl+C and Ctrl+Break to a `ghost ui` child with its own hidden console (opt-in)",
     "sandbox: starts the real box (a Windows AppContainer, throwaway profiles, folders under tmp_path only); Windows only, no internet unless GHOST_TEST_NETWORK=1 (opt-in)",
+    "bin: moves made-up files to the real Recycle Bin and takes them back; Windows only (opt-in)",
 ]

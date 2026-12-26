@@ -8,7 +8,7 @@ import { Icon } from "./components/Icon";
 import { Overview } from "./components/Overview";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
-import { activeTask, phaseOf, turnsOf } from "./state";
+import { activeTask, newestChat, phaseOf, turnsOf } from "./state";
 import { useGhost } from "./useGhost";
 import { PHASES } from "./words";
 
@@ -27,7 +27,7 @@ function useMedia(query: string): boolean {
 }
 
 export function App({ token }: { token: string | null }) {
-  const { state, dispatch, start, stop, answer, folders, connections } = useGhost(token);
+  const { state, dispatch, start, stop, undo, answer, folders, connections } = useGhost(token);
   const [draft, setDraft] = useState("");
   // null: not chosen by the owner, so it follows the window's width
   const [sidebarChoice, setSidebar] = useState<boolean | null>(null);
@@ -96,7 +96,7 @@ export function App({ token }: { token: string | null }) {
   // is of that chat alone, and holds the turns that ended with a result. Anything else is a new
   // chat. This one value decides both what is sent (`follow_up`) and where the page puts it.
   const answeredTurn =
-    state.view === "work" && task !== null && task.chat === state.tasks.at(-1)?.chat
+    state.view === "work" && task !== null && task.chat === newestChat(state.tasks)
       ? turns.findLast((t) => t.result !== null)
       : undefined;
   const replyTo = answeredTurn ?? null;
@@ -197,7 +197,12 @@ export function App({ token }: { token: string | null }) {
               onSigninCancel={() => dispatch({ type: "forgetSignin" })}
             />
           ) : task ? (
-            <Conversation key={task.chat} turns={turns} onAnswer={answer} />
+            <Conversation
+              key={task.chat}
+              turns={turns}
+              onAnswer={answer}
+              onUndo={state.conn === "open" && !state.running ? (id, t) => undo(id, `Undo: ${t.text}`, t.chat) : null}
+            />
           ) : (
             <Home
               settings={state.settings}
@@ -229,7 +234,7 @@ export function App({ token }: { token: string | null }) {
               </p>
             ) : (
               <p className="hint">
-                {turns.length && task?.chat !== state.tasks.at(-1)?.chat
+                {turns.length && task?.chat !== newestChat(state.tasks)
                   ? "Ghost remembers only the newest chat: this starts a new one, without this chat."
                   : "This starts a new chat, without the tasks before it."}
               </p>

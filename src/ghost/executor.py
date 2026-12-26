@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from ghost import folders
+from ghost import documents, folders
 from ghost.config import Settings
 from ghost.memory import MemoryStore
 from ghost.platform import process_chain
@@ -75,7 +75,7 @@ __all__ = ["CancelToken", "Executor", "Prepared"]
 
 log = logging.getLogger("ghost.executor")
 
-Caller = Literal["cli", "agent", "test"]
+Caller = Literal["cli", "ui", "agent", "test"]
 _ERROR_CAP = 2000
 # Ghost's refusal after the owner's yes (A275): the model and the owner read it
 _CHANGED = (
@@ -164,6 +164,7 @@ class Executor:
         vision: Callable[[bytes, str, str], VisionReply] | None = None,
         search: Callable[[str, Callable[[], None]], list[dict[str, str]]] | None = None,
         services: Services | None = None,
+        reader: documents.Reader | None = None,
     ) -> None:
         self.registry = registry
         self.audit = audit
@@ -191,6 +192,8 @@ class Executor:
         # session is built lazily, and `playwright` is imported only then: with GHOST_BROWSER off
         # it never is. `browser` replaces the factory (tests only: a constructor parameter).
         self.web = WebState(enabled=settings.browser, factory=browser or self._default_browser)
+        # PDF, Word and Excel are read in the reader box only (D80). `reader` replaces it (tests).
+        self._reader = reader or documents.box_reader(settings.data_dir, settings.sandbox)
         # Web search (D65): the key stays in this closure, in this process. `search` replaces the
         # real service (tests only).
         # Where the words of a search that no prompt showed are printed, before it is sent (A189).
@@ -278,6 +281,7 @@ class Executor:
             mcp=self.mcp,
             audit=self.audit,
             task_id=task_id,
+            documents=self._reader,
             approved=approved,
         )
 

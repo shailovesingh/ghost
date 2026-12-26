@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+from ghost import undo
 from ghost.security.paths import MAX_NAME, PathDenied, is_link_like
 from ghost.tools.base import (
     FsPath,
@@ -42,6 +43,8 @@ from ghost.tools.filesystem import (
     _move_failure,
     _warning,
     _write_new_file,
+    journal,
+    keep,
 )
 
 MAX_FILES = 200
@@ -276,17 +279,24 @@ def _move_by_rule(args: MoveByRuleArgs, ctx: ToolContext) -> dict[str, Any]:
         )
 
     failing = ""  # the item being worked on, for the message
+    kept = journal(ctx)
     try:
         for i, folder in enumerate(folders):
             ctx.check()
             failing = folder
             path = ctx.resolve(folder, loc=f"plan.new_dirs[{i}].path", write=True)
-            os.mkdir(path)
+            keep(kept, undo.MadeDir(path=str(path)))
+            try:
+                os.mkdir(path)
+            except OSError:
+                kept.take_back()
+                raise
             made.append(str(path))
         for i, (src, dst) in enumerate(zip(sources, targets, strict=True)):
             ctx.check()
             failing = src
-            done.append(_do_move(src, dst, ctx, f"plan.moves[{i}].src", f"plan.moves[{i}].dst"))
+            locs = f"plan.moves[{i}].src", f"plan.moves[{i}].dst"
+            done.append(_do_move(src, dst, ctx, *locs, kept))
     except Interrupted as e:
         raise Interrupted(e.reason, report([]), note=so_far()) from None
     except (ToolError, PathDenied, OSError) as e:
@@ -439,9 +449,12 @@ def _join_files(args: JoinFilesArgs, ctx: ToolContext) -> dict[str, Any]:
     out = ctx.resolve(args.out, loc="out", write=True)
     _new_output(out)
     ctx.check()
+    kept = journal(ctx)
+    keep(kept, undo.Created(path=str(out), sha256=undo.sha256(data), size=len(data)))
     try:
         _write_new_file(out, data)  # exclusive; removed again if anything fails
     except OSError as e:
+        kept.take_back()
         raise ToolError(f"could not write the file: {e}") from e
     return {"path": str(out), "files": len(sources), "bytes": len(data), "lines": lines}
 

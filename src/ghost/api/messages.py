@@ -61,6 +61,13 @@ class Stop(_FromPage):
     type: Literal["stop"]
 
 
+class Undo(_FromPage):
+    """Take back what a task changed. Only asks: the list comes as an approval request."""
+
+    type: Literal["undo"]
+    task_id: str = Field(pattern=r"^[0-9a-f]{8,32}$")
+
+
 class FolderAdd(_FromPage):
     """The owner's wish to add a folder. Nothing changes until it is confirmed."""
 
@@ -133,7 +140,15 @@ ConnectionMessage = (
     | SigninCancel
 )
 Message = (
-    Hello | Start | Answer | Stop | FolderAdd | FolderConfirm | FolderRemove | ConnectionMessage
+    Hello
+    | Start
+    | Answer
+    | Stop
+    | Undo
+    | FolderAdd
+    | FolderConfirm
+    | FolderRemove
+    | ConnectionMessage
 )
 FromPage = Annotated[Message, Field(discriminator="type")]
 _FROM_PAGE = TypeAdapter(FromPage)
@@ -357,6 +372,17 @@ class ResultMsg(BaseModel):
     task_id: str | None
     private: bool  # this chat has read files or windows: a reply cannot search or browse
     actions: list[ActionLine]
+    changed: bool = False  # Ghost holds undo records for this task
+
+
+class UndoneMsg(BaseModel):
+    """How an undo ended. The lines are Ghost's own, through `printable()`."""
+
+    type: Literal["undone"] = "undone"
+    task_id: str
+    ok: bool
+    lines: list[str]
+    changed: bool  # something of this task can still be taken back
 
 
 class NoticeMsg(BaseModel):

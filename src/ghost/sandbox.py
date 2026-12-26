@@ -43,7 +43,11 @@ if TYPE_CHECKING:
     from ghost.platform import BoxProcess
 
 PROFILE = "Ghost.AgentBox"  # one fixed profile: its SID never changes, so the grants stay valid
-FORMAT = 1  # raise it when the way the copy is made changes: every copy is then built again
+# The reader of documents (9e, D80) has a profile of its own: two boxes of one profile share its
+# folder and named objects, and a hostile document's reader has no business near the agent's box.
+READER_PROFILE = "Ghost.Reader"
+READER_MODULE = "ghost.reader"
+FORMAT = 2  # raise it when the way the copy is made changes: every copy is then built again
 BOX_MODULE = "ghost.box"
 _META = "meta.json"
 
@@ -232,8 +236,11 @@ def _rename(fresh: Path, to: Path) -> None:
     fresh.rename(to)
 
 
-def build_runtime(layout: BoxLayout, sid: str, *, force: bool = False) -> RuntimeInfo:
-    """Make `data/box/runtime/` if it is missing or out of date, and let only the box SID read it.
+def build_runtime(
+    layout: BoxLayout, sid: str, *, force: bool = False, also: tuple[str, ...] = ()
+) -> RuntimeInfo:
+    """Make `data/box/runtime/` if it is missing or out of date, and let only the box SID (and the
+    SIDs in `also`) read it.
 
     The folder is made empty, the grant is put on it, and then the files are copied in: every file
     inherits the grant as it is created, so nothing walks 8,000 files afterwards. The copy is made
@@ -247,7 +254,8 @@ def build_runtime(layout: BoxLayout, sid: str, *, force: bool = False) -> Runtim
     fresh = box_dir / f"runtime.new-{secrets.token_hex(3)}"
     fresh.mkdir()
     try:
-        ghost_platform.grant_appcontainer(fresh, sid, write=False)
+        for reads in (sid, *also):
+            ghost_platform.grant_appcontainer(fresh, reads, write=False)
         shutil.copytree(
             sys.base_prefix, fresh / "python", ignore=_skip(_PYTHON_NOT_COPIED), symlinks=False
         )
@@ -322,7 +330,7 @@ def unshare_tasks_folder(layout: BoxLayout, sid: str) -> None:
 
 
 def prepare(data_dir: Path) -> tuple[BoxLayout, str, RuntimeInfo]:
-    """Everything the box needs before any task: the profile and the runtime copy (built if it is
+    """Everything the boxes need before any task: the profiles and the runtime copy (built if it is
     missing or out of date). A task's folder is made when its box starts (`start_box`). Raises
     `SandboxError` with the reason."""
     if not available():
@@ -331,7 +339,8 @@ def prepare(data_dir: Path) -> tuple[BoxLayout, str, RuntimeInfo]:
     try:
         sid = ghost_platform.appcontainer_create(PROFILE)
         unshare_tasks_folder(layout, sid)
-        info = build_runtime(layout, sid)
+        reader_sid = ghost_platform.appcontainer_create(READER_PROFILE)
+        info = build_runtime(layout, sid, also=(reader_sid,))
     except (OSError, subprocess.SubprocessError) as e:
         raise SandboxError(f"the box could not be made ready: {e}") from e
     return layout, sid, info
@@ -354,6 +363,27 @@ def start_box(
             box_environment(layout, task_id),
             sid,
             [cap],
+        )
+    except OSError as e:
+        raise SandboxError(f"the box could not be started: {e}") from e
+
+
+def start_reader(
+    layout: BoxLayout, kind: str, environment: dict[str, str], memory_limit: int
+) -> BoxProcess:
+    """Start `ghost.reader` for one document: the reader's own profile, no capability (so no
+    folder to write and no network), its memory limited. The caller owns the process."""
+    if not available():
+        raise SandboxError("the box is not available on this system (Windows only for now)")
+    try:
+        sid = ghost_platform.appcontainer_create(READER_PROFILE)
+        return ghost_platform.start_in_appcontainer(
+            layout.python,
+            ["-I", "-S", "-B", "-X", "utf8", str(layout.boot), READER_MODULE, kind],
+            layout.runtime,
+            environment,
+            sid,
+            memory_limit=memory_limit,
         )
     except OSError as e:
         raise SandboxError(f"the box could not be started: {e}") from e

@@ -54,6 +54,14 @@ export function useGhost(token: string | null) {
     dispatch({ type: "stopping" });
     send({ type: "stop" });
   }, [send]);
+  /** Asks for one; what would go back comes as a question to approve. */
+  const undo = useCallback(
+    (taskId: string, text: string, chat: number) => {
+      dispatch({ type: "undo", chat, text, now: Date.now() });
+      send({ type: "undo", task_id: taskId });
+    },
+    [send],
+  );
   const answer = useCallback(
     (a: Approval, approve: boolean) => send({ type: "answer", id: a.id, ops_hash: a.opsHash, approve }),
     [send],
@@ -75,5 +83,5 @@ export function useGhost(token: string | null) {
   };
   const folders = { add: addFolder, confirm: confirmFolder, remove: removeFolder };
 
-  return { state, dispatch, start, stop, answer, folders, connections };
+  return { state, dispatch, start, stop, undo, answer, folders, connections };
 }

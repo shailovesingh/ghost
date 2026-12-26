@@ -32,7 +32,13 @@ from ghost.agent.messages import (
 from ghost.agent.record import LIMITS, ActionRecord, TaskResult, shown_args
 from ghost.agent.store import TaskStore
 from ghost.api.messages import FolderAdd, FolderConfirm, parse_from_page, summarize
-from ghost.api.session import MAX_TURNS, UiSession, earlier_record, turn_text
+from ghost.api.session import (
+    MAX_TURNS,
+    UiSession,
+    earlier_record,
+    note_undone,
+    turn_text,
+)
 from ghost.config import Settings
 from ghost.executor import Executor
 from ghost.llm import LLM, LLMError
@@ -144,6 +150,13 @@ def test_the_record_is_cut_to_its_size_with_the_newest_kept():
     assert [i for i in range(5) if f"turn {i} " in text] == [2, 3, 4]
     huge = earlier_record(["old", "- request: new " + "y" * 9000])
     assert len(huge) == EARLIER_CHARS and "request: new" in huge and "old" not in huge
+
+
+def test_the_note_about_an_undo_is_not_cut_off():
+    """A303: a long turn loses its end, never that the owner took changes back."""
+    turn = "- request: write them\n  ended: done\n" + "  answer: " + "z" * 9000
+    record = earlier_record([note_undone(turn, 12)])
+    assert "took back 12 change(s)" in record and record.index("request") < record.index("took")
 
 
 def test_the_earlier_record_is_cut_first_when_the_request_is_too_large():

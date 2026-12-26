@@ -267,7 +267,11 @@ def _read_hello(stream: IO[bytes]) -> Hello:
 
 def main() -> int:
     # The pipe is the original stdout. Anything that prints goes to stderr instead.
-    reader, writer = sys.stdin.buffer, sys.stdout.buffer
+    # A281: the reader thread may still be waiting on this pipe when Python shuts down, and it
+    # holds the reader's lock then. With `sys.stdin.buffer` that ends the process with "Fatal Python
+    # error: _enter_buffered_busy" (Python closes its own streams); this reader is not one of them.
+    reader = open(sys.stdin.fileno(), "rb", closefd=False)  # noqa: SIM115 - lives as long as we do
+    writer = sys.stdout.buffer
     sys.stdout = sys.stderr
     setup_logging("INFO")
     started = time.perf_counter()

@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from ghost.security.paths import PathDenied, resolve_in_roots
 
 if TYPE_CHECKING:  # only for annotations: tools.desktop and tools.browser import this module
+    from ghost.documents import Reader
     from ghost.llm import VisionReply
     from ghost.memory import MemoryStore
     from ghost.services.store import Services
@@ -327,7 +328,7 @@ class Interrupted(ToolError):
 
 # Callers that are a person (or a test) at the keyboard. Every other caller, including a value
 # nobody has heard of, is treated as the model: the strict rules are the default (fail closed).
-TRUSTED_CALLERS = frozenset({"cli", "test"})
+TRUSTED_CALLERS = frozenset({"cli", "ui", "test"})  # the owner
 
 
 @dataclass(frozen=True)
@@ -337,7 +338,7 @@ class ToolContext:
     roots: tuple[Path, ...]
     cancel: CancelToken
     deadline: float  # time.monotonic() value
-    caller: str  # "cli", "agent" or "test"; required, so no context is built without one
+    caller: str  # "cli", "ui", "agent" or "test"; required, so no context is built without one
     denied: tuple[Path, ...] = ()  # always off limits (e.g. the data dir)
     # arg location -> what the policy approved: a resolved path, or a desktop target identity
     decided: Mapping[str, str] = field(default_factory=dict)
@@ -364,6 +365,8 @@ class ToolContext:
     mcp: Services | None = None
     audit: AuditLog | None = None  # for the one change a tool records itself (a changed tool)
     task_id: str | None = None  # the agent's task (backups of replaced files are kept under it)
+    # Reads a PDF, Word or Excel document in the reader box (D80); it says itself when it cannot.
+    documents: Reader | None = None
     # The lines the owner said yes to, for a tool that must compare with them again (A173)
     approved: tuple[str, ...] = ()
 

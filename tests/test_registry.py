@@ -5,7 +5,7 @@ from typing import Literal
 
 import pytest
 
-from ghost.tools import default_registry, filesystem, many_files
+from ghost.tools import default_registry, filesystem, many_files, trash
 from ghost.tools.base import (
     FsPath,
     RiskTier,
@@ -348,6 +348,8 @@ _VARIANTS: dict[str, tuple[dict, list[dict]]] = {
         {"service": "github", "tool": "a", "arguments": '{"title": "x"}'},
         [{"service": "linear"}, {"tool": "b"}, {"arguments": '{"title": "x "}'}],
     ),
+    "fs.trash": ({"path": "a"}, [{"path": "b"}]),
+    "undo.apply": ({"task": "cli"}, [{"task": "ab12cd34"}]),
     "desktop.focus_window": ({"window": "w:1"}, [{"window": "w:2"}]),
     "desktop.invoke": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
     "desktop.click": ({"element": "e:1:2"}, [{"element": "e:1:3"}]),
@@ -380,6 +382,8 @@ def _paths(args):
             "claim": "only reads",
             "arguments": args.arguments,
         }
+    if "task" in type(args).model_fields:  # an undo: the lines `expand` wrote
+        paths["plan.line[0]"] = f"undo task {args.task}"
     if "folder" in type(args).model_fields:  # a rule: what `expand` adds, one file
         paths |= {"plan.moves[0].src": "s", "plan.moves[0].dst": "d", "plan.sources[0].path": "s"}
     for loc, marker, raw in iter_web_args(args):  # the shape of a browser identity line
@@ -407,6 +411,7 @@ def test_changing_any_argument_changes_the_approval_text(name, monkeypatch):
     # the prompt of a replacement reads the old file: a made-up one stands in for it
     monkeypatch.setattr(filesystem, "_old_file", lambda path: (b"old\n", os.stat(".")))
     monkeypatch.setattr(many_files, "_joined", lambda sources, kind: (b"", 0))
+    monkeypatch.setattr(trash, "_checked", lambda raw, path: os.stat("."))
     tool = default_registry().get(name)
     base, variants = _VARIANTS[name]
     base_args = tool.args_model(**base)

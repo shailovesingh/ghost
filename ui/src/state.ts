@@ -40,6 +40,8 @@ export interface Task {
   problem: string; // why it ended without a result
   stopping: boolean;
   lost: boolean; // the page lost its connection while the task ran
+  isUndo: boolean; // the owner's undo, not a turn the server keeps for a reply
+  undone: { ok: boolean; lines: string[] } | null; // this turn is an undo and it has ended
 }
 
 export type Phase =
@@ -78,6 +80,7 @@ export type Action =
   | { type: "closed"; why: string; now: number }
   | { type: "start"; text: string; followUp: boolean; now: number }
   | { type: "stopping" }
+  | { type: "undo"; chat: number; text: string; now: number }
   | { type: "select"; id: number | null }
   | { type: "settings" }
   | { type: "connections" }
@@ -128,6 +131,7 @@ const ENDED: Record<string, Phase> = {
 export function phaseOf(t: Task | null): Phase {
   if (!t) return "idle";
   if (t.result) return ENDED[t.result.outcome] ?? "failed";
+  if (t.undone) return t.undone.ok ? "completed" : "unfinished";
   if (t.lost) return "lost";
   if (t.endedAt !== null) return "failed";
   if (t.stopping) return "stopping";
@@ -146,6 +150,9 @@ function outcomeState(text: string): StepState {
 /** The turns of one chat, oldest first. */
 export const turnsOf = (tasks: Task[], chat: number | null): Task[] => tasks.filter((t) => t.chat === chat);
 
+/** The chat the server's record is of (A293): the newest task's, an undo not counted. */
+export const newestChat = (tasks: Task[]): number | undefined => tasks.findLast((t) => !t.isUndo)?.chat;
+
 const newTask = (id: number, text: string, now: number, chat: number = id): Task => ({
   id,
   chat,
@@ -158,6 +165,8 @@ const newTask = (id: number, text: string, now: number, chat: number = id): Task
   problem: "",
   stopping: false,
   lost: false,
+  isUndo: false,
+  undone: null,
 });
 
 function readLine(t: Task, line: string, at: number): Task {
@@ -231,6 +240,19 @@ function receive(s: State, msg: ServerMessage, now: number): State {
       }));
     case "result":
       return patch(s, (t) => ({ ...t, items: closeAll(t.items, "cancelled"), result: msg, endedAt: now }));
+    case "undone": {
+      const done = patch(s, (t) => ({
+        ...t,
+        items: closeAll(t.items, "cancelled"),
+        undone: { ok: msg.ok, lines: msg.lines },
+        endedAt: now,
+      }));
+      // the button under the task goes away once nothing of it is left to take back
+      const tasks = done.tasks.map((t) =>
+        t.result?.task_id === msg.task_id ? { ...t, result: { ...t.result, changed: msg.changed } } : t,
+      );
+      return { ...done, tasks };
+    }
     case "folder_pending":
       return { ...s, pendingFolder: { id: msg.id, path: msg.path }, notice: "" };
     case "notice":
@@ -259,7 +281,11 @@ export function reduce(s: State, a: Action): State {
       };
     case "start": {
       // a follow-up is sent for the newest chat only, so it belongs to the newest task's chat
-      const t = newTask(s.tasks.length, a.text, a.now, a.followUp ? s.tasks.at(-1)?.chat : undefined);
+      const t = newTask(s.tasks.length, a.text, a.now, a.followUp ? newestChat(s.tasks) : undefined);
+      return { ...s, tasks: [...s.tasks, t], selected: t.chat, view: "work", running: true, notice: "" };
+    }
+    case "undo": {
+      const t = { ...newTask(s.tasks.length, a.text, a.now, a.chat), isUndo: true };
       return { ...s, tasks: [...s.tasks, t], selected: t.chat, view: "work", running: true, notice: "" };
     }
     case "stopping":

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from conftest import TEST_DESKTOP_APPS  # noqa: F401  (documents which app the rig lists)
+from doc_support import plain_reader
 from fake_browser import FakePage, FakeSession, button, el, link
 from fake_desktop import FakeAdapter
 from fake_llm import FakeVision, assert_every_call_answered_once, call, finish, reply
@@ -270,6 +271,7 @@ class Rig:
             browser=lambda: self.session,
             vision=self.vision,
             search=self.search,
+            reader=plain_reader,  # documents: the real extractor, without its container
             services=self.world.services(self.data),
         )
 

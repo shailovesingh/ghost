@@ -83,10 +83,10 @@ class Scripted:
 real_move = fs_mod._do_move
 
 
-def move(src_raw, dst_raw, ctx, src_loc, dst_loc):
+def move(src_raw, dst_raw, ctx, src_loc, dst_loc, *kept):
     log(f"MOVE {os.getpid()} {src_raw}")
     reached("move_before")
-    out = real_move(src_raw, dst_raw, ctx, src_loc, dst_loc)
+    out = real_move(src_raw, dst_raw, ctx, src_loc, dst_loc, *kept)
     reached("move_after")
     return out
 

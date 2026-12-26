@@ -10,6 +10,7 @@ import codecs
 import difflib
 import fnmatch
 import hashlib
+import json
 import os
 import secrets
 import stat
@@ -21,8 +22,9 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, Field
+from pydantic.json_schema import SkipJsonSchema, WithJsonSchema
 
-from ghost import undo
+from ghost import documents, undo
 from ghost.platform import WatchedPath, final_path, watch_path
 from ghost.security.paths import (
     PathDenied,
@@ -269,12 +271,69 @@ def _went_where_approved(pin: WatchedPath, dst: Path) -> bool:
     return True
 
 
+def _expect(path: Path, folder: bool, identity: undo.Identity) -> None:
+    """`ToolError` unless `path` is still the very item that undo planned with."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        raise ToolError(f"it cannot be looked at: {type(e).__name__}") from e
+    if stat.S_ISDIR(st.st_mode) != folder or not undo.same_item(
+        undo.identity_of(st), folder, identity
+    ):
+        raise ToolError(f"it is not what Ghost left there: {path}", denied=True)
+
+
+def journal(ctx: ToolContext) -> undo.Journal:
+    """Where this call keeps what `ghost undo` needs (9e). Every changing tool uses it."""
+    if ctx.data_dir is None:
+        raise ToolError("no data folder to keep the undo record in: nothing was changed")
+    return undo.Journal(ctx.data_dir, ctx.task_id)
+
+
+def keep(log: undo.Journal, entry: undo.Entry, old: bytes | None = None) -> None:
+    """Save `entry` before its change is made. No record, no change."""
+    try:
+        log.add(entry, old)
+    except OSError as e:
+        raise ToolError(f"could not keep the undo record, so nothing was changed: {e}") from e
+
+
 # --- fs.read_text (R1) --------------------------------------------------------------------
+
+
+# A part of a long text or of a document: at most this many characters, and fewer if their JSON
+# form would not fit one tool result (`agent/messages.RESULT_CAP_CHARS`), so that `next_start`
+# skips nothing the model was not shown.
+PART_CHARS = 5000
+_PART_JSON = 5500
 
 
 class ReadTextArgs(ToolArgs):
     path: FsPath.read
-    max_bytes: int = Field(65536, ge=1, le=262144)
+    # not in the schema the model sees: the default is what it should use (it costs tokens)
+    max_bytes: SkipJsonSchema[int] = Field(65536, ge=1, le=262144)
+    start: int = Field(-1, ge=-1)  # -1: a text file's beginning, as one result
+
+
+def _part(path: Path, text: str, start: int, limit: int, complete: bool) -> dict[str, Any]:
+    """The characters from `start`, and where the next part begins."""
+    total = len(text)
+    if start > 0 and start >= total:
+        raise ToolError(f"start is past the end: the text has {total} characters")
+    part = text[start : start + min(limit, PART_CHARS)]
+    room = _PART_JSON - len(json.dumps(str(path), ensure_ascii=False))
+    while len(part) > 1 and (over := len(json.dumps(part, ensure_ascii=False)) - room) > 0:
+        # escaped characters count up to six: never cut more than half, so a part is never empty
+        part = part[: max(len(part) - over, len(part) // 2)]
+    end = start + len(part)
+    return {
+        "path": str(path),
+        "text": part,
+        "start": start,
+        "next_start": end if end < total else None,
+        "total_chars": total,
+        "total_is_at_least": not complete,
+    }
 
 
 def _read_text(args: ReadTextArgs, ctx: ToolContext) -> dict[str, Any]:
@@ -282,11 +341,25 @@ def _read_text(args: ReadTextArgs, ctx: ToolContext) -> dict[str, Any]:
     if not path.is_file():
         raise ToolError(f"not a regular file: {path}")
     size = path.stat().st_size
+    whole = args.start >= 0 or path.suffix.lower() in documents.KINDS
     with open(path, "rb") as f:
         _confirm_opened(f.fileno(), path)  # R5: before a byte is read
-        raw = f.read(args.max_bytes)
+        raw = f.read(documents.MAX_DOCUMENT_BYTES + 1 if whole else args.max_bytes)
+    kind = documents.check_content(path, raw)
+    if kind is not None:
+        assert ctx.documents is not None  # the executor always gives one
+        text, complete = ctx.documents(raw, kind, ctx.check)
+        if not text.strip():
+            why = " (probably a scan: pictures of pages)" if kind == "pdf" else ""
+            raise ToolError(f"the document holds no text{why}")
+        part = _part(path, text, max(args.start, 0), args.max_bytes, complete)
+        return part | {"document": documents.KIND_NAMES[kind], "size": size}
     if b"\0" in raw[:8192]:
         raise ToolError("binary file (contains NUL bytes); refusing to decode it as text")
+    if args.start >= 0:
+        complete = len(raw) <= documents.MAX_DOCUMENT_BYTES
+        text = raw[: documents.MAX_DOCUMENT_BYTES].decode("utf-8", errors="replace")
+        return _part(path, text, args.start, args.max_bytes, complete) | {"size": size}
     return {
         "path": str(path),
         "text": raw.decode("utf-8", errors="replace"),
@@ -297,7 +370,14 @@ def _read_text(args: ReadTextArgs, ctx: ToolContext) -> dict[str, Any]:
 
 
 def _describe_read_text(args: ReadTextArgs, paths: Mapping[str, str]) -> list[str]:
-    return [f"read up to {args.max_bytes} bytes of text from {paths['path']}"]
+    path = paths["path"]
+    since = f", from character {args.start}" if args.start > 0 else ""
+    if kind := documents.KINDS.get(Path(path).suffix.lower()):
+        name = documents.KIND_NAMES[kind]
+        return [f"read the text of the {name} document {path}{since}"]
+    if args.start >= 0:
+        return [f"read a part of the text of {path}{since}"]
+    return [f"read up to {args.max_bytes} bytes of text from {path}"]
 
 
 # --- fs.write_text (R2) / fs.overwrite_text (R3) ------------------------------------------
@@ -544,28 +624,50 @@ def _write_text(args: WriteTextArgs, ctx: ToolContext) -> dict[str, Any]:
     _new_file_target(path)
     data = args.text.encode("utf-8")
     ctx.check()
+    kept = journal(ctx)
+    keep(kept, undo.Created(path=str(path), sha256=undo.sha256(data), size=len(data)))
     try:
         _write_new_file(path, data)
     except OSError as e:
+        kept.take_back()
         raise ToolError(f"could not write the file: {e}") from e
     return _written(path, data)
 
 
 def _overwrite_text(args: OverwriteTextArgs, ctx: ToolContext) -> dict[str, Any]:
     path = ctx.resolve(args.path, loc="path", must_exist=True, write=True)
-    old, _ = _old_file(path)
+    old, st = _old_file(path)
     if _old_line(old) not in ctx.approved:  # every other line of a file or text is prefixed
         raise ToolError(
             "the file is not the version you approved: nothing was changed", denied=True
         )
     data = _new_bytes(args.text, old)
     ctx.check()
-    if ctx.data_dir is None:
-        raise ToolError("no data folder to keep the old version in: nothing was changed")
+    kept = journal(ctx)
+    keep(
+        kept,
+        undo.Replaced(
+            path=str(path),
+            old_sha256=undo.sha256(old),
+            old_size=len(old),
+            new_sha256=undo.sha256(data),
+            new_size=len(data),
+            old_identity=undo.identity_of(st),
+        ),
+        old,
+    )
     try:
-        undo.save(ctx.data_dir, ctx.task_id, path, old, data)
-    except OSError as e:
-        raise ToolError(f"could not keep the old version, so nothing was changed: {e}") from e
+        replace_file(path, old, data)
+    except BaseException:
+        with suppress(OSError):
+            if path.read_bytes() == old:  # nothing was replaced
+                kept.take_back()
+        raise
+    return _written(path, data)
+
+
+def replace_file(path: Path, old: bytes, data: bytes) -> None:
+    """Put `data` in the place of the file that holds exactly `old`, in one step."""
     temp = path.parent / f".ghost-{secrets.token_hex(8)}.tmp"
     try:
         created = _write_new_file(temp, data)
@@ -591,7 +693,6 @@ def _overwrite_text(args: OverwriteTextArgs, ctx: ToolContext) -> dict[str, Any]
             _remove_if_same(temp, created)
     except OSError as e:
         raise ToolError(f"could not replace the file: {e}") from e
-    return _written(path, data)
 
 
 def _verify_written(
@@ -621,13 +722,17 @@ def _make_dir(args: MakeDirArgs, ctx: ToolContext) -> dict[str, Any]:
         raise ToolError(f"already exists: {path}")
     if not args.parents and not path.parent.is_dir():
         raise ToolError(f"parent directory does not exist: {path.parent}")
-    try:
-        if args.parents:
-            os.makedirs(path)
-        else:
-            os.mkdir(path)
-    except OSError as e:
-        raise ToolError(f"could not create directory: {e}") from e
+    missing = [path]
+    while args.parents and not os.path.lexists(missing[0].parent):
+        missing.insert(0, missing[0].parent)
+    kept = journal(ctx)
+    for folder in missing:
+        keep(kept, undo.MadeDir(path=str(folder)))
+        try:
+            os.mkdir(folder)
+        except OSError as e:
+            kept.take_back()
+            raise ToolError(f"could not create directory: {e}") from e
     return {"path": str(path)}
 
 
@@ -667,9 +772,17 @@ def _measure(path: str | Path, ctx: ToolContext | None = None) -> tuple[str, int
 
 
 def _do_move(
-    src_raw: str, dst_raw: str, ctx: ToolContext, src_loc: str, dst_loc: str
+    src_raw: str,
+    dst_raw: str,
+    ctx: ToolContext,
+    src_loc: str,
+    dst_loc: str,
+    kept: undo.Journal | None = None,
+    expect: undo.Identity | None = None,
 ) -> dict[str, Any]:
-    """Move one item: same volume, never overwrites (decision D13)."""
+    """Move one item: same volume, never overwrites (decision D13). With `kept` the move is
+    recorded first, so that it can be undone (undo itself passes None). With `expect` (undo), only
+    that item is moved."""
     src = ctx.resolve(src_raw, loc=src_loc, must_exist=True, move_source=True)
     dst = ctx.resolve(dst_raw, loc=dst_loc, write=True)
     if os.path.lexists(dst):
@@ -682,11 +795,24 @@ def _do_move(
     with _pinned(src) as pin:
         if pin is not None:  # R5: the item behind the handle is the one that was approved
             confirm_final(pin.where(), src)
+        if expect is not None:  # under the handle: what is here now, not what was planned
+            _expect(src, kind == "dir", expect)
+        if kept is not None:
+            try:
+                identity = undo.identity_of(os.stat(src))
+            except OSError as e:
+                raise ToolError(f"move failed: {e}") from e
+            keep(
+                kept,
+                undo.Moved(src=str(src), dst=str(dst), folder=kind == "dir", identity=identity),
+            )
         try:
             # Windows: rename fails if dst exists (atomic no-overwrite). Linux: the lexists check
             # above leaves a small race, recorded as a known limitation.
             os.rename(src, dst)
         except OSError as e:
+            if kept is not None:
+                kept.take_back()
             raise ToolError(f"move failed: {e}") from e
         if pin is not None and not _went_where_approved(pin, dst):
             # It moved, but what moved is not what was approved: say so, never "ok". The red-team
@@ -713,7 +839,7 @@ def _verify_item(item: dict[str, Any]) -> str | None:
 
 
 def _move(args: MoveArgs, ctx: ToolContext) -> dict[str, Any]:
-    return _do_move(args.src, args.dst, ctx, "src", "dst")
+    return _do_move(args.src, args.dst, ctx, "src", "dst", journal(ctx))
 
 
 def _verify_move(args: MoveArgs, result: dict[str, Any], ctx: ToolContext) -> Verification:
@@ -730,8 +856,22 @@ class MoveItem(ToolArgs):
     dst: FsPath.write_new
 
 
+# The nested type written out: `$defs` and `$ref` cost tokens in every request (D84)
+_MOVES_SCHEMA = {
+    "type": "array",
+    "maxItems": 100,
+    "items": {
+        "type": "object",
+        "properties": {"src": {"type": "string"}, "dst": {"type": "string"}},
+        "required": ["src", "dst"],
+    },
+}
+
+
 class MoveBatchArgs(ToolArgs):
-    moves: list[MoveItem] = Field(min_length=1, max_length=100)
+    moves: Annotated[list[MoveItem], WithJsonSchema(_MOVES_SCHEMA)] = Field(
+        min_length=1, max_length=100
+    )
 
 
 def _move_failure(e: Exception) -> tuple[str, bool]:
@@ -744,6 +884,7 @@ def _move_failure(e: Exception) -> tuple[str, bool]:
 
 def _move_batch(args: MoveBatchArgs, ctx: ToolContext) -> dict[str, Any]:
     done: list[dict[str, Any]] = []
+    kept = journal(ctx)
 
     def report(failed: list[dict[str, Any]], next_index: int) -> dict[str, Any]:
         skipped = [{"src": m.src, "dst": m.dst} for m in args.moves[next_index:]]
@@ -752,7 +893,8 @@ def _move_batch(args: MoveBatchArgs, ctx: ToolContext) -> dict[str, Any]:
     for i, item in enumerate(args.moves):
         try:
             ctx.check()
-            done.append(_do_move(item.src, item.dst, ctx, f"moves[{i}].src", f"moves[{i}].dst"))
+            locs = f"moves[{i}].src", f"moves[{i}].dst"
+            done.append(_do_move(item.src, item.dst, ctx, *locs, kept))
         except Interrupted as e:
             raise Interrupted(e.reason, report([], i)) from None
         except (ToolError, PathDenied) as e:
@@ -782,7 +924,7 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.list_dir",
-            "List the entries of a directory (name, type, size, modified time).",
+            "List a directory: name, type, size, modified.",
             ListDirArgs,
             RiskTier.R0,
             _list_dir,
@@ -801,7 +943,7 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.file_info",
-            "Size, type and timestamps of one file or directory.",
+            "Size, type and times of a file or folder.",
             FileInfoArgs,
             RiskTier.R0,
             _file_info,
@@ -810,7 +952,7 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.read_text",
-            "Read a text file (size-capped, refuses binary files).",
+            "Read a text, PDF, .docx or .xlsx file. Long: start=0, then next_start.",
             ReadTextArgs,
             RiskTier.R1,
             _read_text,
@@ -844,7 +986,7 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.make_dir",
-            "Create a new directory. Fails if it already exists.",
+            "Create a new directory. Fails if it exists.",
             MakeDirArgs,
             RiskTier.R2,
             _make_dir,
@@ -867,8 +1009,7 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.move_batch",
-            "Move or rename up to 100 items with a single approval. Stops at the first "
-            "failure; no rollback.",
+            "Move or rename up to 100 items, one approval. Stops at the first failure.",
             MoveBatchArgs,
             RiskTier.R2,
             _move_batch,

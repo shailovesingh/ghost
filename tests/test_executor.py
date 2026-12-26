@@ -429,11 +429,11 @@ def test_batch_path_denial_keeps_the_partial_report_and_is_denied(env, monkeypat
     real = fs_mod._do_move
     calls = []
 
-    def second_item_changes(src, dst, ctx, src_loc, dst_loc):
+    def second_item_changes(src, dst, ctx, src_loc, dst_loc, *kept):
         calls.append(src_loc)
         if len(calls) == 2:
             raise PathDenied("path changed since it was approved")
-        return real(src, dst, ctx, src_loc, dst_loc)
+        return real(src, dst, ctx, src_loc, dst_loc, *kept)
 
     monkeypatch.setattr(fs_mod, "_do_move", second_item_changes)
     moves = [{"src": str(env.root / f"{n}.txt"), "dst": str(env.root / f"{n}2.txt")} for n in "ab"]
@@ -485,8 +485,8 @@ def test_junction_retargeted_between_batch_items_is_denied(env, monkeypatch):
     _winapi.CreateJunction(str(env.root / "one"), str(link))
     real = fs_mod._do_move
 
-    def move_then_retarget(src, dst, ctx, src_loc, dst_loc):
-        result = real(src, dst, ctx, src_loc, dst_loc)
+    def move_then_retarget(src, dst, ctx, src_loc, dst_loc, *kept):
+        result = real(src, dst, ctx, src_loc, dst_loc, *kept)
         if src_loc == "moves[0].src":
             os.rmdir(link)  # removes the junction only
             _winapi.CreateJunction(str(env.root / "two"), str(link))

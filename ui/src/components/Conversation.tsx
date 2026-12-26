@@ -8,9 +8,12 @@ import { Icon } from "./Icon";
 import { Arriving } from "./RichText";
 
 /** A chat: every turn, oldest first. Each is a task of its own, with its own record. */
-export function Conversation({ turns, onAnswer }: {
+type OnUndo = ((taskId: string, task: Task) => void) | null; // null: not now
+
+export function Conversation({ turns, onAnswer, onUndo }: {
   turns: Task[];
   onAnswer: (a: Approval, approve: boolean) => void;
+  onUndo: OnUndo;
 }) {
   const end = useRef<HTMLDivElement | null>(null);
   const task = turns[turns.length - 1];
@@ -24,14 +27,18 @@ export function Conversation({ turns, onAnswer }: {
   return (
     <div className="conversation">
       {turns.map((t) => (
-        <Turn key={t.id} task={t} onAnswer={onAnswer} />
+        <Turn key={t.id} task={t} onAnswer={onAnswer} onUndo={onUndo} />
       ))}
       <div ref={end} className="conversation-end" />
     </div>
   );
 }
 
-function Turn({ task, onAnswer }: { task: Task; onAnswer: (a: Approval, approve: boolean) => void }) {
+function Turn({ task, onAnswer, onUndo }: {
+  task: Task;
+  onAnswer: (a: Approval, approve: boolean) => void;
+  onUndo: OnUndo;
+}) {
   const phase = phaseOf(task);
   const open = openApproval(task);
   const answered = task.items.filter((i) => i.kind === "approval" && i.closed !== null);
@@ -59,7 +66,29 @@ function Turn({ task, onAnswer }: { task: Task; onAnswer: (a: Approval, approve:
             </p>
           )}
           {task.result && <Outcome task={task} result={task.result} />}
-          {task.endedAt !== null && !task.result && (
+          {task.result?.changed && task.result.task_id && (
+            <p>
+              <button
+                type="button"
+                className="quiet"
+                disabled={!onUndo}
+                onClick={() => task.result?.task_id && onUndo?.(task.result.task_id, task)}
+              >
+                Undo changes...
+              </button>
+              <span className="hint"> Lists what would go back and asks first. Files and folders only; a deleted file only while it is in the Recycle Bin.</span>
+            </p>
+          )}
+          {task.undone && (
+            <>
+              <p className={`outcome tone-${PHASES[phase].tone}`}>
+                <Icon name={PHASES[phase].icon} />
+                <strong>{task.undone.ok ? "Undone" : "Not undone, or only in part"}</strong>
+              </p>
+              <pre className="report">{task.undone.lines.join("\n")}</pre>
+            </>
+          )}
+          {task.endedAt !== null && !task.result && !task.undone && (
             <p className={`outcome tone-${PHASES[phase].tone}`}>
               <Icon name={PHASES[phase].icon} />
               {task.lost

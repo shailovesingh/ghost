@@ -658,6 +658,9 @@ _CREATE_NO_WINDOW = 0x08000000
 _STARTF_USESTDHANDLES = 0x100
 _JOB_KILL_ON_CLOSE = 0x2000
 _JOB_ACTIVE_PROCESS_LIMIT = 0x8
+_JOB_PROCESS_MEMORY = 0x100
+_CREATE_SUSPENDED = 0x4
+_TOKEN_DEFAULT_DACL = 6  # TOKEN_INFORMATION_CLASS
 _JOB_EXTENDED_LIMITS = 9  # JobObjectExtendedLimitInformation
 _STILL_ACTIVE = 259
 _JOB_UI_RESTRICTIONS = 4  # JobObjectBasicUIRestrictions
@@ -930,6 +933,94 @@ def _change_entry(path: Path, sid: str, mode: int, access: int) -> None:
         for pointer in (new_acl, descriptor, raw_sid):
             if pointer.value:
                 k32.LocalFree(pointer)
+
+
+# --- who may open a box (A279) -------------------------------------------------------------------
+#
+# By default a process and its threads may be opened by their AppContainer, so two boxes of one
+# profile could read and write each other's memory and set each other's threads, whatever their
+# capabilities. Each box is therefore given an access list that names the owner and SYSTEM only: an
+# AppContainer is let in by a list only if it names the container or one of its capabilities too.
+
+
+def _current_user_sid(adv, k32) -> str:  # type: ignore[no-untyped-def]
+    import ctypes
+    from ctypes import POINTER, byref, c_void_p, wintypes
+
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    token, needed = wintypes.HANDLE(), wintypes.DWORD()
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, POINTER(wintypes.HANDLE)]
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        c_void_p,
+        wintypes.DWORD,
+        POINTER(wintypes.DWORD),
+    ]
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x8, byref(token)):  # TOKEN_QUERY
+        raise OSError(ctypes.get_last_error(), "could not open this process's token")
+    try:
+        adv.GetTokenInformation(token, 1, None, 0, byref(needed))  # 1: TokenUser
+        buffer = ctypes.create_string_buffer(needed.value)
+        if not adv.GetTokenInformation(token, 1, buffer, needed, byref(needed)):
+            raise OSError(ctypes.get_last_error(), "could not read the user's SID")
+        return _sid_string(adv, k32, ctypes.cast(buffer, POINTER(c_void_p))[0])
+    finally:
+        k32.CloseHandle(token)
+
+
+def _access_list(adv, k32, *more: str):  # type: ignore[no-untyped-def]
+    """A security descriptor whose protected access list names the owner, SYSTEM, the SIDs in
+    `more` and nobody else, and that list. Free the descriptor with `LocalFree`."""
+    import ctypes
+    from ctypes import POINTER, byref, c_void_p, wintypes
+
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        POINTER(c_void_p),
+        c_void_p,
+    ]
+    adv.GetSecurityDescriptorDacl.argtypes = [
+        c_void_p,
+        POINTER(wintypes.BOOL),
+        POINTER(c_void_p),
+        POINTER(wintypes.BOOL),
+    ]
+    descriptor, dacl = c_void_p(), c_void_p()
+    present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+    names = ["SY", _current_user_sid(adv, k32), *more]
+    sddl = "D:P" + "".join(f"(A;;GA;;;{name})" for name in names)
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, byref(descriptor), None
+    ) or not adv.GetSecurityDescriptorDacl(
+        descriptor, byref(present), byref(dacl), byref(defaulted)
+    ):
+        raise OSError(ctypes.get_last_error(), "the box's access rules could not be made")
+    return descriptor, dacl
+
+
+def _set_default_access(adv, k32, process, dacl) -> None:  # type: ignore[no-untyped-def]
+    """What a new thread (or other object) of `process` gets when it names no rules of its own.
+    With the owner and SYSTEM only the box cannot use what it makes itself and does not start
+    (measured: 0xC0000142), so this list also names the box's own capability, which no other box
+    holds."""
+    import ctypes
+    from ctypes import POINTER, byref, c_void_p, wintypes
+
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, POINTER(wintypes.HANDLE)]
+    adv.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, c_void_p, wintypes.DWORD]
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(process, 0x80 | 0x8, byref(token)):  # ADJUST_DEFAULT | QUERY
+        raise OSError(ctypes.get_last_error(), "could not open the box's token")
+    try:
+        value = c_void_p(dacl.value)  # TOKEN_DEFAULT_DACL: one pointer
+        if not adv.SetTokenInformation(
+            token, _TOKEN_DEFAULT_DACL, byref(value), ctypes.sizeof(value)
+        ):
+            raise OSError(ctypes.get_last_error(), "the box's default access could not be set")
+    finally:
+        k32.CloseHandle(token)
 
 
 # --- the box's desktop (A257) --------------------------------------------------------------------
@@ -1206,6 +1297,7 @@ def start_in_appcontainer(
     env: Mapping[str, str],
     sid: str,
     capabilities: Sequence[str] = (),
+    memory_limit: int | None = None,
 ) -> BoxProcess:
     """Start `exe` in the AppContainer `sid` with only the named `capabilities` (SIDs as text:
     here a per-task folder capability, never a network one), in a Job object (kill on
@@ -1213,8 +1305,10 @@ def start_in_appcontainer(
     alone, on another window station than the owner's (A257); for that desktop it also gets one
     capability made for this box. Its stdin, stdout and stderr are three new anonymous pipes and the
     only handles it inherits (a handle list says so: nothing else of this process leaks in). The
-    environment is exactly `env`. Raises `OSError`: if the desktop or a restriction cannot be set,
-    nothing is started."""
+    environment is exactly `env`. No other process of the container may open it or its threads
+    (A279): it is started suspended, its access rules are set, and only then does it run.
+    `memory_limit` (bytes) is what it may commit. Raises `OSError`: if the desktop, a restriction
+    or an access rule cannot be set, nothing runs."""
     if sys.platform != "win32":
         raise NotImplementedError(_NO_BOX)
     import ctypes
@@ -1308,6 +1402,7 @@ def start_in_appcontainer(
     holder = None
     process = None
     created = False
+    descriptor = own = None
     try:
         # the box's own desktop, and the capability that alone (with the owner) may open it
         desktop_cap = derive_capability_sid(f"ghost-desktop-{secrets.token_hex(16)}")
@@ -1329,6 +1424,9 @@ def start_in_appcontainer(
         limits = EXTENDED_LIMITS()
         limits.BasicLimitInformation.LimitFlags = _JOB_KILL_ON_CLOSE | _JOB_ACTIVE_PROCESS_LIMIT
         limits.BasicLimitInformation.ActiveProcessLimit = 1
+        if memory_limit is not None:
+            limits.BasicLimitInformation.LimitFlags |= _JOB_PROCESS_MEMORY
+            limits.ProcessMemoryLimit = memory_limit
         if not k32.SetInformationJobObject(
             job, _JOB_EXTENDED_LIMITS, byref(limits), ctypes.sizeof(limits)
         ):
@@ -1395,13 +1493,19 @@ def start_in_appcontainer(
         )
         env_block = ctypes.create_unicode_buffer(block + "\0") if env else None
         pi = PROCESS_INFORMATION()
+        descriptor, _ = _access_list(adv, k32)  # A279: the process and its first thread
+        own, own_dacl = _access_list(adv, k32, desktop_cap)  # what the box makes itself
+        rules = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), descriptor, False)
         ok = k32.CreateProcessW(
             str(exe),
             subprocess.list2cmdline([str(exe), *args]),
-            None,
-            None,
+            byref(rules),
+            byref(rules),
             True,
-            _EXTENDED_STARTUPINFO_PRESENT | _CREATE_UNICODE_ENVIRONMENT | _CREATE_NO_WINDOW,
+            _EXTENDED_STARTUPINFO_PRESENT
+            | _CREATE_UNICODE_ENVIRONMENT
+            | _CREATE_NO_WINDOW
+            | _CREATE_SUSPENDED,
             env_block,
             str(cwd),
             byref(si),
@@ -1414,6 +1518,10 @@ def start_in_appcontainer(
         # kept in `opened` until the BoxProcess owns them: a failure below ends the box (its job)
         # and closes everything, so no box runs that nobody owns (A160)
         opened.extend([pi.hProcess, pi.hThread])
+        _set_default_access(adv, k32, pi.hProcess, own_dacl)
+        k32.ResumeThread.argtypes = [wintypes.HANDLE]
+        if k32.ResumeThread(pi.hThread) == 0xFFFFFFFF:
+            raise OSError(ctypes.get_last_error(), "the box could not be let run")
         # the child has its ends: ours must not keep them open (or EOF never comes)
         for end in (child_in, child_out, child_err):
             k32.CloseHandle(end)
@@ -1452,6 +1560,9 @@ def start_in_appcontainer(
         for cap in cap_sids:
             k32.LocalFree(cap)
         k32.LocalFree(raw_sid)
+        for rules_made in (descriptor, own):
+            if rules_made is not None:
+                k32.LocalFree(rules_made)
 
 
 # --- what a process can see of the owner's desktop (`ghost sandbox-check`, the box tests) -------
@@ -1585,3 +1696,416 @@ def protect_data(data: bytes) -> bytes:
 def unprotect_data(data: bytes) -> bytes:
     """`OSError` if the data is damaged or was made by another account."""
     return _dpapi(data, protect=False)
+
+
+# --- the Recycle Bin (9e, D81) -------------------------------------------------------------------
+#
+# Windows deletes some files for good and reports success (A277: a file larger than the bin, also
+# with "recycle" asked for). So a delete has three walls: what Ghost can read beforehand
+# (`recycle_refusal`), a helper process on a hidden desktop in which Windows is told to ask before
+# it deletes for good (a question there ends the helper and nothing is deleted), and a check in
+# that helper that Windows means to use the bin at all. Afterwards the item must be found in the
+# bin under its old name. Measured in `docs/plans/phase-9e-spike.md`.
+
+_NO_BIN = "the Recycle Bin is used on Windows only (Linux: Phase 1c)"
+RECYCLE_TIMEOUT_S = 20.0
+MAX_BIN_PATH = 260  # a longer path cannot go to the bin
+_RECYCLE_HELPER = "ghost-bin-"  # the helper's desktop
+_DRIVE_FIXED = 3
+# offline, recall on open, recall on data access: the content is (partly) only in the cloud
+_CLOUD_ATTRIBUTES = 0x1000 | 0x40000 | 0x400000
+# FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_WANTNUKEWARNING |
+# FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE
+_RECYCLE_FLAGS = 0x4 | 0x10 | 0x40 | 0x400 | 0x4000 | 0x80000 | 0x100000
+_SHARING = "0x80270027"
+
+
+class RecycleRefused(Exception):
+    """Nothing was deleted. The message says why."""
+
+
+class DeletedForGood(Exception):
+    """The file is gone and is not in the Recycle Bin."""
+
+
+class BinFacts(BaseModel):
+    """What can be read about the bin that a file would go to. Nothing here changes anything."""
+
+    drive_type: int
+    has_bin: bool
+    used_bytes: int
+    max_mb: int | None
+    switched_off: bool  # the drive's setting or a policy
+    attributes: int
+
+
+def bin_refusal(facts: BinFacts, path: str, size: int) -> str | None:
+    """Why `path` cannot be moved to the Recycle Bin, or None. Pure."""
+    if len(path) >= MAX_BIN_PATH:
+        return "its path is too long for the Recycle Bin"
+    if facts.attributes & _CLOUD_ATTRIBUTES:
+        return "the file is only in the cloud: open it first, or delete it yourself"
+    if facts.drive_type != _DRIVE_FIXED or not facts.has_bin:
+        return "this drive has no Recycle Bin: the file would be deleted for good"
+    if facts.switched_off:
+        return "the Recycle Bin is switched off here: the file would be deleted for good"
+    if facts.max_mb is None:
+        return "the size of this drive's Recycle Bin is not known: open its properties once"
+    # A278: more than the bin holds may push older items out for good
+    if size + facts.used_bytes > facts.max_mb << 20:
+        return "the Recycle Bin is too small for this file with what it already holds"
+    return None
+
+
+def _bin_facts(path: str) -> BinFacts:
+    import ctypes
+    import winreg
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    root = ctypes.create_unicode_buffer(1024)
+    if not k32.GetVolumePathNameW(path, root, len(root)):
+        raise OSError(ctypes.get_last_error(), f"cannot tell which drive {path!r} is on")
+
+    class SHQUERYRBINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("size", ctypes.c_int64), ("items", ctypes.c_int64)]
+
+    info = SHQUERYRBINFO()
+    info.cbSize = ctypes.sizeof(info)
+    has_bin = shell32.SHQueryRecycleBinW(root.value, ctypes.byref(info)) == 0
+
+    def value(hive: int, key: str, name: str) -> int | None:
+        try:
+            with winreg.OpenKey(hive, key) as opened:
+                return int(winreg.QueryValueEx(opened, name)[0])
+        except (OSError, ValueError, TypeError):
+            return None
+
+    explorer = r"Software\Microsoft\Windows\CurrentVersion"
+    volume = ctypes.create_unicode_buffer(64)
+    max_mb = nuke = None
+    if k32.GetVolumeNameForVolumeMountPointW(root.value, volume, len(volume)):
+        guid = volume.value[volume.value.find("{") : volume.value.find("}") + 1]
+        key = rf"{explorer}\Explorer\BitBucket\Volume\{guid}"
+        max_mb = value(winreg.HKEY_CURRENT_USER, key, "MaxCapacity")
+        nuke = value(winreg.HKEY_CURRENT_USER, key, "NukeOnDelete")
+    policy = any(
+        value(hive, rf"{explorer}\Policies\Explorer", "NoRecycleFiles")
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+    )
+    return BinFacts(
+        drive_type=k32.GetDriveTypeW(root.value),
+        has_bin=has_bin,
+        used_bytes=max(info.size, 0),
+        max_mb=max_mb,
+        switched_off=bool(nuke) or policy,
+        attributes=getattr(os.lstat(path), "st_file_attributes", 0),
+    )
+
+
+def recycle_refusal(path: str, size: int) -> str | None:
+    """Why Ghost will not move `path` (a file of `size` bytes) to the Recycle Bin, or None."""
+    if sys.platform != "win32":
+        return _NO_BIN
+    try:
+        return bin_refusal(_bin_facts(path), path, size)
+    except OSError as e:
+        return f"the Recycle Bin could not be checked: {e}"
+
+
+def bin_record(item: str) -> str | None:
+    """The original path of a `$R...` item of the bin, from its `$I` file; None if it cannot be
+    read."""
+    meta = _bin_meta(item)
+    try:
+        with open(meta, "rb") as f:
+            raw = f.read(1 << 16)
+        if int.from_bytes(raw[:8], "little") != 2:  # the format of Windows 10 and later
+            return None
+        chars = int.from_bytes(raw[24:28], "little")
+        return raw[28 : 28 + 2 * chars].decode("utf-16-le").rstrip("\0")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _bin_meta(item: str) -> Path:
+    path = Path(item)
+    return path.with_name("$I" + path.name[2:])
+
+
+def _is_bin_item(item: str) -> bool:
+    path = Path(item)
+    return path.name.startswith("$R") and any(p.lower() == "$recycle.bin" for p in path.parts)
+
+
+def recycle(path: str, timeout: float = RECYCLE_TIMEOUT_S) -> str:
+    """Move the file `path` to the Recycle Bin and return where it is there. `RecycleRefused`:
+    nothing was deleted. `DeletedForGood`: it is gone and not in the bin (not seen in any test;
+    said rather than hidden). Call `recycle_refusal` first: this repeats none of it."""
+    if sys.platform != "win32":
+        raise RecycleRefused(_NO_BIN)
+    answer = _run_recycle_helper(path, timeout)
+    there = os.path.lexists(path)
+    item = answer.get("item") if answer else None
+    if isinstance(item, str) and _is_bin_item(item) and os.path.lexists(item):
+        original = bin_record(item)
+        if not there and original is not None and original.lower() == path.lower():
+            return item
+    if there:
+        if answer is None:
+            raise RecycleRefused(
+                "Windows asked a question instead of using the Recycle Bin, so nothing was deleted"
+            )
+        if answer.get("hr") == _SHARING:
+            raise RecycleRefused("another program has the file open")
+        if answer.get("no_bin"):
+            raise RecycleRefused("Windows would have deleted it for good, so nothing was deleted")
+        raise RecycleRefused(f"Windows did not move it ({answer.get('hr')})")
+    raise DeletedForGood(
+        "the file is gone, but it was not found in the Recycle Bin: it may be deleted for good"
+    )
+
+
+def restore_from_bin(item: str, path: str) -> None:
+    """Move the bin's `item` back to `path`, only if its record names `path`. Never overwrites.
+    `OSError` if it is no longer there, is not that file, or something is in the way."""
+    if sys.platform != "win32":
+        raise NotImplementedError(_NO_BIN)
+    original = bin_record(item) if _is_bin_item(item) else None
+    if original is None or original.lower() != path.lower() or not os.path.lexists(item):
+        raise OSError("it is no longer in the Recycle Bin")
+    os.rename(item, path)  # Windows: fails if something is there
+    with contextlib.suppress(OSError):
+        os.unlink(_bin_meta(item))
+
+
+def _run_recycle_helper(path: str, timeout: float) -> dict | None:
+    """Run `_recycle_child` on a desktop that is never shown, in a job that ends it. Returns its
+    answer, or None if it gave none in time (it was showing a question)."""
+    import ctypes
+    import inspect
+    import json
+    import msvcrt
+    import secrets
+    import subprocess
+    import threading
+    from ctypes import byref, c_void_p, wintypes
+
+    class STARTUPINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("numbers", wintypes.DWORD * 7),  # position, size, console cells, fill
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", c_void_p),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    k32, _, _ = _box_libs()
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.CreateDesktopW.restype = wintypes.HANDLE
+    user32.CreateDesktopW.argtypes = [
+        wintypes.LPCWSTR,
+        c_void_p,
+        c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        c_void_p,
+    ]
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.ResumeThread.argtypes = [wintypes.HANDLE]
+    name = _RECYCLE_HELPER + secrets.token_hex(8)
+    desktop = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)  # never switched to
+    if not desktop:
+        raise RecycleRefused("the delete could not be prepared (no desktop for the helper)")
+    job = process = thread = None
+    read_end, write_end = os.pipe()
+    chunks: list[bytes] = []
+    reader = None
+    try:
+        job = k32.CreateJobObjectW(None, None)
+        limits = (ctypes.c_uint64 * 18)()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, zeroed
+        ctypes.c_uint32.from_buffer(limits, 16).value = _JOB_KILL_ON_CLOSE  # LimitFlags
+        if not job or not k32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMITS, byref(limits), ctypes.sizeof(limits)
+        ):
+            raise RecycleRefused("the delete could not be prepared (no job for the helper)")
+        os.set_inheritable(write_end, True)
+        si = STARTUPINFOW()
+        si.cb = ctypes.sizeof(si)
+        si.lpDesktop = f"WinSta0\\{name}"
+        si.dwFlags = _STARTF_USESTDHANDLES
+        si.hStdOutput = msvcrt.get_osfhandle(write_end)
+        pi = PROCESS_INFORMATION()
+        # the path is one argument, quoted by the standard rules (a Windows name has no quote)
+        code = inspect.getsource(_recycle_child) + (
+            "\nimport sys\n_recycle_child(sys.argv[1], int(sys.argv[2]))\n"
+        )
+        # the real interpreter, not a virtual environment's launcher: one process, our handle
+        python = getattr(sys, "_base_executable", sys.executable)
+        line = subprocess.list2cmdline([python, "-I", "-S", "-c", code, path, str(_RECYCLE_FLAGS)])
+        ok = k32.CreateProcessW(
+            python,
+            ctypes.create_unicode_buffer(line),
+            None,
+            None,
+            True,
+            _CREATE_NO_WINDOW | _CREATE_SUSPENDED,
+            None,
+            None,
+            byref(si),
+            byref(pi),
+        )
+        if not ok:
+            raise RecycleRefused("the delete helper could not be started")
+        process, thread = pi.hProcess, pi.hThread
+        if not k32.AssignProcessToJobObject(job, process):
+            k32.TerminateProcess(process, 1)  # not in the job, so ending the job misses it (A286)
+            raise RecycleRefused("the delete helper could not be limited")
+        os.close(write_end)
+        write_end = -1
+
+        def collect() -> None:
+            while chunk := os.read(read_end, 65536):
+                chunks.append(chunk)
+
+        reader = threading.Thread(target=collect, daemon=True)
+        reader.start()
+        k32.ResumeThread(thread)
+        finished = k32.WaitForSingleObject(process, int(timeout * 1000)) == 0
+    finally:
+        if job:
+            k32.TerminateJobObject(job, 1)  # whatever is left of it
+        if process:
+            k32.WaitForSingleObject(process, 5000)
+        if write_end >= 0:
+            os.close(write_end)
+        if reader is not None:
+            reader.join(5)
+        os.close(read_end)
+        for handle in (thread, process, job):
+            if handle:
+                k32.CloseHandle(handle)
+        user32.CloseDesktop(desktop)
+    if not finished:
+        return None
+    try:
+        answer = json.loads(b"".join(chunks))
+    except ValueError:
+        answer = None
+    return answer if isinstance(answer, dict) else {"hr": "no answer"}
+
+
+def _recycle_child(path: str, flags_to_use: int) -> None:
+    """Runs in a process of its own (`_run_recycle_helper` passes this function's source to it, so
+    it uses nothing of this module): move `path` to the bin with `IFileOperation` and print what
+    happened as one JSON line. The progress sink refuses a delete that Windows does not mean to
+    put in the bin (no `TSF_DELETE_RECYCLE_IF_POSSIBLE`, 0x80)."""
+    import ctypes
+    import json
+    from ctypes import POINTER, byref, c_void_p, wintypes
+
+    ole32 = ctypes.OleDLL("ole32")
+    shell32 = ctypes.WinDLL("shell32")
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("raw", ctypes.c_ubyte * 16)]
+
+    def guid(text: str) -> GUID:
+        value = GUID()
+        ole32.CLSIDFromString(text, byref(value))
+        return value
+
+    def method(obj, index, *argtypes):  # type: ignore[no-untyped-def]
+        table = ctypes.cast(obj, POINTER(POINTER(c_void_p)))[0]
+        call = ctypes.WINFUNCTYPE(ctypes.c_long, c_void_p, *argtypes)(table[index])
+        return lambda *args: call(obj, *args)
+
+    seen: dict[str, object] = {"item": None, "no_bin": False, "hr": None}
+
+    def pre_delete(_this, flags, _item):  # type: ignore[no-untyped-def]
+        if flags & 0x80:
+            return 0
+        seen["no_bin"] = True
+        return -2147467260  # E_ABORT
+
+    def post_delete(_this, _flags, _item, _hr, new):  # type: ignore[no-untyped-def]
+        if new:
+            text = c_void_p()
+            name = method(c_void_p(new), 5, ctypes.c_uint, POINTER(c_void_p))
+            if name(0x80058000, byref(text)) == 0:  # SIGDN_FILESYSPATH
+                seen["item"] = ctypes.wstring_at(text)
+                ctypes.windll.ole32.CoTaskMemFree(text)
+        return 0
+
+    def query(this, _iid, out):  # type: ignore[no-untyped-def]
+        out[0] = this
+        return 0
+
+    # IFileOperationProgressSink: IUnknown, then 16 methods; 11 and 12 are about deleting
+    v, u, s, h = c_void_p, ctypes.c_uint, wintypes.LPCWSTR, ctypes.c_long
+    shapes = [
+        ([v, POINTER(c_void_p)], query),
+        ([], lambda *_: 1),
+        ([], lambda *_: 1),
+        ([], None),
+        ([h], None),
+        ([u, v, s], None),
+        ([u, v, s, h, v], None),
+        ([u, v, v, s], None),
+        ([u, v, v, s, h, v], None),
+        ([u, v, v, s], None),
+        ([u, v, v, s, h, v], None),
+        ([u, v], pre_delete),
+        ([u, v, h, v], post_delete),
+        ([u, v, s], None),
+        ([u, v, s, s, u, h, v], None),
+        ([u, u], None),
+        ([], None),
+        ([], None),
+        ([], None),
+    ]
+    functions = [ctypes.WINFUNCTYPE(h, v, *args)(fn or (lambda *_: 0)) for args, fn in shapes]
+    table = (v * len(functions))(*[ctypes.cast(f, v).value for f in functions])
+    sink = c_void_p(ctypes.addressof(table))
+    try:
+        ole32.CoInitializeEx(None, 2)  # apartment threaded
+        operation, item = c_void_p(), c_void_p()
+        ole32.CoCreateInstance(
+            byref(guid("{3ad05575-8857-4850-9277-11b85bdb8e09}")),  # FileOperation
+            None,
+            1,
+            byref(guid("{947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8}")),
+            byref(operation),
+        )
+        shell32.SHCreateItemFromParsingName.argtypes = [s, v, v, POINTER(c_void_p)]
+        shell32.SHCreateItemFromParsingName.restype = h
+        hr = shell32.SHCreateItemFromParsingName(
+            path, None, byref(guid("{43826d1e-e718-42ee-bc55-a1e261c37bfe}")), byref(item)
+        )
+        if hr == 0:
+            method(operation, 5, wintypes.DWORD)(flags_to_use)  # SetOperationFlags
+            hr = method(operation, 18, v, v)(item, byref(sink))  # DeleteItem
+            if hr == 0:
+                hr = method(operation, 21)()  # PerformOperations
+        seen["hr"] = f"0x{hr & 0xFFFFFFFF:08X}"
+    except OSError as e:
+        seen["hr"] = f"0x{(e.winerror or 0) & 0xFFFFFFFF:08X}"
+    print(json.dumps(seen), flush=True)

@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from ghost import folders
+from ghost import folders, undo
 from ghost.agent.ending import _for_history
 from ghost.agent.messages import EARLIER_CHARS, EARLIER_HEADER
 from ghost.agent.record import (
@@ -58,9 +58,12 @@ from ghost.api.messages import (
     StepMsg,
     Stop,
     Summary,
+    Undo,
+    UndoneMsg,
     summarize,
 )
 from ghost.config import Settings
+from ghost.executor import Executor
 from ghost.log import add_secret
 from ghost.security.approval import ApprovalRequest, printable, reminder
 from ghost.services.catalogue import CATALOGUE
@@ -103,6 +106,12 @@ def turn_text(registry: ToolRegistry, task: str, result: TaskResult) -> str:
     if result.summary:
         lines.append("  answer: " + printable(result.summary[:1200]))
     return "\n".join(lines)
+
+
+def note_undone(turn: str, count: int) -> str:
+    """Right after the request line: `earlier_record` cuts from the end (A303)."""
+    request, _, rest = turn.partition("\n")
+    return f"{request}\n  afterwards the owner took back {count} change(s) of this task\n{rest}"
 
 
 def earlier_record(turns: list[str]) -> str:
@@ -194,6 +203,7 @@ class UiSession:
         # The chat (D68): the last `MAX_TURNS` tasks, in memory only, and whether one of them
         # read private data (a reply then starts with the D29 mark).
         self._turns: list[str] = []
+        self._turn_ids: list[str | None] = []  # the task of each of `_turns`
         self._private = False
         self._registry = default_registry()
 
@@ -262,6 +272,8 @@ class UiSession:
             self._connections(msg)
         elif isinstance(msg, Stop):
             self.stop()
+        elif isinstance(msg, Undo):
+            self._undo(msg.task_id)
 
     # -- folders (D64): the owner's, never a tool's ----------------------------------------
 
@@ -484,7 +496,7 @@ class UiSession:
             if self._signin:  # a task closes an open sign-in
                 self._signin[1].cancel()
             if not follow_up:  # a new chat: nothing earlier, no mark
-                self._turns, self._private = [], False
+                self._turns, self._turn_ids, self._private = [], [], False
             status = self.status()
             if outside := folders.named_outside(task, status.settings.allowed_roots):
                 self.emit(
@@ -528,10 +540,80 @@ class UiSession:
                 if result is not None:
                     turn = turn_text(self._registry, task, result)
                     self._turns = [*self._turns, turn][-MAX_TURNS:]
+                    self._turn_ids = [*self._turn_ids, result.task_id][-MAX_TURNS:]
                     self._private = self._private or result.private
-                    self.emit(_result_message(result, self._private))
+                    msg = _result_message(result, self._private)
+                    if self._settings and result.task_id:
+                        msg.changed = undo.has_changes(self._settings.data_dir, result.task_id)
+                    self.emit(msg)
                 else:
                     self.emit(NoticeMsg(text="The task could not run. The console says why."))
+                self._running, self._cancel, self._approver = False, None, None
+                self.emit(self.status())
+
+    # -- undo (D82): the owner's, never a tool's -------------------------------------------
+
+    def _undo(self, task_id: str) -> None:
+        with self._lock:
+            if self._settings is None:
+                self.emit(NoticeMsg(text="Nothing can be undone here."))
+                return
+            if self._running or self._connecting:
+                self.emit(NoticeMsg(text="Busy: undo when this has ended."))
+                return
+            cancel = CancelToken()
+            approver = WebApprover(
+                cancel, self._approval_open, self._approval_closed, timeout=self._timeout
+            )
+            self._pending = self._pending_signin = None
+            self._running, self._cancel, self._approver = True, cancel, approver
+            self.emit(self.status())
+            self._thread = threading.Thread(
+                target=self._take_back,
+                args=(self._settings, task_id, cancel, approver),
+                name="ghost-ui-undo",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def _take_back(
+        self, settings: Settings, task_id: str, cancel: CancelToken, approver: WebApprover
+    ) -> None:
+        """One call of `undo.apply` through the executor, asked in the page."""
+        ok, lines, count = False, ["Undo could not run. The console says why."], 0
+        try:
+            audit = AuditLog(settings.data_dir / "ghost.db", settings.secret_values())
+            executor = Executor(self._registry, settings, audit, approver, cancel=cancel)
+            try:
+                obs = executor.execute("undo.apply", {"task": task_id}, caller="ui")
+            finally:
+                executor.end_task()
+            result = obs.data or {}
+            if "undone" in result:
+                ok = obs.ok
+                count = result["undone"]
+                lines = [obs.error] if obs.status == "cancelled" and obs.error else []
+                lines.append(f"Took back {count} change(s).")
+                lines += result["left_alone"] + [f"FAILED: {f}" for f in result["failed"]]
+                lines += [result["advice"]] if result["advice"] else []
+            else:
+                lines = [obs.error or obs.status]
+        except Exception:
+            log.exception("ui undo failed")
+        finally:
+            with self._lock:
+                if count and task_id in self._turn_ids:  # A299: a reply must know of it
+                    i = self._turn_ids.index(task_id)
+                    self._turns[i] = note_undone(self._turns[i], count)
+                changed = undo.has_changes(settings.data_dir, task_id)
+                self.emit(
+                    UndoneMsg(
+                        task_id=task_id,
+                        ok=ok,
+                        lines=[printable(line) for line in lines],
+                        changed=changed,
+                    )
+                )
                 self._running, self._cancel, self._approver = False, None, None
                 self.emit(self.status())
 

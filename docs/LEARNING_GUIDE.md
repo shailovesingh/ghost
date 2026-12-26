@@ -400,6 +400,22 @@ When a model has to write a list of 100 paths, it spends tokens and can get one 
 ### 2.74 A template is not a format string *(built: 9d)*
 Python's `str.format` can read attributes (`{x.__class__}`) and takes format options. A template from an untrusted model is filled with one `re.sub` over a fixed list of field names instead, and `re.sub` with a function never looks at what it inserted again, so a file called `{date}.txt` stays a name.
 
+### A box for a parser *(built: 9e, D80)*
+
+A document is a small program for the thing that reads it: nested ZIP parts, XML entities, compressed streams. Parsers have bugs. So the bytes go to a process that has nothing to steal and no way out (an AppContainer without capabilities and without any folder of the owner's, a memory limit, a time limit), and only text comes back. It does keep a profile folder of its own between documents, a known limit. The lesson: **move the risky code to where a break-in gains nothing**, rather than trying to write a parser without bugs.
+
+### "Recycle" is a wish, not a promise *(built: 9e, D81)*
+
+Windows deletes a file larger than the Recycle Bin for good and reports success. Checking first is not enough, because settings and policies also decide, so there are walls: read what can be read, run the delete where a question cannot be answered, refuse in the progress callback when Windows does not mean to use the bin, and look for the item afterwards. **Verify outcomes; a return code is not proof.**
+
+### Write-ahead undo records *(built: 9e, D82)*
+
+The record is saved and flushed *before* the change, the idea of a database's write-ahead log. A crash then leaves at worst a record of a change that never happened, which undo recognises by looking at the disk. The other order would leave a change nobody can take back. The second half of the idea: a record says what the disk looked like *then*, so each step checks again right before it acts, and when a step itself creates something new (putting old bytes back makes a new file), the older records are updated before the newer one is dropped. Without that order, a crash in between would make the rest impossible to undo.
+
+### Who may open a process *(built: 9e, A279)*
+
+Two AppContainer processes of one profile share their identity (the package SID), so by default each may open the other. The fix is an explicit access list at creation. A lesson about sandboxes: they protect the host from the box, and box from box only if you say so.
+
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
 
 ### `pyproject.toml`
@@ -710,6 +726,15 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 | `security/paths.py` (`many_paths`) | A path check spent most of its time resolving about 20 protected places | Inside one batch they are resolved once; the checked path never is |
 | `tools/filesystem.py` (`fs.find_files`) | "Which files are the biggest?" | Collects every match, then sorts and cuts; `complete: false` if it was stopped. Hits are judged by name (`paths.listed_entries`: the folder is checked once), and only what is returned gets the full check, so 10,000 files take about 0.3 s (with a full check each it was 8 to 14 s) |
 | `tests/test_many_files.py`, red-team rows, invariant 18 | Proof | Invariant 18 compares the disk before and after by file identity, without Ghost's code |
+
+### Phase 9e: documents, delete, undo *(built: D80-D83; implemented, awaiting review)*
+
+- **`src/ghost/reader.py`** (box side): standard library and `pypdf` only. Reads bytes from stdin, writes text to stdout, says what is wrong with its exit code. XML is read as a stream with a limit for each part.
+- **`src/ghost/documents.py`** (host side): which ending goes with which content, the size limit, and `take()`, which feeds and drains the process on threads and ends it at the limits. It never parses a document.
+- **`src/ghost/tools/trash.py`**: `fs.trash`. The question shows path, size, date and file number; the tool looks for that exact line in what was approved, so another file under the same name is refused. The Win32 work is in `platform.py`.
+- **`src/ghost/undo.py`**: journals (`Created`, `Replaced`, `MadeDir`, `Moved`, `Trashed`), one per tool call, validated on read.
+- **`src/ghost/tools/undo_tool.py`**: `undo.apply`. Plans newest first on a virtual view of the disk, because a later step depends on an earlier one (a file moved twice, a folder renamed after a file was put into it). Trade-off: more code than "replay backwards", but the owner sees the true list before anything moves; an item already known to be changed is left out and named there, while a step that fails during the undo ends it (A302).
+- **Changes:** `filesystem.py` and `many_files.py` record before they change; `sandbox.py` and `platform.py` start the reader box, set access lists (A279) and drive the bin; `box.py` reads stdin with its own reader (A281); the page sends `undo` and shows the result.
 
 ## Part 4: Decisions and trade-offs (be ready to defend these)
 
@@ -1077,6 +1102,16 @@ A: A path check resolves the path and about 20 protected places. For a file that
 
 **Q: How did you find that your safety checker was too weak?** *(built: 9d, A265)*
 A: The reviewer switched the walls off and made the tool destroy files, and the checker stayed green or crashed. A checker is only worth what it catches when something is broken, so each of those is now a test that breaks the wall on purpose.
+
+**Q: A PDF from the internet could exploit your parser. What then?** The parser runs in an AppContainer that holds only that document: no network, no files, no key, no task. A break-in can only lie in the text it returns, and the text is already untrusted.
+
+**Q: How do you know a delete went to the Recycle Bin?** Not from the return code. Windows reports success for some permanent deletes. Ghost refuses the known cases first, runs the delete on a desktop where any question ends it, refuses in the progress callback when the recycle flag is missing, and then looks for the item and its original path in the bin.
+
+**Q: Why can the model not undo?** Undo re-arranges files the owner approved. There is no task that needs it, so the tool is simply not offered; the policy refuses the name even if the model invents it.
+
+**Q: What if the file changed after Ghost wrote it?** Then undo leaves it alone and names it. Written files are compared by SHA-256, moved ones by device, file number, size and time.
+
+**Q: What if undo is stopped half way, or one step fails?** It ends there. The finished steps are gone from the records, the failed one and everything older stay, and a second undo does them (after the owner closes the program that holds the file, say). Going on looked friendlier but was a bug: older steps removed a folder that the stuck file still had to move back through. Skipping only what depends on the failed step would need a second planner; stopping is less code and leaves a state that Stop already proves can be finished. The price: one file that never works holds up what is older, until the owner changes it himself, after which the plan names it and leaves it alone.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
 

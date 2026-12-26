@@ -13,7 +13,7 @@ from conftest import make_env
 from fake_llm import FakeLLM, call, finish, reply
 from fake_mcp import TOKEN as SERVICE_TOKEN
 from fake_mcp import World
-from ui_support import TOKEN, make_launch
+from ui_support import TOKEN, make_launch, ready_to_undo
 
 from ghost.api.server import make_server
 
@@ -651,4 +651,41 @@ def test_signing_in_shows_both_hosts_then_connected(chromium, live):  # D73
     notion.get_by_role("button", name="Disconnect").click()
     notion.get_by_role("button", name="Connect", exact=True).wait_for()
     assert len(live.world.signin.revoked) == 2
+    page.close()
+
+
+def test_undo_in_the_page_lists_what_goes_back_and_asks(chromium, live):  # D82
+    ready_to_undo(live.session, live.env)
+    a, b = live.env.root / "a.txt", live.env.root / "b.txt"
+    page = chromium.new_page()
+    page.goto(live.url)
+    start_task(page)
+    page.get_by_role("button", name="Approve").click()
+    page.get_by_role("button", name="Undo changes...").click()
+    card = page.locator("section.approval")
+    card.wait_for()
+    assert f"move {b} -> {a}" in card.inner_text() and b.exists()
+    page.get_by_role("button", name="Approve").click()
+    page.get_by_text("Took back 1 change(s).").wait_for()
+    assert a.exists() and not b.exists()
+    assert page.get_by_role("button", name="Undo changes...").count() == 0
+    page.close()
+
+
+def test_after_an_undo_in_an_older_chat_no_reply_is_offered_there(chromium, live):  # A293
+    ready_to_undo(live.session, live.env)
+    live.llm.script = [*move_script(live.env), reply(finish("done", "answer two"))]
+    page = chromium.new_page(reduced_motion="reduce")
+    page.goto(live.url)
+    start_task(page, "alpha")
+    page.get_by_role("button", name="Approve").click()
+    page.get_by_role("button", name="Undo changes...").wait_for()
+    page.get_by_role("button", name="New chat").click()
+    ask(page, "beta", "answer two")
+    page.locator(".task-list button").filter(has_text="alpha").click()
+    page.get_by_role("button", name="Undo changes...").click()
+    page.get_by_role("button", name="Approve").click()
+    page.get_by_text("Took back 1 change(s).").wait_for()
+    hint = page.locator(".dock > .hint")
+    assert "only the newest chat" in hint.inner_text() and "Continues:" not in hint.inner_text()
     page.close()

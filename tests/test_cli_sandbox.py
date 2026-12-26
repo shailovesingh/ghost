@@ -235,7 +235,9 @@ def test_prepare_takes_the_profiles_grant_off_the_tasks_folder_if_there_is_one(
     revoked: list[tuple[object, str]] = []
     monkeypatch.setattr(sandbox, "available", lambda: True)
     monkeypatch.setattr(ghost_platform, "appcontainer_create", lambda name: "S-1-15-2-made-up")
-    monkeypatch.setattr(sandbox, "build_runtime", lambda layout, sid: RuntimeInfo(False, 0, 0, 0))
+    monkeypatch.setattr(
+        sandbox, "build_runtime", lambda layout, sid, also=(): RuntimeInfo(False, 0, 0, 0)
+    )
     monkeypatch.setattr(
         ghost_platform, "revoke_appcontainer", lambda path, sid: revoked.append((path, sid))
     )

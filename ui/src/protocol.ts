@@ -88,7 +88,9 @@ export type ServerMessage =
       task_id: string | null;
       private: boolean; // this chat read files or windows: a reply cannot search or browse
       actions: ActionLine[];
+      changed: boolean; // Ghost holds undo records for this task
     }
+  | { type: "undone"; task_id: string; ok: boolean; lines: string[]; changed: boolean }
   | { type: "notice"; text: string };
 
 export type ClientMessage =
@@ -96,6 +98,7 @@ export type ClientMessage =
   | { type: "start"; task: string; follow_up: boolean }
   | { type: "answer"; id: string; ops_hash: string; approve: boolean }
   | { type: "stop" }
+  | { type: "undo"; task_id: string }
   | { type: "folder_add"; path: string }
   | { type: "folder_confirm"; id: string }
   | { type: "folder_remove"; path: string }
@@ -230,6 +233,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         isStr(v.reason) &&
         typeof v.resumable === "boolean" &&
         typeof v.private === "boolean" &&
+        (v.changed === undefined || typeof v.changed === "boolean") && // the demo's older recordings
         (v.task_id === null || isStr(v.task_id)) &&
         Array.isArray(v.actions) &&
         v.actions.every(isAction)
@@ -243,7 +247,12 @@ export function parseServerMessage(text: string): ServerMessage | null {
             task_id: v.task_id as string | null,
             private: v.private,
             actions: v.actions as ActionLine[],
+            changed: v.changed === true,
           }
+        : null;
+    case "undone":
+      return isStr(v.task_id) && typeof v.ok === "boolean" && isStrList(v.lines) && typeof v.changed === "boolean"
+        ? { type: "undone", task_id: v.task_id, ok: v.ok, lines: v.lines, changed: v.changed }
         : null;
     case "notice":
       return isStr(v.text) ? { type: "notice", text: v.text } : null;

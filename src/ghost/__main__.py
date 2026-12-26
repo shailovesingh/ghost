@@ -867,6 +867,29 @@ def _connected(connection: Connection) -> int:
     return 0
 
 
+def _undo(settings: Settings, secrets: list[str], task: str | None) -> int:
+    """Take back what a task changed (D82): `undo.apply` through the executor, asked."""
+    from ghost import undo
+
+    undo.expire(settings.data_dir)
+    task = task or undo.latest(settings.data_dir)
+    if task is None:
+        print("Nothing to undo: no change by Ghost is recorded.")
+        return 0
+    _, obs = _call(settings, secrets, "undo.apply", {"task": task})
+    result = obs.data or {}
+    if "undone" not in result:
+        return _failed(obs)
+    if obs.status == "cancelled":
+        print(printable(obs.error or "stopped"))
+    print(f"Took back {result['undone']} change(s).")
+    failed = [f"FAILED: {f}" for f in result["failed"]]
+    for line in [*result["left_alone"], *failed, result["advice"]]:
+        if line:
+            print(printable(line))
+    return 0 if obs.ok else 1
+
+
 def _forget(settings: Settings, ids: list[str], everything: bool) -> int:
     from ghost import undo
     from ghost.agent.store import forget_tasks, valid_id
@@ -891,7 +914,7 @@ def _forget(settings: Settings, ids: list[str], everything: bool) -> int:
         and undo.forget(settings.data_dir, i)
     ]
     if kept:
-        print(f"Deleted the kept old versions of files for {len(kept)} finished task(s).")
+        print(f"Deleted the undo records of {len(kept)} finished task(s).")
     # A175: a backup that is still there holds the old text: never report it as deleted
     left = [i for i in ids if i in undo.tasks_with_backups(settings.data_dir) and not store.get(i)]
     if left:
@@ -932,6 +955,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     forget = sub.add_parser("forget", help="delete saved tasks")
     forget.add_argument("task_ids", nargs="*", metavar="task_id")
     forget.add_argument("--all", action="store_true", help="delete every saved task")
+    sub.add_parser(
+        "undo", help="take back what a task changed in your files (you are asked to approve it)"
+    ).add_argument("task_id", nargs="?", help="default: the task that changed something last")
     ui = sub.add_parser("ui", help="open the local page: give tasks, approve and stop in a browser")
     ui.add_argument(
         "--no-browser", action="store_true", help="only print the address, do not open a browser"
@@ -994,6 +1020,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _tasks(settings)
     if args.command == "forget":
         return _forget(settings, args.task_ids, args.all)
+    if args.command == "undo":
+        return _undo(settings, secrets, args.task_id)
     if args.command == "ui":
         return _ui(settings, secrets, not args.no_browser)
     if args.command == "folders":

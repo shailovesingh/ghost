@@ -60,9 +60,11 @@ def test_build_tools_maps_back_and_adds_finish_with_its_schema():
     assert props["outcome"]["enum"] == ["done", "failed", "needs_user"] and "evidence" in props
 
 
-def test_the_nested_schema_keeps_its_defs():
+def test_the_nested_schema_is_written_out_without_references():
     (spec, *_), _ = build_tools([registry.get("fs.move_batch")])
-    assert "$defs" in spec["function"]["parameters"]
+    moves = spec["function"]["parameters"]["properties"]["moves"]
+    assert moves["items"]["required"] == ["src", "dst"]
+    assert "$" not in json.dumps(spec)
 
 
 def test_a_name_clash_after_mapping_is_an_error():
@@ -81,7 +83,7 @@ def test_desktop_tools_are_offered_only_with_listed_apps_and_never_the_screensho
     assert without == {
         "sys.info", "fs.list_dir", "fs.find_files", "fs.file_info", "fs.read_text",
         "fs.make_dir", "fs.move", "fs.move_batch", "fs.write_text", "fs.overwrite_text",
-        "fs.move_by_rule", "fs.join_files",
+        "fs.move_by_rule", "fs.join_files", "fs.trash",
         "memory.remember", "memory.search",  # memory is on by default (D50, Phase 7)
     }  # fmt: skip
     with_apps = agent_tool_names(registry, Settings(desktop_apps=["notes"]))
@@ -185,7 +187,7 @@ def test_the_check_passes_when_the_model_calls_the_nested_tool_and_takes_the_res
     # the second request carries our made-up result for the call, as a tool message
     assert [m["role"] for m in llm.seen[1][-2:]] == ["assistant", "tool"]
     assert llm.seen[1][-1]["tool_call_id"] == "c1"
-    assert "$defs" in llm.tools_seen[0][0]["function"]["parameters"]
+    assert "items" in llm.tools_seen[0][0]["function"]["parameters"]["properties"]["moves"]
 
 
 @pytest.mark.parametrize(

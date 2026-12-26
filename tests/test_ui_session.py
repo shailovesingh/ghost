@@ -1,15 +1,16 @@
 """A whole task through the UI's WebSocket with the fake model: steps, the approval card, the
 answer, the result; and everything that can go wrong around an approval (decision D47, D48)."""
 
+import json
 import threading
 import time
 
 import pytest
 from fake_llm import FakeLLM, call, finish, reply
-from ui_support import make_ui, wait_until_idle
+from ui_support import make_ui, ready_to_undo, wait_until_idle
 
 from ghost.agent.record import TaskResult, format_report
-from ghost.api.messages import Answer, Start
+from ghost.api.messages import Answer, Start, parse_from_page
 from ghost.security.approval import make_request
 from ghost.tools.base import RiskTier
 
@@ -462,3 +463,55 @@ def test_a_page_that_connects_as_the_task_ends_does_not_see_running_forever(tmp_
         pass
     statuses = [m.running for m in second.got if m.type == "status"]
     assert statuses[-1] is False, statuses
+
+
+# --- undo from the page (D82) -----------------------------------------------------------------
+
+
+def test_the_page_can_take_back_a_task_after_its_own_yes(tmp_path):
+    ui = move_task(tmp_path)
+    ready_to_undo(ui.session, ui.env)
+    a, b = ui.env.root / "a.txt", ui.env.root / "b.txt"
+    with ui.connect() as sock:
+        sock.send(answer_of(start_and_wait_for_the_question(sock), True))
+        result = sock.until("result")
+        assert result["changed"] and b.exists()
+        wait_until_idle(ui.session)
+
+        sock.send({"type": "undo", "task_id": result["task_id"]})
+        question = sock.until("approval")
+        assert question["tool"] == "undo.apply" and question["source"] == ""
+        assert f"move {b} -> {a}" in question["lines"]
+        sock.send({"type": "start", "task": "another"})  # not while it is asked
+        assert "running" in sock.until("notice")["text"]
+        sock.send(answer_of(question, False))
+        refused = sock.until("undone")
+        assert not refused["ok"] and refused["changed"] and b.exists()
+        wait_until_idle(ui.session)
+
+        sock.send({"type": "undo", "task_id": result["task_id"]})
+        sock.send(answer_of(sock.until("approval"), True))
+        done = sock.until("undone")
+        assert done["ok"] and not done["changed"] and a.exists() and not b.exists()
+        wait_until_idle(ui.session)
+
+        ui.llm.script.append(reply(finish("done", "noted")))  # A299: a reply knows of the undo
+        sock.send({"type": "start", "task": "and now?", "follow_up": True})
+        sock.until("result")
+        assert "the owner took back 1 change(s) of this task" in str(ui.llm.seen[-1])
+    assert [r["caller"] for r in audit(ui) if r["tool"] == "undo.apply"] == ["ui", "ui"]
+
+
+def answer_of(approval, approve):
+    return {
+        "type": "answer",
+        "id": approval["id"],
+        "ops_hash": approval["ops_hash"],
+        "approve": approve,
+    }
+
+
+@pytest.mark.parametrize("task_id", ["cli", "..", "AB12CD34", 12345678])
+def test_an_undo_message_that_is_not_a_task_id_closes_the_connection(tmp_path, task_id):
+    with pytest.raises(ValueError):
+        parse_from_page(json.dumps({"type": "undo", "task_id": task_id}))

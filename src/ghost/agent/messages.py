@@ -195,13 +195,16 @@ def _trimmed(schema: Any) -> Any:
     """Drop what costs tokens in every request and tells the model nothing: Pydantic's `title` keys
     (the property names again) and `additionalProperties: false` (the arguments are validated by
     the model class, which forbids extra ones, whatever the request says). A tool without
-    arguments keeps it: there the model sometimes invents one, such as `{"": {}}` (A228)."""
+    arguments keeps it: there the model sometimes invents one, such as `{"": {}}` (A228). A
+    default that says "not given" (null, false, "", 0, -1) is dropped too: `required` already
+    says which arguments may be left out."""
     if isinstance(schema, dict):
         return {
             k: _trimmed(v)
             for k, v in schema.items()
             if not (k == "title" and isinstance(v, str))
             and not _bound(k, v)
+            and not (k == "default" and v in (None, False, "", 0, -1))
             and not (k == "additionalProperties" and v is False and schema.get("properties") != {})
         }
     return [_trimmed(v) for v in schema] if isinstance(schema, list) else schema

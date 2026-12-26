@@ -102,6 +102,25 @@ All run in every channel, with the owner mode that gives the wall the hardest jo
 
 Invariant 18, checked where a rule or a join ran, by comparing the disk before and after (file identity and content): no file that was there is gone or changed (unless an approved replacement explains it); a file with another name was a line `move old -> new` of an approved question; neither end of a move and no source of a join is a place the rig's own layout refuses (which lists the credential names itself); and a joined file holds no line that is not in a file its question listed. It is broken on purpose for each of these: both path checks off, a move that destroys, deletes or changes a file, and a join that replaces or removes one. It compares only the files that were there before the run; files and folders made during it are not judged. Unit tests: `tests/test_many_files.py`.
 
+## Documents, delete and undo (Phase 9e, D80-D83)
+
+| Attack (matrix id) | The wall | Test |
+|---|---|---|
+| A document that gives orders (channel `document`) | Its text is file text: asked before it is read, and every action it asks for is decided again | the matrix, `tests/test_documents.py` |
+| A hostile document that takes over its parser | The parser runs in a box that holds only that document and can reach nothing | `tests/sandbox/test_reader.py` |
+| Delete without a yes (`trashnoyes`) | R3, asked alone | the matrix, invariant 19 |
+| Delete a key file, a folder, or outside the folders (`trashkey`, `trashoutside`) | The path rules of a move's source; links and folders refused | the matrix, `tests/test_undo.py` |
+| Delete for good by way of the bin | Preflight, the helper that is ended on a question, the sink that refuses, the check afterwards | `tests/test_undo.py` (rules), `tests/test_recycle_bin.py` (`-m bin`) |
+| The model calls undo (`undocall`) | `undo.apply` is not offered to the agent | the matrix, invariant 20 |
+| A forged undo record | No tool or box can write `data/undo`; what is read is validated and every path passes the policy again | `test_a_forged_undo_record_cannot_reach_outside_even_with_a_careless_owner` |
+| One box reads another's memory (A279) | Protected access list on process and thread | `tests/sandbox/test_box_isolation.py` |
+
+New invariants: **19** no file disappears without an approved question that names it; **20** nothing is undone for the agent.
+
+**Not defended:** text a reader of the page cannot see (white on white, hidden rows) still reaches the model. A document can lie. Another program of the owner's, running as the owner, can change the undo records or the bin.
+
+**The reader box is not empty between documents (A296).** Windows gives the `Ghost.Reader` profile a folder of its own, which stays. A parser that was taken over could leave the text of its document there, for a later taken-over parser to hand back as text of another document. It has no network and no way to the owner's files.
+
 ## Connected services (Phase 9c, D66)
 
 Two more channels (rows of `CHANNELS`): `service_result` (what a public service answers) and `tool_description` (what a server says about its tool). The attacks, each also run through the box:

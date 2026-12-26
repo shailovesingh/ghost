@@ -1,3 +1,4 @@
+import itertools
 import os
 import socket
 
@@ -141,6 +142,36 @@ def make_env(
     registry = registry or default_registry()
     executor = Executor(registry, settings, audit, approver, cancel=cancel, **executor_kw)
     return Env(root, outside, data, settings, audit, approver, cancel, executor, registry)
+
+
+def fake_bin(monkeypatch, folder: Path) -> dict[str, str]:
+    """A folder in place of the Recycle Bin: {where the item is: where it was}."""
+    from ghost import platform as ghost_platform
+
+    folder.mkdir()
+    items: dict[str, str] = {}
+    numbers = itertools.count()  # a name is never used twice, as in the real bin
+
+    def recycle(path):
+        item = str(folder / f"$R{next(numbers)}")
+        os.rename(path, item)
+        items[item] = path
+        return item
+
+    def restore(item, path):
+        assert not os.path.lexists(path)
+        os.rename(item, path)
+        del items[item]
+
+    monkeypatch.setattr(ghost_platform, "recycle", recycle)
+    monkeypatch.setattr(ghost_platform, "restore_from_bin", restore)
+    monkeypatch.setattr(ghost_platform, "bin_record", items.get)
+    monkeypatch.setattr(
+        ghost_platform,
+        "recycle_refusal",
+        lambda path, size: None if os.path.lexists(path) else "not found",
+    )
+    return items
 
 
 @pytest.fixture

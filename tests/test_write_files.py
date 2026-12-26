@@ -52,8 +52,10 @@ def shown_text(env) -> list[str]:
 def backups(env, task="cli") -> list[tuple[dict, bytes]]:
     folder = env.data / "undo" / task
     return [
-        (json.loads(p.read_text("utf-8")), p.with_suffix(".old").read_bytes())
+        (entry, p.with_suffix(".old").read_bytes())
         for p in sorted(folder.glob("*.json"))
+        for entry in json.loads(p.read_text("utf-8"))["entries"]
+        if entry["op"] == "replaced"
     ]
 
 
@@ -324,8 +326,12 @@ def test_if_the_old_version_cannot_be_kept_nothing_changes(env, old):
 def test_if_the_replacement_fails_the_file_stays_and_no_temporary_file_is_left(
     env, old, monkeypatch
 ):
+    replace = os.replace
+
     def fail(src, dst):
-        raise PermissionError("in use")
+        if Path(dst) == old:  # the undo record is saved first, the same way
+            raise PermissionError("in use")
+        replace(src, dst)
 
     monkeypatch.setattr(fs_mod.os, "replace", fail)
     obs = overwrite(env, old, "new\n")
@@ -463,7 +469,7 @@ def test_ghost_forget_deletes_the_backups_of_a_finished_task(env, old, monkeypat
     monkeypatch.setenv("GHOST_DATA_DIR", str(env.data))
     assert main(["forget", "ab12cd34"]) == 0
     assert not (env.data / "undo" / "ab12cd34").exists()
-    assert "old versions" in capsys.readouterr().out
+    assert "undo records" in capsys.readouterr().out
     assert main(["forget", "ab12cd34"]) == 1  # nothing left of it
 
 
@@ -791,7 +797,7 @@ def test_forget_says_when_the_old_versions_could_not_be_deleted(env, old, monkey
         assert main(["forget", "ab12cd34"]) == 1  # A175
         out = capsys.readouterr()
         assert "COULD NOT delete" in out.err and "ab12cd34" in out.err
-        assert "old versions of files for" not in out.out
+        assert "undo records of" not in out.out
     assert backups(env, "ab12cd34")
 
 
