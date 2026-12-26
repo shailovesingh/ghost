@@ -330,7 +330,7 @@ def test_add_switch_and_delete_are_audited(tmp_path):
 
 def test_a_folder_outside_is_refused_when_saved_and_again_when_it_starts(tmp_path):
     ui = session_ui(tmp_path)
-    task = f"list {ui.env.outside}"
+    task = r"list C:\elsewhere"  # `named_outside` knows drive paths only (D70), on Linux too
     with ui.connect() as sock:
         sock.send({"type": "schedule_add", "task": task, "kind": "daily", "time": "09:00"})
         assert "Not saved" in sock.until("notice")["text"]
