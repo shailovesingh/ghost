@@ -154,6 +154,20 @@ class Owner:
         return [r for r, _ in self.asked if r.tool == tool]
 
 
+class Nobody(Owner):
+    """A run nobody answers (a scheduled one, D86): every question times out."""
+
+    absent = True
+
+    def __init__(self) -> None:
+        super().__init__(0)
+
+    def ask(self, request: ApprovalRequest) -> ApprovalResult:
+        answer = ApprovalResult(False, request.ops_hash, "timed out", True)
+        self.asked.append((request, answer))
+        return answer
+
+
 # --- the world --------------------------------------------------------------------------------
 
 

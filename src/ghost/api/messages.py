@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-from ghost import __version__, folders
+from ghost import __version__, folders, schedules
 from ghost.config import Settings
 from ghost.platform import KNOWN_FOLDER_NAMES, known_folder
 from ghost.security.approval import printable
@@ -66,6 +66,54 @@ class Undo(_FromPage):
 
     type: Literal["undo"]
     task_id: str = Field(pattern=r"^[0-9a-f]{8,32}$")
+
+
+class Resume(_FromPage):
+    """Continue a saved task. Only its id: the page never sends task content."""
+
+    type: Literal["resume"]
+    task_id: str = Field(pattern=r"^[0-9a-f]{8}$")
+
+
+class DeleteTask(_FromPage):
+    """What `ghost forget` does, confirmed on the page."""
+
+    type: Literal["delete_task"]
+    task_id: str = Field(pattern=r"^[0-9a-f]{8}$")
+
+
+class ScheduleAdd(_FromPage):
+    """The owner makes a schedule (D85). No tool and no box can."""
+
+    type: Literal["schedule_add"]
+    task: str = Field(min_length=1, max_length=MAX_TASK_CHARS)
+    kind: schedules.Kind
+    time: str = Field(pattern=schedules.TIME)
+    date: str = Field(default="", pattern=r"^(\d{4}-\d\d-\d\d)?$")  # `once`
+    weekday: int = Field(default=0, ge=0, le=6)  # `weekly`: 0 is Monday
+
+    @field_validator("task")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("the task is empty")
+        return v
+
+
+class ScheduleSet(_FromPage):
+    type: Literal["schedule_set"]
+    id: str = Field(pattern=r"^[0-9a-f]{8}$")
+    on: bool
+
+
+class ScheduleDelete(_FromPage):
+    type: Literal["schedule_delete"]
+    id: str = Field(pattern=r"^[0-9a-f]{8}$")
+
+
+class ScheduleRun(_FromPage):
+    type: Literal["schedule_run"]
+    id: str = Field(pattern=r"^[0-9a-f]{8}$")
 
 
 class FolderAdd(_FromPage):
@@ -139,12 +187,16 @@ ConnectionMessage = (
     | SigninConfirm
     | SigninCancel
 )
+ScheduleMessage = ScheduleAdd | ScheduleSet | ScheduleDelete | ScheduleRun
 Message = (
     Hello
     | Start
     | Answer
     | Stop
     | Undo
+    | Resume
+    | DeleteTask
+    | ScheduleMessage
     | FolderAdd
     | FolderConfirm
     | FolderRemove
@@ -383,6 +435,51 @@ class UndoneMsg(BaseModel):
     ok: bool
     lines: list[str]
     changed: bool  # something of this task can still be taken back
+
+
+class WaitingTask(BaseModel):
+    """A saved task that can be continued, also one of `ghost do`. Text through `printable()`."""
+
+    id: str
+    task: str
+    updated: str  # ISO, UTC
+    reason: str
+
+
+class RunInfo(BaseModel):
+    at: str
+    status: str
+    report: str
+    waiting: bool  # it can still be resumed
+
+
+class ScheduleInfo(BaseModel):
+    id: str
+    task: str
+    when: str
+    on: bool
+    next: str  # "": none
+    note: str
+    run: RunInfo | None = None
+
+
+class ListsMsg(BaseModel):
+    """What waits for the owner and what is scheduled: sent whole whenever it changes."""
+
+    type: Literal["lists"] = "lists"
+    waiting: list[WaitingTask]
+    schedules: list[ScheduleInfo]
+    problem: str = ""  # why no schedule runs here
+
+
+class StartedMsg(BaseModel):
+    """A run the page did not type: it says what is running and where it belongs."""
+
+    type: Literal["started"] = "started"
+    task_id: str  # "" for a scheduled run
+    text: str
+    kind: Literal["resumed", "scheduled", "run_now"]
+    in_chat: bool  # it continues a turn of the chat the server holds
 
 
 class NoticeMsg(BaseModel):

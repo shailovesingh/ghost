@@ -20,6 +20,7 @@ import os
 import platform as _platform
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Literal
@@ -400,6 +401,18 @@ def _final_path_of(k32, handle: int) -> str:  # type: ignore[no-untyped-def]
         if length < size:
             return _plain_path(buffer.value)
         size = length + 1
+
+
+def replace_file(new: Path, path: Path) -> None:
+    """`os.replace`, patient for about 2 s: Windows refuses while another program has the file
+    open (a virus scanner does), and what is being saved may not come again (A237, A318)."""
+    for _ in range(40):
+        try:
+            os.replace(new, path)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(new, path)
 
 
 def final_path(fd: int) -> str:

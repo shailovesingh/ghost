@@ -416,6 +416,19 @@ The record is saved and flushed *before* the change, the idea of a database's wr
 
 Two AppContainer processes of one profile share their identity (the package SID), so by default each may open the other. The fix is an explicit access list at creation. A lesson about sandboxes: they protect the host from the box, and box from box only if you say so.
 
+### Unattended work without unattended permission *(built: 9f, D85-D87)*
+
+A scheduler raises one question: what may the program do when nobody is looking? Ghost's answer is "what it may do without asking while somebody is looking", which is to list folders and look at names, sizes and dates. The schedule stores a **request and a time, never an approval**. A run that needs a yes times out like any unanswered question and is saved to be resumed.
+
+Three rules make a clock-driven job safe:
+
+- **At most once.** Write down that it started *before* starting. A crash then loses a run instead of repeating it. With at most one run a day, the date of the last start is enough, also when the clock goes back (winter time, a wrong clock).
+- **No catch-up.** Only the newest due time counts, and only if it is less than an hour old. Older ones are "missed", so a holiday does not end in a burst.
+- **What a crash leaves.** A run killed in the middle has "started" and no task id. The next `ghost ui` looks for it once (the same words, saved no earlier than the run started), writes the id down, and from then on matches only by id; not found means "interrupted".
+- **A result kept on disk is a second history.** It follows the history's rules: a run that read content keeps Ghost's record, not the model's summary.
+- **Replacing a file on Windows** fails while another program (often a virus scanner) has it open, so `platform.replace_file` retries for about 2 s, and a failure is shown on the page.
+- **The clock is a parameter.** `due(schedule, now)` is a pure function, so every case (a long sleep, both time changes, a clock set back) is a test that does not wait.
+
 ## Part 3: The code, file by file (Phases 0, 1a, 1b, 2, 2b, 3, 4, 5, 6, 7, 8a and 8b, all *built*)
 
 ### `pyproject.toml`
@@ -735,6 +748,17 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 - **`src/ghost/undo.py`**: journals (`Created`, `Replaced`, `MadeDir`, `Moved`, `Trashed`), one per tool call, validated on read.
 - **`src/ghost/tools/undo_tool.py`**: `undo.apply`. Plans newest first on a virtual view of the disk, because a later step depends on an earlier one (a file moved twice, a folder renamed after a file was put into it). Trade-off: more code than "replay backwards", but the owner sees the true list before anything moves; an item already known to be changed is left out and named there, while a step that fails during the undo ends it (A302).
 - **Changes:** `filesystem.py` and `many_files.py` record before they change; `sandbox.py` and `platform.py` start the reader box, set access lists (A279) and drive the bin; `box.py` reads stdin with its own reader (A281); the page sends `undo` and shows the result.
+
+### Phase 9f: Resume on the page and scheduled tasks *(built: D85-D87)*
+
+| File | Why it exists | How it works, and the trade-off |
+|---|---|---|
+| `schedules.py` | The schedules and "what is due" | A strict Pydantic file (`data/schedules.json`), written atomically, never over a damaged one. `due()` and `next_run()` take `now`. Local wall-clock times without a zone: simple and testable, but a clock set far into the future blocks a schedule until it is switched off and on |
+| `api/session.py` (changed) | Resume, delete, and the start of due runs | One lock, one task at a time. A run the page did not type gets a `started` message and its own chat; the server's record of the open chat is not touched. A lock file picks the one `ghost ui` that runs schedules |
+| `api/server.py` (changed) | The clock | A daemon thread that calls `tick()` every 15 seconds, only while `ghost ui` serves |
+| `__main__.py` (changed) | One resume | `_resume_task` is used by `ghost resume` and by the page, so the two cannot drift |
+| `ui/src/components/SchedulesPage.tsx` | The list that waits and the schedules page | Plain text only; delete asks twice; native `date` and `time` inputs instead of a picker library |
+| `tests/test_schedules.py`, `tests/test_ui_schedules.py`, `tests/redteam/test_scheduled.py` | Due rules, the session with a made-up clock, and orders in a file name during an unwatched run | Invariant 21: nothing that needs a yes happens in a run nobody answered |
 
 ## Part 4: Decisions and trade-offs (be ready to defend these)
 
@@ -1112,6 +1136,12 @@ A: The reviewer switched the walls off and made the tool destroy files, and the 
 **Q: What if the file changed after Ghost wrote it?** Then undo leaves it alone and names it. Written files are compared by SHA-256, moved ones by device, file number, size and time.
 
 **Q: What if undo is stopped half way, or one step fails?** It ends there. The finished steps are gone from the records, the failed one and everything older stay, and a second undo does them (after the owner closes the program that holds the file, say). Going on looked friendlier but was a bug: older steps removed a folder that the stuck file still had to move back through. Skipping only what depends on the failed step would need a second planner; stopping is less code and leaves a state that Stop already proves can be finished. The price: one file that never works holds up what is older, until the owner changes it himself, after which the plan names it and leaves it alone.
+
+**Q: Your agent runs tasks on a schedule. What can it do while I am away?** *(built: 9f)* Only what never needed a question: list folders, find files, read names and dates. Everything else waits for me. A schedule holds no approval, so a planted instruction in a file name has nobody to say yes to it, and no tool can create a schedule, so it cannot make Ghost come back later either.
+
+**Q: How do you stop a scheduled task from running twice after a crash?** *(built: 9f)* I save the date of the start before the run. It is "at most once": a crash between the two loses that run, and I chose that over a repeat.
+
+**Q: What about daylight saving time?** *(built: 9f)* Times are local wall-clock times and the rule is "one start per date", so the repeated hour in autumn cannot start a second one, and in spring a time in the skipped hour is found when 03:00 comes: a time after 02:00 is less than an hour late and still runs, exactly 02:00 is over the hour and is missed.
 
 ## Part 6: Exercises (do these yourself; that's what makes it yours)
 

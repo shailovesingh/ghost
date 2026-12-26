@@ -180,8 +180,11 @@ def test_data_sent_with_the_connect_request_is_passed_on(harness):
     h = harness({"shop.example": [PUBLIC]})
     with socket.create_connection(("127.0.0.1", h.port), timeout=10) as s:
         s.sendall(connect_line("shop.example") + b"early")
-        assert s.recv(4096).startswith(b"HTTP/1.1 200")
-        assert s.recv(4096) == b"EARLY"
+        # the 200 and the echo may come in one read or in two (A315): read until both are here
+        got = b""
+        while not got.endswith(b"EARLY") and (chunk := s.recv(4096)):
+            got += chunk
+        assert got.startswith(b"HTTP/1.1 200") and got.endswith(b"\r\n\r\nEARLY")
 
 
 @pytest.mark.parametrize(

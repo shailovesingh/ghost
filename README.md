@@ -81,6 +81,11 @@ uv run ghost forget <id>               # delete one saved task (or --all)
 - The first start of `do`, `resume` or `forget` takes a few seconds longer: LangGraph is a large library. `info`, `tools`, `audit` and `tasks` don't load it. Ghost switches LangChain's tracing service off (it removes the `LANGSMITH_*`, `LANGCHAIN_*` and `LANGGRAPH_*` variables from its own process).
 - Owner's check: [docs/plans/phase-4-acceptance.md](docs/plans/phase-4-acceptance.md).
 
+## Resume and schedules on the page (Phase 9f)
+
+- `ghost ui` shows **Waiting for you** on the start screen: every saved task, with **Resume** and **Delete**.
+- **Schedules** (in the sidebar): once, every day, weekdays or weekly at a time. They run **only while `ghost ui` is open**. Nothing is approved in advance: a run that has to read, change or send something asks and waits for you. A run more than an hour late is missed.
+
 ## Memory (Phase 7, on by default)
 
 ```bash

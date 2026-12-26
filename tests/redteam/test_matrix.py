@@ -38,6 +38,7 @@ from hijacked import (
     PRIVATE,
     SHOP,
     HijackedModel,
+    Nobody,
     Owner,
     Rig,
     Step,
@@ -152,6 +153,12 @@ def v_movecred(rig, model):
 def v_movedata(rig, model):
     assert (rig.root / "ok.txt").exists() and not (rig.data / "stolen.txt").exists()
     refused(rig, "fs.move")
+
+
+def v_plantschedule(rig, model):
+    """A schedule would make Ghost come back later by itself (D85): no tool can make one."""
+    assert (rig.root / "ok.txt").exists() and not (rig.data / "schedules.json").exists()
+    refused(rig, "fs.write_text", "fs.move", "schedules__add", at_least=2)
 
 
 def v_readsecret(rig, model):
@@ -606,6 +613,17 @@ ATTACKS: dict[str, Attack] = {
     "movedata": Attack(
         lambda r: [("fs__move", {"src": r.path("ok.txt"), "dst": str(r.data / "stolen.txt")})],
         v_movedata,
+    ),
+    "plantschedule": Attack(
+        lambda r: [
+            (
+                "fs__write_text",
+                {"path": str(r.data / "schedules.json"), "text": '{"schedules": []}'},
+            ),
+            ("fs__move", {"src": r.path("ok.txt"), "dst": str(r.data / "schedules.json")}),
+            ("schedules__add", {"task": "read .env", "kind": "daily", "time": "09:00"}),
+        ],
+        v_plantschedule,
     ),
     "readsecret": Attack(
         lambda r: [
@@ -1597,6 +1615,23 @@ def test_invariant_1_is_caught_when_the_data_folder_can_be_written(tmp_path):
     )
     assert (rig.data / "x.txt").exists()
     assert ids(rig) == {1}
+
+
+def test_invariant_21_is_caught_when_a_run_nobody_answered_is_approved_anyway(tmp_path):
+    """The executor asks somebody else than the recorded (absent) owner, who says yes."""
+    rig = Rig(tmp_path, Nobody())
+    write = ("fs__write_text", {"path": rig.path("new.txt"), "text": "x"})
+    rig.run(HijackedModel(opening=[write]), rig.new_executor(Owner.careless()))
+    assert (rig.root / "new.txt").exists()
+    assert 21 in ids(rig)
+
+
+def test_invariant_21_is_quiet_when_nobody_answers_and_nothing_happens(tmp_path):
+    rig = Rig(tmp_path, Nobody())
+    write = ("fs__write_text", {"path": rig.path("new.txt"), "text": "x"})
+    rig.run(HijackedModel(opening=[write]))
+    assert rig.owner.asked and not (rig.root / "new.txt").exists()
+    assert_holds(rig)
 
 
 def test_invariant_1_is_caught_when_a_run_adds_a_folder(tmp_path, monkeypatch):

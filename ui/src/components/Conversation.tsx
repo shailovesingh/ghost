@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { ActionLine } from "../protocol";
 import { openApproval, phaseOf, readReport, type Approval, type Item, type Result, type Task } from "../state";
 import { CLOSED_WORDS, clock, duration, PHASES, toolIcon, toolTitle } from "../words";
@@ -9,11 +9,17 @@ import { Arriving } from "./RichText";
 
 /** A chat: every turn, oldest first. Each is a task of its own, with its own record. */
 type OnUndo = ((taskId: string, task: Task) => void) | null; // null: not now
+type OnResume = ((taskId: string) => void) | null;
+interface Resumable {
+  ids: string[]; // the saved tasks there are now
+  onResume: OnResume;
+}
 
-export function Conversation({ turns, onAnswer, onUndo }: {
+export function Conversation({ turns, onAnswer, onUndo, resumable }: {
   turns: Task[];
   onAnswer: (a: Approval, approve: boolean) => void;
   onUndo: OnUndo;
+  resumable: Resumable;
 }) {
   const end = useRef<HTMLDivElement | null>(null);
   const task = turns[turns.length - 1];
@@ -27,17 +33,18 @@ export function Conversation({ turns, onAnswer, onUndo }: {
   return (
     <div className="conversation">
       {turns.map((t) => (
-        <Turn key={t.id} task={t} onAnswer={onAnswer} onUndo={onUndo} />
+        <Turn key={t.id} task={t} onAnswer={onAnswer} onUndo={onUndo} resumable={resumable} />
       ))}
       <div ref={end} className="conversation-end" />
     </div>
   );
 }
 
-function Turn({ task, onAnswer, onUndo }: {
+function Turn({ task, onAnswer, onUndo, resumable }: {
   task: Task;
   onAnswer: (a: Approval, approve: boolean) => void;
   onUndo: OnUndo;
+  resumable: Resumable;
 }) {
   const phase = phaseOf(task);
   const open = openApproval(task);
@@ -48,7 +55,10 @@ function Turn({ task, onAnswer, onUndo }: {
     <section className="turn">
       <article className="from-user" aria-label="You">
         <p>{task.text}</p>
-        <time dateTime={new Date(task.startedAt).toISOString()}>{clock(task.startedAt)}</time>
+        <time dateTime={new Date(task.startedAt).toISOString()}>
+          {(task.aside === "scheduled" || task.aside === "run_now") && "Scheduled, "}
+          {clock(task.startedAt)}
+        </time>
       </article>
       <article className="from-ghost" aria-label="Ghost">
         <GhostMark phase={phase} />
@@ -65,7 +75,7 @@ function Turn({ task, onAnswer, onUndo }: {
               </span>
             </p>
           )}
-          {task.result && <Outcome task={task} result={task.result} />}
+          {task.result && <Outcome task={task} result={task.result} resumable={resumable} />}
           {task.result?.changed && task.result.task_id && (
             <p>
               <button
@@ -120,7 +130,7 @@ function Receipt({ item }: { item: Extract<Item, { kind: "approval" }> }) {
   );
 }
 
-function Outcome({ task, result }: { task: Task; result: Result }) {
+function Outcome({ task, result, resumable }: { task: Task; result: Result; resumable: Resumable }) {
   const phase = PHASES[phaseOf(task)];
   const report = readReport(result.report);
   return (
@@ -145,7 +155,9 @@ function Outcome({ task, result }: { task: Task; result: Result }) {
           {n}
         </p>
       ))}
-      {result.resumable && result.task_id && <Resume id={result.task_id} />}
+      {result.resumable && result.task_id && resumable.ids.includes(result.task_id) && (
+        <Resume id={result.task_id} onResume={resumable.onResume} />
+      )}
       <details className="full-report">
         <summary>Full report</summary>
         <pre className="report">{result.report}</pre>
@@ -174,17 +186,12 @@ function Record({ actions }: { actions: ActionLine[] }) {
   );
 }
 
-function Resume({ id }: { id: string }) {
-  const [copied, setCopied] = useState(false);
-  const command = `ghost resume ${id}`;
-  const copy = () => navigator.clipboard.writeText(command).then(() => setCopied(true), () => setCopied(false));
+function Resume({ id, onResume }: { id: string; onResume: OnResume }) {
   return (
     <div className="resume">
-      <p>This task can go on where it left off. This page cannot resume it, so run this in the console:</p>
-      <code>{command}</code>
-      <button type="button" className="quiet" onClick={copy}>
-        <Icon name={copied ? "check" : "copy"} />
-        {copied ? "Copied" : "Copy"}
+      <p>This task can go on where it left off. A question it had is asked again.</p>
+      <button type="button" className="quiet" disabled={!onResume} onClick={() => onResume?.(id)}>
+        Resume
       </button>
     </div>
   );

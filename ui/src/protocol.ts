@@ -58,7 +58,28 @@ export interface ActionLine {
   status: string;
 }
 
+export interface WaitingTask {
+  id: string;
+  task: string;
+  updated: string; // ISO, UTC
+  reason: string;
+}
+
+export interface Schedule {
+  id: string;
+  task: string;
+  when: string; // in words
+  on: boolean;
+  next: string; // "": none
+  note: string; // why the last due run did not happen
+  run: { at: string; status: string; report: string; waiting: boolean } | null;
+}
+
+export type ScheduleKind = "once" | "daily" | "weekdays" | "weekly";
+
 export type ServerMessage =
+  | { type: "lists"; waiting: WaitingTask[]; schedules: Schedule[]; problem: string }
+  | { type: "started"; task_id: string; text: string; kind: "resumed" | "scheduled" | "run_now"; in_chat: boolean }
   | { type: "status"; running: boolean; connecting: boolean; signing_in: string; settings: Settings }
   | { type: "signin_pending"; id: string; name: string; host: string; sign_in_host: string }
   | { type: "connection_pending"; id: string; host: string; url: string }
@@ -99,6 +120,12 @@ export type ClientMessage =
   | { type: "answer"; id: string; ops_hash: string; approve: boolean }
   | { type: "stop" }
   | { type: "undo"; task_id: string }
+  | { type: "resume"; task_id: string }
+  | { type: "delete_task"; task_id: string }
+  | { type: "schedule_add"; task: string; kind: ScheduleKind; time: string; date: string; weekday: number }
+  | { type: "schedule_set"; id: string; on: boolean }
+  | { type: "schedule_delete"; id: string }
+  | { type: "schedule_run"; id: string }
   | { type: "folder_add"; path: string }
   | { type: "folder_confirm"; id: string }
   | { type: "folder_remove"; path: string }
@@ -162,6 +189,14 @@ function isAction(v: unknown): v is ActionLine {
   return isObj(v) && isNum(v.n) && isStr(v.tool) && isStr(v.args) && isStr(v.status);
 }
 
+const isWaiting = (v: unknown): v is WaitingTask => isObj(v) && [v.id, v.task, v.updated, v.reason].every(isStr);
+
+function isSchedule(v: unknown): v is Schedule {
+  if (!isObj(v) || ![v.id, v.task, v.when, v.next, v.note].every(isStr) || typeof v.on !== "boolean") return false;
+  const r = v.run;
+  return r === null || (isObj(r) && [r.at, r.status, r.report].every(isStr) && typeof r.waiting === "boolean");
+}
+
 /** The message, or null if the text is not exactly one of the server's messages. */
 export function parseServerMessage(text: string): ServerMessage | null {
   let v: unknown;
@@ -172,6 +207,21 @@ export function parseServerMessage(text: string): ServerMessage | null {
   }
   if (!isObj(v)) return null;
   switch (v.type) {
+    case "lists":
+      return Array.isArray(v.waiting) &&
+        v.waiting.every(isWaiting) &&
+        Array.isArray(v.schedules) &&
+        v.schedules.every(isSchedule) &&
+        isStr(v.problem)
+        ? { type: "lists", waiting: v.waiting, schedules: v.schedules, problem: v.problem }
+        : null;
+    case "started":
+      return isStr(v.task_id) &&
+        isStr(v.text) &&
+        (v.kind === "resumed" || v.kind === "scheduled" || v.kind === "run_now") &&
+        typeof v.in_chat === "boolean"
+        ? { type: "started", task_id: v.task_id, text: v.text, kind: v.kind, in_chat: v.in_chat }
+        : null;
     case "status":
       return typeof v.running === "boolean" &&
         typeof v.connecting === "boolean" &&

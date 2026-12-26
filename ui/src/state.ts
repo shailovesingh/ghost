@@ -2,7 +2,7 @@
 // socket, no React. The step lines are the same text `ghost do` prints; `readLine` gives them a
 // shape for the timeline, and a line it does not know stays a plain note.
 
-import type { ServerMessage, Settings } from "./protocol";
+import type { Schedule, ServerMessage, Settings, WaitingTask } from "./protocol";
 
 export type Result = Extract<ServerMessage, { type: "result" }>;
 export type Connection = "connecting" | "open" | "closed";
@@ -41,6 +41,8 @@ export interface Task {
   stopping: boolean;
   lost: boolean; // the page lost its connection while the task ran
   isUndo: boolean; // the owner's undo, not a turn the server keeps for a reply
+  aside: "" | "scheduled" | "resumed" | "run_now"; // a chat of its own that the server keeps no record of
+  refused?: boolean; // the server never took it (A322)
   undone: { ok: boolean; lines: string[] } | null; // this turn is an undo and it has ended
 }
 
@@ -66,7 +68,10 @@ export interface State {
   notice: string;
   tasks: Task[];
   selected: number | null; // the chat shown; null: the start screen
-  view: "work" | "settings" | "connections";
+  view: "work" | "settings" | "connections" | "schedules";
+  waiting: WaitingTask[]; // saved tasks that can be resumed
+  schedules: Schedule[];
+  scheduleProblem: string;
   pendingFolder: { id: string; path: string } | null; // resolved by the server, not yet added
   pendingServer: { id: string; host: string; url: string } | null; // shown, not yet connected
   connecting: boolean;
@@ -84,6 +89,7 @@ export type Action =
   | { type: "select"; id: number | null }
   | { type: "settings" }
   | { type: "connections" }
+  | { type: "schedules" }
   | { type: "forgetServer" }
   | { type: "forgetSignin" }
   | { type: "dismiss" }
@@ -101,6 +107,9 @@ export function initialState(token: string | null): State {
     tasks: [],
     selected: null,
     view: "work",
+    waiting: [],
+    schedules: [],
+    scheduleProblem: "",
     pendingFolder: null,
     pendingServer: null,
     connecting: false,
@@ -150,8 +159,9 @@ function outcomeState(text: string): StepState {
 /** The turns of one chat, oldest first. */
 export const turnsOf = (tasks: Task[], chat: number | null): Task[] => tasks.filter((t) => t.chat === chat);
 
-/** The chat the server's record is of (A293): the newest task's, an undo not counted. */
-export const newestChat = (tasks: Task[]): number | undefined => tasks.findLast((t) => !t.isUndo)?.chat;
+/** The chat the server's record is of (A293): the newest task's, an undo and a chat of its own
+ * (a scheduled run, a resume of an older task) not counted. */
+export const newestChat = (tasks: Task[]): number | undefined => tasks.findLast((t) => !t.isUndo && !t.aside && !t.refused)?.chat;
 
 const newTask = (id: number, text: string, now: number, chat: number = id): Task => ({
   id,
@@ -166,6 +176,7 @@ const newTask = (id: number, text: string, now: number, chat: number = id): Task
   stopping: false,
   lost: false,
   isUndo: false,
+  aside: "",
   undone: null,
 });
 
@@ -218,6 +229,19 @@ function receive(s: State, msg: ServerMessage, now: number): State {
         ? next
         : patch(next, (t) => ({ ...t, items: closeAll(t.items, "cancelled"), endedAt: now, problem: s.notice || "The task ended without a report." }));
     }
+    case "lists":
+      return { ...s, waiting: msg.waiting, schedules: msg.schedules, scheduleProblem: msg.problem };
+    case "started": {
+      // a task this page sent just as another run began was not taken: it is not the one running
+      s = patch(s, (t) => ({ ...t, endedAt: now, problem: "Not started: another task was already running.", refused: true }));
+      // the chat it continues, if this page has it: else a chat of its own
+      const before = msg.in_chat ? s.tasks.findLast((t) => t.result?.task_id === msg.task_id) : undefined;
+      const t = newTask(s.tasks.length, msg.text, now, before?.chat);
+      t.aside = before ? before.aside : msg.kind;
+      const tasks = [...s.tasks, t];
+      // a resume was the owner's click: show it. A run never changes what is open at its start.
+      return msg.kind === "resumed" ? { ...s, tasks, selected: t.chat, view: "work" } : { ...s, tasks };
+    }
     case "step":
       return patch(s, (t) => readLine(t, msg.line, now));
     case "approval": {
@@ -229,8 +253,7 @@ function receive(s: State, msg: ServerMessage, now: number): State {
       // A question has a time limit: bring it to the front, whatever page is open.
       return {
         ...patch(s, () => ({ ...t, items: [...t.items, { kind: "approval", key, at: now, approval, closed: null }] })),
-        selected: t.chat,
-        view: "work",
+        ...(t.aside === "scheduled" ? {} : { selected: t.chat, view: "work" as const }),
       };
     }
     case "approval_closed":
@@ -296,6 +319,8 @@ export function reduce(s: State, a: Action): State {
       return { ...s, view: "settings" };
     case "connections":
       return { ...s, view: "connections" };
+    case "schedules":
+      return { ...s, view: "schedules" };
     case "forgetServer":
       return { ...s, pendingServer: null };
     case "forgetSignin":

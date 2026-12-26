@@ -6,6 +6,7 @@ import { Conversation } from "./components/Conversation";
 import { Home } from "./components/Home";
 import { Icon } from "./components/Icon";
 import { Overview } from "./components/Overview";
+import { SchedulesPage, Waiting } from "./components/SchedulesPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
 import { activeTask, newestChat, phaseOf, turnsOf } from "./state";
@@ -27,7 +28,7 @@ function useMedia(query: string): boolean {
 }
 
 export function App({ token }: { token: string | null }) {
-  const { state, dispatch, start, stop, undo, answer, folders, connections } = useGhost(token);
+  const { state, dispatch, start, stop, undo, answer, folders, connections, saved } = useGhost(token);
   const [draft, setDraft] = useState("");
   // null: not chosen by the owner, so it follows the window's width
   const [sidebarChoice, setSidebar] = useState<boolean | null>(null);
@@ -68,6 +69,11 @@ export function App({ token }: { token: string | null }) {
     dispatch({ type: "connections" });
     leaveSidebar();
   };
+  const openSchedules = () => {
+    dispatch({ type: "schedules" });
+    leaveSidebar();
+  };
+  const idle = state.conn === "open" && !state.running;
   const select = (id: number | null) => {
     dispatch({ type: "select", id });
     leaveSidebar();
@@ -124,11 +130,11 @@ export function App({ token }: { token: string | null }) {
     />
   );
   const title =
-    state.view === "settings" ? "Settings" : state.view === "connections" ? "Connections" : (task?.text ?? "New task");
+    { settings: "Settings", connections: "Connections", schedules: "Schedules", work: task?.text ?? "New task" }[state.view];
 
   return (
     <div className={`app${sidebar ? " with-sidebar" : ""}${activity ? " with-activity" : ""}`}>
-      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} onConnections={openConnections} />
+      <Sidebar state={state} open={sidebar} dark={dark} onDark={setDark} onSelect={select} onSettings={openSettings} onConnections={openConnections} onSchedules={openSchedules} />
       <div className="main panel">
         <header className="topbar">
           <button
@@ -196,12 +202,21 @@ export function App({ token }: { token: string | null }) {
               pendingSignin={state.pendingSignin}
               onSigninCancel={() => dispatch({ type: "forgetSignin" })}
             />
+          ) : state.view === "schedules" ? (
+            <SchedulesPage
+              schedules={state.schedules}
+              problem={state.scheduleProblem}
+              live={state.conn === "open"}
+              running={state.running}
+              actions={saved}
+            />
           ) : task ? (
             <Conversation
               key={task.chat}
               turns={turns}
               onAnswer={answer}
-              onUndo={state.conn === "open" && !state.running ? (id, t) => undo(id, `Undo: ${t.text}`, t.chat) : null}
+              onUndo={idle ? (id, t) => undo(id, `Undo: ${t.text}`, t.chat) : null}
+              resumable={{ ids: state.waiting.map((w) => w.id), onResume: idle ? saved.resume : null }}
             />
           ) : (
             <Home
@@ -211,6 +226,13 @@ export function App({ token }: { token: string | null }) {
                 setDraft(text);
                 document.getElementById("task")?.focus();
               }}
+              waiting={
+                <Waiting
+                  tasks={state.waiting}
+                  onResume={idle ? saved.resume : null}
+                  onDelete={state.conn === "open" ? saved.forget : null}
+                />
+              }
             >
               {composer}
             </Home>

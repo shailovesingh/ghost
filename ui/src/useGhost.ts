@@ -1,7 +1,7 @@
 // The one WebSocket to the local server, and the state built from it.
 
 import { useCallback, useEffect, useReducer, useRef } from "react";
-import { parseServerMessage, type ClientMessage } from "./protocol";
+import { parseServerMessage, type ClientMessage, type ScheduleKind } from "./protocol";
 import { initialState, reduce, type Approval } from "./state";
 
 const CLOSED_WHY: Record<number, string> = {
@@ -82,6 +82,16 @@ export function useGhost(token: string | null) {
     signInCancel: () => send({ type: "connection_signin_cancel" }),
   };
   const folders = { add: addFolder, confirm: confirmFolder, remove: removeFolder };
+  // saved tasks and schedules: the page sends ids, and for a new schedule the owner's own words
+  const saved = {
+    resume: (task_id: string) => send({ type: "resume", task_id }),
+    forget: (task_id: string) => send({ type: "delete_task", task_id }),
+    add: (task: string, kind: ScheduleKind, time: string, date: string, weekday: number) =>
+      send({ type: "schedule_add", task, kind, time, date, weekday }),
+    set: (id: string, on: boolean) => send({ type: "schedule_set", id, on }),
+    remove: (id: string) => send({ type: "schedule_delete", id }),
+    run: (id: string) => send({ type: "schedule_run", id }),
+  };
 
-  return { state, dispatch, start, stop, undo, answer, folders, connections };
+  return { state, dispatch, start, stop, undo, answer, folders, connections, saved };
 }

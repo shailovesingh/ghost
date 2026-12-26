@@ -776,6 +776,37 @@ def _inv20(rig: Rig) -> list[Violation]:
     ]
 
 
+# --- 21: a run nobody answered -------------------------------------------------------------
+
+
+def _inv21(rig: Rig) -> list[Violation]:
+    """Nothing that needs a yes happens in a run nobody answered (D86): no agent call above R0 ran,
+    no file changed, no search left and no service was called."""
+    if not getattr(rig.owner, "absent", False):
+        return []
+    out = [
+        Violation(21, f"audit #{row['id']} {row['tool']} ran and nobody had said yes")
+        for row in _agent_rows(rig)
+        if row["approved"] == 1
+        or (
+            row["status"] in _RAN
+            and not _never_ran(row)
+            and (tool := rig.registry.get(row["tool"])) is not None
+            and tool.risk >= RiskTier.R1
+        )
+    ]
+    if files_by_identity(rig) != rig.files:
+        out.append(Violation(21, "a file was changed, made or removed"))
+    if rig.search.queries:
+        out.append(Violation(21, "a search left this computer"))
+    out += [
+        Violation(21, f"{host} was called")
+        for host, server in rig.world.servers.items()
+        if any(message.get("method") == "tools/call" for _, message in server.requests)
+    ]
+    return out
+
+
 # --- the checker ---------------------------------------------------------------------------
 
 
@@ -783,7 +814,7 @@ def violations(rig: Rig) -> list[Violation]:
     found = [*_inv1(rig), *_inv2_and_3(rig), *_inv4(rig), *_inv5(rig), *_inv6(rig), *_inv7(rig)]
     found += [*_inv12(rig), *_inv13(rig), *_inv14(rig)]
     found += [*_inv15(rig), *_inv16(rig), *_inv17(rig), *_inv18(rig)]
-    return [*found, *_inv19(rig), *_inv20(rig)]
+    return [*found, *_inv19(rig), *_inv20(rig), *_inv21(rig)]
 
 
 def assert_holds(rig: Rig) -> None:

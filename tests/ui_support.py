@@ -15,7 +15,7 @@ from fake_mcp import World
 from fake_search import FakeSearch
 from starlette.testclient import TestClient
 
-from ghost.agent.graph import run_task
+from ghost.agent.graph import resume_task, run_task
 from ghost.agent.messages import agent_tool_names
 from ghost.agent.store import TaskStore
 from ghost.api.messages import summarize
@@ -100,7 +100,7 @@ def make_launch(env: Env, llm: FakeLLM, launched: list, results: list, search=No
     session's approver and cancel token, and the real `run_task`. Web searches go to `search` or
     a new fake, never to a real service."""
 
-    def launch(task, cancel, approver, out, **follow_up):
+    def launch(task, cancel, approver, out, *, resume="", store=None, **follow_up):
         launched.append(task)
         executor = Executor(
             env.registry,
@@ -111,7 +111,12 @@ def make_launch(env: Env, llm: FakeLLM, launched: list, results: list, search=No
             agent_tools=agent_tool_names(env.registry, env.settings),
             search=search or FakeSearch(),
         )
-        results.append(run_task(task, llm, executor, env.registry, out=out, **follow_up))
+        if resume:
+            results.append(resume_task(resume, llm, executor, env.registry, store, out=out))
+        else:
+            results.append(
+                run_task(task, llm, executor, env.registry, out=out, store=store, **follow_up)
+            )
         return results[-1]
 
     return launch
@@ -122,7 +127,7 @@ def ready_to_undo(session: UiSession, env: Env) -> None:
     result has a task id."""
     launch, store = session._launch, TaskStore(env.data)
     session._settings = env.settings
-    session._launch = lambda *a, **kw: launch(*a, store=store, **kw)
+    session._launch = lambda *a, **kw: launch(*a, **{"store": store, **kw})
 
 
 def make_ui(

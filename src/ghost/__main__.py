@@ -524,6 +524,18 @@ def _do(settings: Settings, secrets: list[str], task: str) -> int:
     return result.exit_code
 
 
+def _resume_task(spawn, task_id, llm, executor, registry, settings, store, **kw):  # type: ignore[no-untyped-def]
+    """`ghost resume` and the page's Resume button: one function. Raises `CannotResume`."""
+    common = {"llm_url": str(settings.llm_base_url), "llm_model": llm.model, **kw}
+    if spawn is None:
+        from ghost.agent.graph import resume_task
+
+        return resume_task(task_id, llm, executor, registry, store, **common)
+    from ghost.agent.host import resume_task_boxed
+
+    return resume_task_boxed(spawn, task_id, llm, executor, registry, store, **common)
+
+
 def _resume(settings: Settings, secrets: list[str], task_id: str) -> int:
     setup = _agent(settings, secrets)
     if setup is None:
@@ -540,17 +552,9 @@ def _resume(settings: Settings, secrets: list[str], task_id: str) -> int:
     if store is None:
         return 2
     _forget_expired(store)
-    common = {"llm_url": str(settings.llm_base_url), "llm_model": llm.model}
     try:
         with _ctrl_c_cancels(cancel), _stop_key(cancel):
-            if spawn is None:
-                from ghost.agent.graph import resume_task
-
-                result = resume_task(task_id, llm, executor, registry, store, **common)
-            else:
-                from ghost.agent.host import resume_task_boxed
-
-                result = resume_task_boxed(spawn, task_id, llm, executor, registry, store, **common)
+            result = _resume_task(spawn, task_id, llm, executor, registry, settings, store)
     except CannotResume as e:
         print(f"Cannot resume: {e}", file=sys.stderr)
         return 2
@@ -584,6 +588,7 @@ def _ui(settings: Settings, secrets: list[str], open_browser: bool) -> int:
         *,
         earlier: str = "",
         private: bool = False,
+        resume: str = "",
     ):
         setup = _agent(settings, secrets, cancel=cancel, approver=approver)
         if setup is None:
@@ -592,6 +597,10 @@ def _ui(settings: Settings, secrets: list[str], open_browser: bool) -> int:
         _forget_expired(store)
         with _stop_key(cancel):  # Ctrl+Alt+End stops it from any program
             try:
+                if resume:
+                    return _resume_task(
+                        spawn, resume, llm, executor, registry, settings, store, out=out
+                    )
                 return _run_task(
                     spawn, task, llm, executor, registry, settings, store,
                     out=out, earlier=earlier, private=private,

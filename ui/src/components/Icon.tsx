@@ -6,6 +6,7 @@ const PATHS = {
   bookmark: "M6 3.5h8v13l-4-3-4 3v-13Z",
   check: "m4.5 10.5 3.5 3.5 7.5-8",
   chevron: "m7.5 5 5 5-5 5",
+  clock: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM10 6.5V10l2.5 1.5",
   computer: "M3 4.5h14v9H3zM7.5 16.5h5M10 13.5v3",
   copy: "M7 7h9.5v9.5H7zM13 7V3.5H3.5V13H7",
   cross: "m5.5 5.5 9 9M14.5 5.5l-9 9",

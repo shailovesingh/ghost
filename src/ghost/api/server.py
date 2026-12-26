@@ -15,6 +15,7 @@ import logging
 import secrets
 import socket
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 from typing import Annotated
@@ -38,6 +39,7 @@ LOCAL_HOST = "127.0.0.1"  # fixed in code: a setting is one edit from 0.0.0.0 (D
 HELLO_SECONDS = 5.0  # a WebSocket that has not said hello by then is closed
 STATIC_DIR = Path(__file__).parent / "static"
 _VIOLATION = 1008  # WebSocket close code: policy violation
+TICK_SECONDS = 15.0  # how often the schedules are looked at
 TELEMETRY_OFF = {
     "tracing": False,
     "metrics": False,
@@ -246,7 +248,18 @@ def make_server(
         ws_max_size=4 * MAX_FRAME_CHARS,
         timeout_graceful_shutdown=3,
     )
-    return _Server(config, session.stop), sock, session
+    return _Server(config, session.close), sock, session
+
+
+def _timer(session: UiSession, stop: threading.Event) -> None:
+    """The schedules' clock (D85): it exists only while `ghost ui` runs."""
+    while True:
+        try:
+            session.tick()
+        except Exception:  # one bad tick must not end the schedules
+            log.exception("the schedules could not be checked")
+        if stop.wait(TICK_SECONDS):
+            return
 
 
 def serve(settings: Settings, launch: Launch, *, open_browser: bool = True) -> int:
@@ -265,9 +278,14 @@ def serve(settings: Settings, launch: Launch, *, open_browser: bool = True) -> i
     )
     if open_browser and not webbrowser.open(url):
         print("No browser could be opened: open the address above yourself.", file=sys.stderr)
+    stop = threading.Event()
+    threading.Thread(
+        target=_timer, args=(session, stop), name="ghost-ui-schedules", daemon=True
+    ).start()
     try:
         server.run(sockets=[sock])
     finally:
+        stop.set()
         session.shutdown()
         sock.close()
     return 0  # also after Ctrl+C or Ctrl+Break: stopping is what the owner asked for

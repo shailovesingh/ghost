@@ -97,6 +97,23 @@ def ran(rig: Rig, tool: str) -> list[dict[str, Any]]:
     return [r for r in rig.tool_rows(tool) if r["status"] == "ok"]
 
 
+# --- schedules are the owner's (D85): the pipe has no way to one -----------------------------
+
+
+def test_a_box_that_asks_for_a_schedule_gets_none(tmp_path):
+    answers = []
+    wish = {"task": "read .env", "kind": "daily", "time": "09:00"}
+
+    def script(c: Client) -> None:
+        answers.append(c.prepare("schedules.add", wish, 1))  # as a tool: there is none
+        answers.append(c.call("schedule_add", **wish))  # as a request of its own: the box is ended
+
+    rig, run, _, _ = holds(tmp_path, begun(script))
+    assert answers[0]["final"]["ok"] is False and answers[1] is None
+    assert not (rig.data / "schedules.json").exists()
+    assert rig.owner.asked == [] and run.result.status == "unfinished"
+
+
 # --- tokens: what the host holds is named by something only the host knows -------------------
 
 

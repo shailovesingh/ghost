@@ -372,7 +372,7 @@ class Services:
                 f.write(_File(connections=connections).model_dump_json())
                 f.flush()
                 os.fsync(f.fileno())
-            _replace(temp, self.data_dir / FILE)
+            platform.replace_file(temp, self.data_dir / FILE)
         except OSError as e:
             audit.update(row, status="error", error=type(e).__name__)
             raise ServiceError(f"could not save the connections ({type(e).__name__})") from None
@@ -592,18 +592,6 @@ class Services:
                     connection.tools[i] = new
                     details = {"service": service, "tool": name}
                     self._change(audit, "ghost", "tool_changed", details, connections)
-
-
-def _replace(new: Path, path: Path) -> None:
-    """`os.replace`, patient for about 2 s: Windows refuses while another program has the file
-    open, and after a renewal a failed save costs the sign-in (A237)."""
-    for _ in range(40):
-        try:
-            os.replace(new, path)
-            return
-        except PermissionError:
-            time.sleep(0.05)
-    os.replace(new, path)
 
 
 def _keep_ticks(tools: list[SavedTool], before: Connection) -> tuple[list[SavedTool], list[str]]:

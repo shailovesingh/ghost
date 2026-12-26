@@ -6,6 +6,7 @@ does not go through `proxy.py` (the agent's browser is the thing that proxy guar
 
 import contextlib
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -15,11 +16,14 @@ from fake_mcp import TOKEN as SERVICE_TOKEN
 from fake_mcp import World
 from ui_support import TOKEN, make_launch, ready_to_undo
 
+from ghost import schedules
+from ghost.agent.store import TaskStore
 from ghost.api.server import make_server
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures("loopback")]
 
 pytest.importorskip("playwright")
+from playwright.sync_api import Error as PlaywrightError  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 
@@ -42,7 +46,12 @@ class Live:
             tmp_path, desktop_apps=(), settings_kw={"tavily_api_key": "made-up-search-key"}
         )
         self.llm, self.launched, self.results = llm, [], []
-        launch = make_launch(self.env, llm, self.launched, self.results)
+        real = make_launch(self.env, llm, self.launched, self.results)
+        store = TaskStore(self.env.data)  # as in `ghost ui`: tasks are saved
+
+        def launch(*a, **kw):
+            return real(*a, **{"store": store, **kw})
+
         self.world = World()  # made-up services: no real one is ever asked
         services = self.world.services(self.env.data)
         self.server, self.sock, self.session = make_server(
@@ -688,4 +697,102 @@ def test_after_an_undo_in_an_older_chat_no_reply_is_offered_there(chromium, live
     page.get_by_text("Took back 1 change(s).").wait_for()
     hint = page.locator(".dock > .hint")
     assert "only the newest chat" in hint.inner_text() and "Continues:" not in hint.inner_text()
+    page.close()
+
+
+def test_a_schedule_is_made_run_resumed_and_deleted_in_the_page(chromium, live, caplog):  # D85, D86
+    live.session._timeout = 1.0  # the first question is left unanswered
+    live.llm.script = [live.llm.script[0]]
+    page = chromium.new_page()
+    page.goto(live.url)
+    page.get_by_role("button", name="Schedules").click()
+    page.get_by_label("What should Ghost do?").first.fill("move a.txt <b>to</b> b.txt")
+    page.get_by_label("How often").select_option("weekly")
+    page.get_by_label("Day", exact=True).select_option("2")
+    page.get_by_label("Time").fill("09:30")
+    page.get_by_role("button", name="Add schedule").click()
+    page.get_by_text("Every Wednesday at 09:30").wait_for()
+    assert page.locator("b").count() == 0  # the request is text
+    page.get_by_role("button", name="Run now").click()
+    page.locator("section.approval").wait_for()  # it was a click: the question comes forward
+    page.get_by_role("button", name="Schedules").click()
+    page.locator("summary", has_text="waits for you").wait_for()
+    assert (live.env.root / "a.txt").exists()
+
+    # the list of tasks that wait, on the start screen
+    live.session._timeout = 120.0
+    live.llm.script = [move_script(live.env)[0], reply(finish("done", "moved", []))]
+    page.get_by_role("button", name="New task").click()
+    waiting = page.get_by_role("region", name="Waiting for you")
+    waiting.get_by_role("button", name="Resume").click()
+    try:
+        page.locator("section.approval").wait_for()  # asked again
+    except PlaywrightError:  # rare, cause unknown (A326): say more
+        pytest.fail(
+            f"no question after Resume. The page: {page.inner_text('body')}\nThe log: {caplog.text}"
+        )
+    page.get_by_role("button", name="Approve").click()
+    assert "Result: DONE" in full_report(page)
+    assert (live.env.root / "b.txt").exists()
+    page.get_by_role("button", name="New task").click()
+    assert waiting.count() == 0
+
+    # delete the schedule, asked once more
+    page.get_by_role("button", name="Schedules").click()
+    page.get_by_role("button", name="Delete").click()
+    page.get_by_role("button", name="Keep it").click()
+    page.get_by_role("button", name="Delete").click()
+    page.get_by_role("button", name="Yes, delete this schedule").click()
+    page.get_by_text("Every Wednesday at 09:30").wait_for(state="detached")
+    page.close()
+
+
+def test_a_refused_start_keeps_the_reply_and_a_timed_question_stays_back(  # A322, A325
+    chromium, live, monkeypatch
+):
+    page = chromium.new_page()
+    page.goto(live.url)
+    start_task(page)
+    page.get_by_role("button", name="Approve").click()
+    page.get_by_text("Full report", exact=True).wait_for()
+
+    # a timed run begins in the instant before the server reads the page's next start
+    session, handle = live.session, live.session.handle
+    now = datetime.now()
+    s = schedules.new("move b.txt to a.txt", "daily", f"{now:%H:%M}", "", 0, now)
+    schedules.save(live.env.data, [s.model_copy(update={"since": "2026-01-01 00:00:00"})])
+    src, dst = str(live.env.root / "b.txt"), str(live.env.root / "a.txt")
+    live.llm.script = [reply(call("fs__move", {"src": src, "dst": dst}))]
+
+    def raced(who, msg):
+        if type(msg).__name__ == "Start":
+            session.tick()
+        handle(who, msg)
+
+    monkeypatch.setattr(session, "handle", raced)
+    page.get_by_role("button", name="New task").click()
+    page.get_by_label("What should Ghost do?").fill("something else")
+    page.get_by_role("button", name="Start").click()
+    page.get_by_text("Not started: another task was already running").first.wait_for()
+    assert page.locator("section.approval").count() == 0  # the timed question stays back
+    page.get_by_role("navigation").get_by_text("move a.txt to b.txt").click()
+    page.get_by_placeholder("Reply to continue").wait_for()
+    session.stop()
+    page.close()
+
+
+def test_a_stopped_task_has_a_resume_button_and_can_be_deleted(chromium, live):
+    live.llm.script = [live.llm.script[0]]
+    page = chromium.new_page()
+    page.goto(live.url)
+    start_task(page)
+    page.get_by_role("button", name="Stop").click()
+    page.get_by_text("A question it had is asked again").wait_for()
+    assert page.get_by_role("button", name="Resume").is_enabled()
+    page.get_by_role("button", name="New task").click()
+    waiting = page.get_by_role("region", name="Waiting for you")
+    waiting.get_by_role("button", name="Delete").click()
+    waiting.get_by_role("button", name="Yes, delete this task").click()
+    waiting.wait_for(state="detached")
+    assert (live.env.root / "a.txt").exists()
     page.close()

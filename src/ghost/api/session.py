@@ -10,17 +10,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import secrets
 import sqlite3
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import IO
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from ghost import folders, undo
-from ghost.agent.ending import _for_history
+from ghost import folders, schedules, undo
+from ghost.agent.ending import SUMMARY_NOT_KEPT, _for_history, may_hold_content
+from ghost.agent.errors import CannotResume
 from ghost.agent.messages import EARLIER_CHARS, EARLIER_HEADER
 from ghost.agent.record import (
     TEXT_TOOLS,
@@ -30,6 +34,7 @@ from ghost.agent.record import (
     format_report,
     shown,
 )
+from ghost.agent.store import TaskStore, forget_tasks
 from ghost.api.approver import TIMEOUT, WebApprover
 from ghost.api.messages import (
     ActionLine,
@@ -42,29 +47,42 @@ from ghost.api.messages import (
     ConnectionPendingMsg,
     ConnectionRemove,
     ConnectionTick,
+    DeleteTask,
     FolderAdd,
     FolderConfirm,
     FolderPendingMsg,
     FolderRemove,
+    ListsMsg,
     Message,
     NoticeMsg,
     ResultMsg,
+    Resume,
+    RunInfo,
+    ScheduleAdd,
+    ScheduleDelete,
+    ScheduleInfo,
+    ScheduleMessage,
+    ScheduleRun,
+    ScheduleSet,
     SigninAsk,
     SigninCancel,
     SigninConfirm,
     SigninPendingMsg,
     Start,
+    StartedMsg,
     StatusMsg,
     StepMsg,
     Stop,
     Summary,
     Undo,
     UndoneMsg,
+    WaitingTask,
     summarize,
 )
 from ghost.config import Settings
 from ghost.executor import Executor
 from ghost.log import add_secret
+from ghost.platform import try_lock_file
 from ghost.security.approval import ApprovalRequest, printable, reminder
 from ghost.services.catalogue import CATALOGUE
 from ghost.services.client import token_shaped
@@ -77,10 +95,13 @@ log = logging.getLogger("ghost.ui")
 
 REPLACED = 4001  # WebSocket close code: another page took over
 MAX_TURNS = 5  # earlier tasks a reply is told about (D68)
+_NOT_HERE = "Another `ghost ui` is running: schedules run and are changed there."
+_WAITS = "Its last run still waits for you: resume or delete it first."
 
 # Runs one task to its end: (task text, its cancel token, the approver to use, where the step
 # lines go; for a reply also `earlier=` and `private=`) -> the result, or None if the task could
-# not even start (the reason is on the console). `ghost ui` builds the model and the executor in
+# not even start (the reason is on the console). With `resume=<task id>` it continues that saved
+# task instead, and may raise `CannotResume`. `ghost ui` builds the model and the executor in
 # here, like `ghost do` does.
 Launch = Callable[..., TaskResult | None]
 
@@ -185,6 +206,7 @@ class UiSession:
         approval_timeout: float = TIMEOUT,
         settings: Settings | None = None,  # with it, the status is current and folders change
         services: Services | None = None,  # tests: fake servers
+        clock: Callable[[], datetime] = datetime.now,  # local time, for the schedules
     ):
         self._summary, self._launch, self._timeout = summary, launch, approval_timeout
         self._settings = settings
@@ -206,6 +228,13 @@ class UiSession:
         self._turn_ids: list[str | None] = []  # the task of each of `_turns`
         self._private = False
         self._registry = default_registry()
+        self._store = TaskStore(settings.data_dir) if settings else None
+        self._clock = clock
+        self._leader: IO[bytes] | None = None  # the lock: this Ghost runs the schedules
+        self._started: StartedMsg | None = None  # of the running task, for a new page
+        self._of = ""  # the schedule whose run is running
+        self._lists_sent = ""
+        self.closing = False  # the server is ending: no run is started any more
 
     # -- the page ----------------------------------------------------------------------
 
@@ -241,11 +270,14 @@ class UiSession:
             if old is not None:
                 old.send(NoticeMsg(text="Another page took over this Ghost session."))
                 old.close(REPLACED)
+            if self._started is not None:  # before the status, which would guess
+                page.send(self._started)
             page.send(self.status())
             approver = self._approver
             pending = approver.current() if approver else None
             if pending is not None:  # a question that is still open belongs to the new page
                 self._send_approval(*pending)
+            self._lists(always=True)
 
     def detach(self, page: Page) -> None:
         if self.page is page:
@@ -274,6 +306,12 @@ class UiSession:
             self.stop()
         elif isinstance(msg, Undo):
             self._undo(msg.task_id)
+        elif isinstance(msg, Resume):
+            self._resume(msg.task_id)
+        elif isinstance(msg, DeleteTask):
+            self._delete_task(msg.task_id)
+        elif isinstance(msg, ScheduleMessage):
+            self._schedule(msg)
 
     # -- folders (D64): the owner's, never a tool's ----------------------------------------
 
@@ -491,10 +529,7 @@ class UiSession:
                 self.emit(NoticeMsg(text="Not started: a service is being connected. Try again."))
                 self.emit(self.status())
                 return
-            cancel = CancelToken()
-            self._pending = self._pending_signin = None
-            if self._signin:  # a task closes an open sign-in
-                self._signin[1].cancel()
+            self._close_dialogs()
             if not follow_up:  # a new chat: nothing earlier, no mark
                 self._turns, self._turn_ids, self._private = [], [], False
             status = self.status()
@@ -510,46 +545,436 @@ class UiSession:
             extra = {}
             if self._turns:
                 extra = {"earlier": earlier_record(self._turns), "private": self._private}
-            approver = WebApprover(
-                cancel, self._approval_open, self._approval_closed, timeout=self._timeout
-            )
-            self._running, self._cancel, self._approver = True, cancel, approver
-            self.emit(self.status())
-            self._thread = threading.Thread(
-                target=self._work,
-                args=(task, cancel, approver, extra),
-                name="ghost-ui-task",
-                daemon=True,
-            )
-            self._thread.start()
+            self._run(task, extra)
+
+    def _close_dialogs(self) -> None:
+        self._pending = self._pending_signin = None
+        if self._signin:  # a task closes an open sign-in
+            self._signin[1].cancel()
+
+    def _run(
+        self,
+        task: str,
+        extra: dict[str, object],
+        started: StartedMsg | None = None,
+        schedule: str = "",
+    ) -> None:
+        """Start one task on the worker thread (the lock is held, nothing else runs)."""
+        cancel = CancelToken()
+        approver = WebApprover(
+            cancel, self._approval_open, self._approval_closed, timeout=self._timeout
+        )
+        self._running, self._cancel, self._approver = True, cancel, approver
+        self._started, self._of = started, schedule
+        if started is not None:
+            self.emit(started)
+        self.emit(self.status())
+        self._thread = threading.Thread(
+            target=self._work,
+            args=(task, cancel, approver, extra, started, schedule),
+            name="ghost-ui-task",
+            daemon=True,
+        )
+        self._thread.start()
 
     def _work(
-        self, task: str, cancel: CancelToken, approver: WebApprover, extra: dict[str, object]
+        self,
+        task: str,
+        cancel: CancelToken,
+        approver: WebApprover,
+        extra: dict[str, object],
+        started: StartedMsg | None,
+        schedule: str,
     ) -> None:
         lines = _Lines(lambda line: self.emit(StepMsg(line=line)))
         result: TaskResult | None = None
+        problem = "The task could not run. The console says why."
         try:
             result = self._launch(task, cancel, approver, lines, **extra)
+        except CannotResume as e:
+            problem = printable(f"Cannot resume: {e}")
         except Exception:
             log.exception("ui task failed")
         finally:
-            lines.finish()
             # One step: the result is queued and the next `start` is allowed, so a page that
             # starts again at once cannot see its new steps before this result.
             with self._lock:
-                if result is not None:
-                    turn = turn_text(self._registry, task, result)
-                    self._turns = [*self._turns, turn][-MAX_TURNS:]
-                    self._turn_ids = [*self._turn_ids, result.task_id][-MAX_TURNS:]
-                    self._private = self._private or result.private
-                    msg = _result_message(result, self._private)
-                    if self._settings and result.task_id:
-                        msg.changed = undo.has_changes(self._settings.data_dir, result.task_id)
-                    self.emit(msg)
-                else:
-                    self.emit(NoticeMsg(text="The task could not run. The console says why."))
-                self._running, self._cancel, self._approver = False, None, None
+                try:
+                    lines.finish()
+                    if result is not None:
+                        private = result.private
+                        # a scheduled run, or a resume of a task of another chat, is a chat of
+                        # its own: it changes nothing the server holds about the open one
+                        if started is None:
+                            turn = turn_text(self._registry, task, result)
+                            self._turns = [*self._turns, turn][-MAX_TURNS:]
+                            self._turn_ids = [*self._turn_ids, result.task_id][-MAX_TURNS:]
+                        elif started.in_chat:
+                            i = self._turn_ids.index(started.task_id)
+                            self._turns[i] = turn_text(self._registry, task, result)
+                        if started is None or started.in_chat:
+                            self._private = private = self._private or result.private
+                        msg = _result_message(result, private)
+                        if self._settings and result.task_id:
+                            msg.changed = undo.has_changes(self._settings.data_dir, result.task_id)
+                        self.emit(msg)
+                    else:
+                        self.emit(NoticeMsg(text=problem))
+                    if schedule or (started is not None and started.task_id):
+                        self._keep_result(schedule, started.task_id if started else "", result)
+                finally:  # nothing above may leave the session "running" for good (A319)
+                    self._running, self._cancel, self._approver = False, None, None
+                    self._started, self._of = None, ""
+                    self._lists()
+                    self.emit(self.status())
+
+    # -- saved tasks and schedules: the owner's, never a tool's ----------------------------
+
+    def _busy(self) -> str:
+        if self._running:
+            return "A task is already running."
+        if self._connecting or self._signin:
+            return "Not started: a service is being connected. Try again."
+        return ""
+
+    def _resume(self, task_id: str) -> None:
+        with self._lock:
+            if busy := self._busy():
+                self.emit(NoticeMsg(text=busy))
                 self.emit(self.status())
+                return
+            try:  # only a task of Ghost's own list, and only by its id
+                row = self._store.get(task_id) if self._store else None
+            except sqlite3.Error:
+                log.warning("the list of saved tasks could not be read", exc_info=True)
+                row = None
+            if row is None:
+                self.emit(NoticeMsg(text="There is no saved task with that id."))
+                self._lists()
+                return
+            self._close_dialogs()
+            task = row.task or row.title
+            started = StartedMsg(
+                task_id=task_id,
+                text=printable(task),
+                kind="resumed",
+                in_chat=task_id in self._turn_ids,
+            )
+            self._run(task, {"resume": task_id}, started)
+
+    def _record(self, tool: str, args: dict[str, object]) -> bool:
+        """One audit row of the owner's own change or of a schedule's start, written first (like
+        `folders`). No task id and no call number: it is not a tool call of any task."""
+        assert self._settings is not None
+        try:
+            AuditLog(self._settings.data_dir / "ghost.db", self._settings.secret_values()).record(
+                caller="ui", tool=tool, args_json=json.dumps(args), status="ok"
+            )
+        except (sqlite3.Error, OSError):
+            log.warning("the audit log could not be written", exc_info=True)
+            self.emit(NoticeMsg(text="The audit log is unavailable, so nothing was done."))
+            return False
+        return True
+
+    def _delete_task(self, task_id: str) -> None:
+        with self._lock:
+            if self._store is None:
+                return
+            try:
+                if not self._record("tasks.delete", {"id": task_id}):
+                    return
+                if not forget_tasks(self._store, [task_id]):
+                    text = "Not deleted: the task is unknown, running now, or a file is in use."
+                    self.emit(NoticeMsg(text=text))
+                # A321 (as A175): a backup still there holds the old text, so say so
+                data = self._store.data_dir
+                if task_id in undo.tasks_with_backups(data) and not self._store.get(task_id):
+                    text = (
+                        "COULD NOT delete the kept old versions of files of this task. They "
+                        f"still hold the old text in {data / 'undo'}. Close what has them open, "
+                        f"then run: ghost forget {task_id}"
+                    )
+                    self.emit(NoticeMsg(text=printable(text)))
+            except (sqlite3.Error, OSError):
+                log.warning("a saved task could not be deleted", exc_info=True)
+                self.emit(NoticeMsg(text="The task could not be deleted."))
+            self._lists()
+
+    def _leads(self) -> bool:
+        """Only one `ghost ui` runs (and changes) the schedules: the one that holds the lock."""
+        if self._settings is None:
+            return False
+        if self._leader is None:
+            try:
+                self._leader = try_lock_file(self._settings.data_dir / "locks" / "schedules.lock")
+            except OSError:
+                log.warning("the schedules lock could not be taken", exc_info=True)
+        return self._leader is not None
+
+    def _outside(self, task: str) -> str:
+        """Why this request is not started (D70), or ""."""
+        assert self._settings is not None
+        roots = [str(root) for root, _ in folders.effective(self._settings)[0]]
+        if outside := folders.named_outside(task, roots):
+            return f"{printable(outside)} is not in one of your folders."
+        return ""
+
+    def _schedule(self, msg: ScheduleMessage) -> None:
+        with self._lock:
+            settings = self._settings
+            if not self._leads():
+                self.emit(NoticeMsg(text=_NOT_HERE))
+                return
+            assert settings is not None
+            try:
+                entries = schedules.load(settings.data_dir)
+                self._adopt(entries)
+                if isinstance(msg, ScheduleAdd):
+                    if len(entries) >= schedules.MAX_SCHEDULES:
+                        text = f"At most {schedules.MAX_SCHEDULES} schedules: delete one first."
+                        raise schedules.ScheduleError(text)
+                    if why := self._outside(msg.task):
+                        raise schedules.ScheduleError(f"Not saved: {why}")
+                    s = schedules.new(
+                        msg.task, msg.kind, msg.time, msg.date, msg.weekday, self._clock()
+                    )
+                    args = {"id": s.id, "when": schedules.words(s), "task": s.task}
+                    if not self._record("schedules.add", args):
+                        return
+                    schedules.save(settings.data_dir, [*entries, s])
+                else:
+                    s = next((e for e in entries if e.id == msg.id), None)
+                    if s is None:
+                        raise schedules.ScheduleError("There is no such schedule.")
+                    if isinstance(msg, ScheduleRun):
+                        if busy := self._busy():
+                            raise schedules.ScheduleError(busy)
+                        if self._still_waiting(s):
+                            raise schedules.ScheduleError(_WAITS)
+                        self._close_dialogs()
+                        self._start_schedule(entries, s, None)
+                    elif isinstance(msg, ScheduleDelete):
+                        if not self._record("schedules.delete", {"id": s.id}):
+                            return
+                        schedules.save(settings.data_dir, [e for e in entries if e is not s])
+                    elif isinstance(msg, ScheduleSet):
+                        if not self._record(
+                            "schedules.on" if msg.on else "schedules.off", {"id": s.id}
+                        ):
+                            return
+                        if msg.on and not s.on:  # nothing due while it was off is run or missed
+                            s.since, s.last = schedules.moment(self._clock()), ""
+                        s.on, s.note = msg.on, ""
+                        schedules.save(settings.data_dir, entries)
+            except schedules.ScheduleError as e:
+                self.emit(NoticeMsg(text=printable(str(e))))
+            self._lists()
+
+    def tick(self) -> None:
+        """Called a few times a minute by the server: start what is due, note what was missed."""
+        with self._lock:
+            if self.closing or self._settings is None:
+                return
+            if self._leads():
+                try:
+                    self._run_due()
+                except schedules.ScheduleError as e:
+                    self._unsaved(e)
+            self._lists()
+
+    def _run_due(self) -> None:
+        assert self._settings is not None
+        entries, warning = schedules.read(self._settings.data_dir)
+        if warning:
+            return  # the page shows it
+        self._adopt(entries)
+        now = self._clock()
+        pending = [(due, s) for s in entries if (due := schedules.due(s, now))]
+        for (at, missed), s in sorted(pending, key=lambda p: p[0][0]):
+            if missed or self._still_waiting(s):
+                kind = "missed" if missed else "skipped"
+                if not self._record(f"schedules.{kind}", {"id": s.id, "due": schedules.moment(at)}):
+                    return
+                s.last = at.date().isoformat()
+                s.note = (
+                    f"Missed the run of {schedules.moment(at)[:16]}: Ghost was closed, asleep or "
+                    "busy for over an hour."
+                    if missed
+                    else f"Skipped the run of {schedules.moment(at)[:16]}. {_WAITS}"
+                )
+                schedules.save(self._settings.data_dir, entries)
+            elif not self._busy():  # else it waits, for up to the hour
+                self._start_schedule(entries, s, at)
+
+    def _start_schedule(
+        self, entries: list[schedules.Schedule], s: schedules.Schedule, at: datetime | None
+    ) -> None:
+        """Start one run (`at` None: Run now). What must not happen twice is saved first."""
+        assert self._settings is not None
+        why = self._outside(s.task)
+        tool = "schedules.not_started" if why else "schedules.start"
+        if not self._record(tool, {"id": s.id, "task": s.task}):
+            return
+        if at is not None:
+            s.last = at.date().isoformat()
+        s.note = ""
+        status = "did not start" if why else "started"
+        s.run = schedules.Run(at=schedules.moment(self._clock()), status=status, report=why)
+        schedules.save(self._settings.data_dir, entries)  # if this fails, nothing is started
+        if not why:
+            kind = "scheduled" if at else "run_now"  # only Run now was a click (A325)
+            started = StartedMsg(task_id="", text=printable(s.task), kind=kind, in_chat=False)
+            self._run(s.task, {}, started, s.id)
+
+    def _adopt(self, entries: list[schedules.Schedule]) -> None:
+        """A316: a run Ghost was closed in the middle of never wrote its task's id down. It is
+        looked for once: the same words, saved no earlier than the run started. From then on only
+        the id counts. The run is "interrupted" either way."""
+        lost = [
+            s
+            for s in entries
+            if s.run and s.run.status == "started" and not s.run.task_id and s.id != self._of
+        ]
+        if not lost or self._store is None:
+            return
+        try:
+            old = set(self._store.expired())
+            rows = sorted(self._store.all(), key=lambda r: r.created)
+            taken = {s.run.task_id for s in entries if s.run}
+            for s in lost:
+                assert s.run is not None
+                # the list's times are UTC, the schedule's are local
+                since = datetime.fromisoformat(s.run.at).astimezone(UTC)
+                start = since.isoformat(timespec="seconds")
+                s.run.task_id = next(
+                    (
+                        r.task_id
+                        for r in rows
+                        if r.task == s.task
+                        and r.created >= start
+                        and r.task_id not in old | taken
+                        and not (r.state == "running" and self._store.is_running(r.task_id))
+                    ),
+                    "",
+                )
+                taken.add(s.run.task_id)
+                s.run.status = "interrupted"
+        except (sqlite3.Error, OSError):  # A327: also a lock file another program holds
+            log.warning("the list of saved tasks could not be read", exc_info=True)
+            return
+        assert self._settings is not None
+        schedules.save(self._settings.data_dir, entries)
+
+    def _still_waiting(self, s: schedules.Schedule) -> bool:
+        """Is the last run of `s` still saved, to be resumed?"""
+        run = s.run
+        if run is None or self._store is None:
+            return False
+        if not run.task_id:  # still "started": it could not be looked for, so do not pile up
+            return run.status == "started" and s.id != self._of
+        try:
+            old = set(self._store.expired())
+            return run.task_id not in old and self._store.get(run.task_id) is not None
+        except sqlite3.Error:
+            log.warning("the list of saved tasks could not be read", exc_info=True)
+            return True  # not knowing, do not pile up
+
+    def _unsaved(self, problem: schedules.ScheduleError) -> None:
+        log.warning("%s", problem)
+        self.emit(NoticeMsg(text=printable(str(problem))))
+
+    def _keep_result(self, schedule: str, resumed: str, result: TaskResult | None) -> None:
+        """Keep how a scheduled run (or the resume of one) ended with its schedule."""
+        if self._settings is None or not self._leads():
+            return
+        if result is None and not schedule:
+            return  # a resume that did not happen changes nothing
+        try:
+            entries = schedules.load(self._settings.data_dir)
+            for s in entries:
+                if s.run is None or not (s.id == schedule or s.run.task_id == resumed != ""):
+                    continue
+                if result is None:
+                    s.run.status = "did not start"
+                    s.run.report = "The console says why."
+                else:  # what is kept on disk follows the history's rules (A317)
+                    update: dict[str, object] = {
+                        "actions": [_for_history(self._registry, a) for a in result.actions]
+                    }
+                    if result.private or may_hold_content(self._registry, result.actions):
+                        update["summary"] = SUMMARY_NOT_KEPT
+                    report = format_report(result.model_copy(update=update))
+                    s.run.status = result.status
+                    s.run.report = report.strip()[: schedules.REPORT_CHARS]
+                    s.run.task_id = (result.task_id or "") if result.resumable else ""
+                schedules.save(self._settings.data_dir, entries)
+                return
+        except schedules.ScheduleError as e:
+            self._unsaved(e)  # A318: the owner must know the result was not kept
+
+    def _waiting_tasks(self) -> list[WaitingTask]:
+        store = self._store
+        if store is None:
+            return []
+        old = set(store.expired())
+        # `is_running` takes the lock for an instant: a `ghost resume` right then is told "busy"
+        return [
+            WaitingTask(
+                id=r.task_id,
+                task=shown(r.task or r.title, 300),
+                updated=r.updated,
+                reason=printable(
+                    "stopped without a message" if r.state == "running" else r.reason or "stopped"
+                ),
+            )
+            for r in store.all()
+            if r.task_id not in old and not (r.state == "running" and store.is_running(r.task_id))
+        ]
+
+    def _lists(self, *, always: bool = False) -> None:
+        """Send what waits and what is scheduled, if it changed (or `always`, to a new page)."""
+        settings = self._settings
+        if settings is None or self.page is None:
+            return
+        try:
+            waiting = self._waiting_tasks()
+        except (sqlite3.Error, OSError):
+            log.warning("the list of saved tasks could not be read", exc_info=True)
+            waiting = []
+        entries, warning = schedules.read(settings.data_dir)
+        if not warning and self._leads():
+            try:
+                self._adopt(entries)
+            except schedules.ScheduleError as e:
+                self._unsaved(e)
+        now = self._clock()
+        ids = {w.id for w in waiting}
+        infos = []
+        for s in entries:
+            at = schedules.next_run(s, now)
+            run = s.run and RunInfo(
+                at=s.run.at,
+                status=printable(s.run.status),
+                report="\n".join(printable(line) for line in s.run.report.split("\n")),
+                waiting=s.run.task_id in ids,
+            )
+            infos.append(
+                ScheduleInfo(
+                    id=s.id,
+                    task=printable(s.task),
+                    when=schedules.words(s),
+                    on=s.on,
+                    next=schedules.moment(at)[:16] if at else "",
+                    note=printable(s.note),
+                    run=run,
+                )
+            )
+        problem = warning or ("" if self._leads() else _NOT_HERE)
+        msg = ListsMsg(waiting=waiting, schedules=infos, problem=printable(problem))
+        dumped = msg.model_dump_json()
+        if always or dumped != self._lists_sent:
+            self._lists_sent = dumped
+            self.emit(msg)
 
     # -- undo (D82): the owner's, never a tool's -------------------------------------------
 
@@ -624,12 +1049,22 @@ class UiSession:
 
     def shutdown(self, wait: float = 20.0) -> None:
         """The server is ending (Ctrl+C): stop the task and give it time to clean up."""
+        self.closing = True
         if signing := self._signin:
             signing[1].cancel()
         self.stop()
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(wait)
+        with self._lock:
+            if self._leader is not None:
+                self._leader.close()
+                self._leader = None
+
+    def close(self) -> None:
+        """Ctrl+C: from a signal handler, so no lock is taken here."""
+        self.closing = True
+        self.stop()
 
     # -- approvals ---------------------------------------------------------------------
 
