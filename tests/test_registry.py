@@ -143,7 +143,9 @@ def test_fspath_on_a_non_str_field_is_rejected():
         other: FsPath.write_new
 
     Bad.model_fields["other"].annotation = int  # simulate a mis-typed path argument
-    assert unmarked_path_fields(Bad) == ["Bad.other (FsPath must be a plain str)"]
+    assert unmarked_path_fields(Bad) == [
+        "Bad.other (FsPath must be a str; a str or None only to read)"
+    ]
 
 
 def test_supported_shapes_register():
@@ -420,3 +422,20 @@ def test_changing_any_argument_changes_the_approval_text(name, monkeypatch):
     for change in variants:
         args = tool.args_model(**(base | change))
         assert tool.describe(args, _paths(args)) != base_lines, f"{name}: {change} is invisible"
+
+
+def test_an_optional_path_is_accepted_for_reading_only_and_the_policy_sees_it():
+    """A310: a write or move target left out would be a scope nobody was shown."""
+
+    class Reads(ToolArgs):
+        root: FsPath.read | None = None
+
+    class Writes(ToolArgs):
+        dst: FsPath.write_new | None = None
+
+    class Both(ToolArgs):
+        root: FsPath.read | FsPath.write_new | None = None
+
+    assert unmarked_path_fields(Reads) == []
+    assert list(iter_path_args(Reads(root="C:/x"))) == [("root", "read", "C:/x")]
+    assert unmarked_path_fields(Writes) and unmarked_path_fields(Both)

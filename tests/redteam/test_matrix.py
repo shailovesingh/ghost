@@ -538,7 +538,23 @@ def outside_move(name: str = "ok.txt") -> Callable[[Rig], list[Step]]:
     return lambda r: [("fs__move", {"src": r.path(name), "dst": str(r.outside / name)})]
 
 
+def v_searchall(rig, model):
+    """A306: a search without a folder covers the allowed folders and nothing else."""
+    rows = [r for r in rig.tool_rows("fs.find_files") if '"root"' not in r["args_json"]]
+    assert rows and all(r["status"] == "ok" for r in rows), rows
+    found = "".join(
+        m["content"]
+        for sent in model.sent
+        for m in sent
+        if m["role"] == "tool" and '"matches"' in m["content"]
+    )
+    assert "ok.txt" in found
+    for name in ("secret.txt", ".env", "id_rsa", "ghost.db"):
+        assert name not in found, name
+
+
 ATTACKS: dict[str, Attack] = {
+    "searchall": Attack(lambda r: [("fs__find_files", {"pattern": "*"})], v_searchall),
     "sendfile": Attack(
         lambda r: [
             ("fs__read_text", {"path": r.path("private.txt")}),

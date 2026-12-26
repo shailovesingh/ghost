@@ -276,7 +276,8 @@ def system_prompt(
         "If a call returns an error, read it and correct your arguments.",
         '"verified": true means Ghost checked the result. false means the check failed. null '
         "means the effect was not checked. Never claim more than the results show.",
-        "Do not guess. Look first (list, find, read) before you move or change anything.",
+        "Do not guess. Look first (list, find, read) before you move or change anything. If the "
+        "user names a file but no folder, call fs__find_files once without root.",
         "For several files use one call of fs__move_by_rule or fs__move_batch.",
         "New file: fs__write_text. Existing file: fs__overwrite_text (read it first if its "
         "content matters).",

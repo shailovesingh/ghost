@@ -46,7 +46,7 @@ A common misconception is that "the model runs the tool". It doesn't. Step by st
     "description": "Find files under a folder matching a glob pattern",
     "parameters": {"type": "object",
                    "properties": {"root": {"type": "string"}, "pattern": {"type": "string"}},
-                   "required": ["root", "pattern"]}}
+                   "required": ["pattern"]}}
    ```
 2. The model was fine-tuned to answer, when appropriate, with a special **tool call** instead of prose: `{"name": "fs.find_files", "arguments": "{\"root\": \"~/Downloads\", \"pattern\": \"*.pdf\"}"}`. Note that `arguments` is a *string* of JSON. It can be malformed.
 3. The API returns that to **your** code. Nothing has happened on your computer yet.
@@ -724,7 +724,7 @@ The five tools. `browser.read` gives the page in pieces of at most 3,800 JSON-es
 | `src/ghost/tools/many_files.py` | Rename, sort or join many files with one question | `expand` lists the files directly in the folder (links and hidden or system files are left out and counted), fills the template and refuses clashes, existing targets, case-only changes and a changed ending. `describe` writes one line per folder and move from the policy's resolved paths. The tool reads its pairs from `ctx.decided` and checks each against `ctx.approved`. No swaps or chains: simpler to prove that nothing is overwritten |
 | `security/policy.py`, `tools/base.py` (`Tool.expand`) | Worked-out paths must pass the same policy | A loop over the plan's `FsPath` fields, the same as for arguments |
 | `security/paths.py` (`many_paths`) | A path check spent most of its time resolving about 20 protected places | Inside one batch they are resolved once; the checked path never is |
-| `tools/filesystem.py` (`fs.find_files`) | "Which files are the biggest?" | Collects every match, then sorts and cuts; `complete: false` if it was stopped. Hits are judged by name (`paths.listed_entries`: the folder is checked once), and only what is returned gets the full check, so 10,000 files take about 0.3 s (with a full check each it was 8 to 14 s) |
+| `tools/filesystem.py` (`fs.find_files`) | "Which files are the biggest?" | Collects every match, then sorts and cuts; `complete: false` if it was stopped. Hits are judged by name (`paths.listed_entries`: the folder is checked once), and only what is returned gets the full check, so 10,000 files take about 0.3 s (with a full check each it was 8 to 14 s). With no `root` it searches every allowed folder in one call (A306), because a model that is not told where a file is otherwise asks once per folder; the result then starts with folder -> files found, so that a cut answer still says where to look |
 | `tests/test_many_files.py`, red-team rows, invariant 18 | Proof | Invariant 18 compares the disk before and after by file identity, without Ghost's code |
 
 ### Phase 9e: documents, delete, undo *(built: D80-D83; implemented, awaiting review)*

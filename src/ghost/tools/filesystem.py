@@ -121,19 +121,58 @@ def _list_dir(args: ListDirArgs, ctx: ToolContext) -> dict[str, Any]:
 
 
 class FindFilesArgs(ToolArgs):
-    root: FsPath.read
+    # left out: every allowed folder (A306). The schema says only "a string", which is shorter
+    root: Annotated[FsPath.read | None, WithJsonSchema({"type": "string"})] = None
     pattern: str = Field(min_length=1)
     recursive: bool = True
     sort: Literal["name", "size", "modified"] = "name"  # size, modified: biggest, newest first
     limit: int = Field(200, ge=1, le=1000)
 
 
+def _allowed_folders(ctx: ToolContext) -> tuple[list[Path], list[str]]:
+    """(the folders a search without a root walks, those that cannot be searched) (A306)."""
+    if not ctx.roots:
+        raise ToolError("no folder is allowed yet: the owner adds one with `ghost folders add`")
+    usable: list[Path] = []
+    skipped: list[str] = []
+    for folder in ctx.roots:
+        try:
+            real = ctx.resolve(str(folder), must_exist=True)  # the check a given root passes
+        except (PathDenied, OSError):
+            real = None
+        if real and os.path.normcase(real) == os.path.normcase(folder) and real.is_dir():
+            if os.path.normcase(real) in map(os.path.normcase, usable):
+                continue  # listed twice (A308)
+            usable.append(real)
+        else:  # gone, protected, or now a link to somewhere else
+            skipped.append(str(folder))
+    return usable, skipped
+
+
+def _files_per_folder(folders: list[str], matches: list[dict[str, Any]]) -> dict[str, int]:
+    """How many files each folder holds. A hit belongs to the folder it was walked under: the
+    deepest one above it (a folder inside another is walked as itself)."""
+    found = dict.fromkeys(folders, 0)
+    above = {os.path.join(os.path.normcase(f), ""): f for f in folders}
+    for match in matches:
+        if match["type"] == "file":
+            path = os.path.normcase(match["path"])
+            found[above[max((a for a in above if path.startswith(a)), key=len)]] += 1
+    return found
+
+
 def _find_files(args: FindFilesArgs, ctx: ToolContext) -> dict[str, Any]:
     if "/" in args.pattern or "\\" in args.pattern:
         raise ToolError("pattern matches names only; it must not contain path separators")
-    root = ctx.resolve(args.root, loc="root", must_exist=True)
-    if not root.is_dir():
-        raise ToolError(f"not a directory: {root}")
+    if args.root is None:
+        roots, skipped = _allowed_folders(ctx)
+    else:
+        root = ctx.resolve(args.root, loc="root", must_exist=True)
+        if not root.is_dir():
+            raise ToolError(f"not a directory: {root}")
+        roots, skipped = [root], []
+    # an allowed folder inside another is walked once, as itself
+    own = {os.path.normcase(r) for r in roots}
 
     matches: list[dict[str, Any]] = []
     stats = {"unreadable_dirs": 0, "skipped_by_policy": 0}
@@ -159,8 +198,13 @@ def _find_files(args: FindFilesArgs, ctx: ToolContext) -> dict[str, Any]:
         for i in reversed(refused):
             del matches[i]
             stats["skipped_by_policy"] += 1
+        searched = [str(r) for r in roots if str(r) not in skipped]
+        # first, so that it survives the cut of a long result (A307): which folder has hits
         return {
-            "root": str(root),
+            "root": str(roots[0])
+            if args.root is not None
+            else _files_per_folder(searched, matches),
+            **({"skipped_folders": skipped} if skipped else {}),
             "matches": shown,
             "truncated": not complete or len(matches) > args.limit,
             "files_found": sum(m["type"] == "file" for m in matches),
@@ -169,42 +213,50 @@ def _find_files(args: FindFilesArgs, ctx: ToolContext) -> dict[str, Any]:
             **stats,
         }
 
-    def unreadable(_: OSError) -> None:
+    def unreadable(e: OSError) -> None:
         stats["unreadable_dirs"] += 1
+        if args.root is None and os.path.normcase(e.filename or "") in own:
+            skipped.append(str(e.filename))  # a whole allowed folder: name it
 
     try:
         with many_paths():
-            for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
-                # Never enter (or report) symlinks and junctions: they can lead out of scope.
-                dirnames[:] = sorted(d for d in dirnames if not _is_link(os.path.join(dirpath, d)))
-                names = [*dirnames, *sorted(filenames)]  # not every disk lists by name
-                if not args.recursive:
-                    dirnames.clear()  # stop os.walk from descending
-                allowed = None  # checked only for a folder with a match (A273)
-                for name in names:
-                    ctx.check()
-                    if not fnmatch.fnmatch(name, args.pattern):
-                        continue
-                    full = os.path.join(dirpath, name)
-                    try:
-                        st = os.lstat(full)
-                        if is_link_like(st):
-                            continue
-                    except OSError:
-                        stats["unreadable_dirs"] += 1
-                        continue
-                    allowed = allowed or listed_entries(dirpath, ctx.roots, ctx.denied)
-                    if not allowed(name):  # scope, protected places and names (A266)
-                        stats["skipped_by_policy"] += 1
-                        continue
-                    matches.append(
-                        {
-                            "path": full,
-                            "type": _kind(st),
-                            "size": st.st_size if stat.S_ISREG(st.st_mode) else None,
-                            "modified": _iso(st.st_mtime),
-                        }
+            for top in roots:
+                for dirpath, dirnames, filenames in os.walk(top, onerror=unreadable):
+                    # Never enter (or report) symlinks and junctions: they can lead out of scope.
+                    dirnames[:] = sorted(
+                        d for d in dirnames if not _is_link(os.path.join(dirpath, d))
                     )
+                    names = [*dirnames, *sorted(filenames)]  # not every disk lists by name
+                    if not args.recursive:
+                        dirnames.clear()  # stop os.walk from descending
+                    dirnames[:] = [
+                        d for d in dirnames if os.path.normcase(os.path.join(dirpath, d)) not in own
+                    ]
+                    allowed = None  # checked only for a folder with a match (A273)
+                    for name in names:
+                        ctx.check()
+                        if not fnmatch.fnmatch(name, args.pattern):
+                            continue
+                        full = os.path.join(dirpath, name)
+                        try:
+                            st = os.lstat(full)
+                            if is_link_like(st):
+                                continue
+                        except OSError:
+                            stats["unreadable_dirs"] += 1
+                            continue
+                        allowed = allowed or listed_entries(dirpath, ctx.roots, ctx.denied)
+                        if not allowed(name):  # scope, protected places and names (A266)
+                            stats["skipped_by_policy"] += 1
+                            continue
+                        matches.append(
+                            {
+                                "path": full,
+                                "type": _kind(st),
+                                "size": st.st_size if stat.S_ISREG(st.st_mode) else None,
+                                "modified": _iso(st.st_mtime),
+                            }
+                        )
     except Interrupted as e:
         raise Interrupted(e.reason, result(False)) from None
     return result(True)
@@ -933,8 +985,9 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             "fs.find_files",
-            "Find files and folders by name pattern (fnmatch, e.g. '*.pdf') under a directory. "
-            "Sort by size or modified: biggest or newest first.",
+            "Find files and folders by name (fnmatch, '*.pdf'). No root searches all allowed "
+            "folders; give one if named or to narrow a cut result. Sort size or modified: "
+            "biggest or newest first.",
             FindFilesArgs,
             RiskTier.R0,
             _find_files,

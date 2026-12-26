@@ -284,3 +284,10 @@ def test_small_bounds_are_left_out_of_the_request_and_still_enforced():
     assert '"maxLength": 2000' in done  # a long text's limit stays: the model writes to it
     with pytest.raises(ValidationError):
         many_files.MoveByRuleArgs(folder="C:/x", pattern="*", to="a" * 201)
+
+
+def test_the_prompt_says_to_search_once_when_no_folder_is_named():
+    assert (
+        "move or change anything. If the user names a file but no folder, call fs__find_files "
+        "once without root." in system_prompt([Path("C:/x")], [])
+    )

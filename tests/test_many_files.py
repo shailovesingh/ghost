@@ -5,16 +5,20 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from conftest import FakeApprover
 
+from ghost.agent.messages import observation_content
+from ghost.executor import Executor
 from ghost.security.approval import reminder, wait_seconds
 from ghost.security.paths import PathDenied, listed_entries, many_paths, resolve_in_roots
 from ghost.tools import filesystem as fs_mod
 from ghost.tools import many_files
+from ghost.tools.base import Interrupted, ToolError
 
 MARCH = datetime(2026, 3, 5, 12, 0).timestamp()
 APRIL = datetime(2026, 4, 9, 12, 0).timestamp()
@@ -823,3 +827,160 @@ def test_a273_a_folder_without_a_match_is_never_checked(env, box, monkeypatch):
     monkeypatch.setattr(fs_mod, "listed_entries", counting)
     assert find(env, box)["files_found"] == 2
     assert checked == ["hit"]  # once, though two names match
+
+
+# --- find_files without a folder (A306) -----------------------------------------------------
+
+
+def allow(env, *folders):
+    """The executor reads the folders when it is built: give it these as well."""
+    env.settings.allowed_roots.extend(folders)
+    env.executor = Executor(env.registry, env.settings, env.audit, env.approver, cancel=env.cancel)
+
+
+def everywhere(env, **kw):
+    return env.run("fs.find_files", {"pattern": "*.txt", **kw})
+
+
+@pytest.fixture
+def two(env):
+    """A second allowed folder, `outside` becoming it; returns (first, second)."""
+    allow(env, env.outside)
+    make(env.root, "b.txt", "22")
+    make(env.outside, "a.txt", "333")
+    make(env.outside, "c.txt", "1")
+    return env.root, env.outside
+
+
+def test_without_a_root_every_allowed_folder_is_searched(env, two):
+    first, second = two
+    obs = everywhere(env)
+    assert obs.ok, obs.error
+    assert [m["path"] for m in obs.data["matches"]] == [
+        str(first / "b.txt"),  # folder by folder, in the order of the folders
+        str(second / "a.txt"),
+        str(second / "c.txt"),
+    ]
+    assert obs.data["root"] == {str(first): 1, str(second): 2}
+    assert (obs.data["files_found"], obs.data["total_size"], obs.data["complete"]) == (3, 6, True)
+    assert "skipped_folders" not in obs.data
+
+
+def test_limit_and_sort_cover_all_folders_together(env, two):
+    obs = everywhere(env, sort="size", limit=2)
+    assert [Path(m["path"]).name for m in obs.data["matches"]] == ["a.txt", "b.txt"]
+    assert obs.data["truncated"] and obs.data["files_found"] == 3
+
+
+@pytest.mark.parametrize("recursive", [True, False])
+def test_folders_inside_one_another_are_searched_once(env, two, recursive):
+    inner = env.root / "inner"
+    inner.mkdir()
+    make(inner, "i.txt")
+    allow(env, inner)
+    obs = everywhere(env, recursive=recursive)
+    names = [Path(m["path"]).name for m in obs.data["matches"]]
+    assert sorted(names) == ["a.txt", "b.txt", "c.txt", "i.txt"]
+    # the inner folder is still found by its name in the outer one
+    assert [m["path"] for m in everywhere(env, pattern="inner").data["matches"]] == [str(inner)]
+
+
+def test_a_folder_that_is_gone_is_named_and_the_others_are_searched(env, two, tmp_path):
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    allow(env, gone)
+    gone.rmdir()
+    obs = everywhere(env)
+    assert obs.ok and obs.data["files_found"] == 3, obs.error
+    assert obs.data["skipped_folders"] == [str(gone)] and str(gone) not in obs.data["root"]
+
+
+def test_a_folder_that_cannot_be_read_is_named(env, two, monkeypatch):
+    real = os.scandir
+
+    def locked(path="."):
+        if Path(path) == env.root:
+            raise PermissionError(13, "no", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", locked)
+    obs = everywhere(env)
+    assert obs.ok and obs.data["files_found"] == 2, obs.error
+    assert obs.data["skipped_folders"] == [str(env.root)] and obs.data["unreadable_dirs"] == 1
+
+
+def test_protected_places_stay_hidden_without_a_root(env, two):
+    (env.outside / ".ssh").mkdir()
+    make(env.outside / ".ssh", "id.txt")
+    make(env.outside, "key.pem")
+    allow(env, env.data.parent)  # holds Ghost's data folder
+    make(env.data, "secret.txt")
+    found = [Path(m["path"]).name for m in everywhere(env, pattern="*").data["matches"]]
+    assert not {"id.txt", "key.pem", "secret.txt", "ghost.db"} & set(found)
+
+
+def test_stop_ends_the_search_of_all_folders(env, two, monkeypatch):
+    match = fs_mod.fnmatch.fnmatch
+
+    def stop_at_the_second(name, pattern):
+        if name == "a.txt":
+            env.cancel.cancel()
+        return match(name, pattern)
+
+    monkeypatch.setattr(fs_mod.fnmatch, "fnmatch", stop_at_the_second)
+    ctx = replace(env.ctx(), roots=two)
+    with pytest.raises(Interrupted) as e:
+        fs_mod._find_files(fs_mod.FindFilesArgs(pattern="*.txt"), ctx)
+    assert e.value.data["complete"] is False and e.value.data["files_found"] == 2
+
+
+def test_a_given_root_outside_is_still_refused(env, two):
+    env.settings.allowed_roots.remove(env.outside)
+    allow(env)
+    assert env.run("fs.find_files", {"root": str(env.outside), "pattern": "*"}).status == "denied"
+    obs = everywhere(env)
+    assert [Path(m["path"]).name for m in obs.data["matches"]] == ["b.txt"]
+
+
+def test_without_any_folder_the_answer_says_what_to_do(env):
+    with pytest.raises(ToolError, match="ghost folders add"):
+        fs_mod._find_files(fs_mod.FindFilesArgs(pattern="*"), replace(env.ctx(), roots=()))
+
+
+def test_the_folder_of_every_hit_survives_the_cut_for_the_model(env, two):
+    """A307: the second folder's only hit is cut away, but the first field says it is there."""
+    first, second = two
+    for i in range(60):
+        make(first, f"report-{i:02d}.pdf")
+    make(second, "wanted.pdf")
+    obs = everywhere(env, pattern="*.pdf")
+    assert obs.data["root"] == {str(first): 60, str(second): 1}
+    text = observation_content("fs.find_files", obs)
+    assert json.loads(text)["truncated"] is True and "wanted.pdf" not in text
+    excerpt = json.loads(text)["untrusted_data_excerpt"]
+    assert excerpt.startswith('{"root":{') and json.dumps(str(second)) + ":1}" in excerpt
+
+
+def test_an_allowed_folder_listed_twice_is_searched_once(env, two):
+    allow(env, env.root)
+    obs = everywhere(env)
+    assert obs.data["files_found"] == 3 and len(obs.data["matches"]) == 3
+
+
+def test_a_hit_counts_for_the_folder_it_was_walked_under(env, two, monkeypatch):
+    inner = env.root / "inner.txt"  # an allowed folder, and a hit in the outer one
+    inner.mkdir()
+    make(inner, "i.txt")
+    make(env.root, "secret.txt")
+    allow(env, inner)
+    monkeypatch.setattr(fs_mod, "listed_entries", lambda *a: lambda name: True)
+    real = fs_mod.ToolContext.resolve
+
+    def refuse(self, raw, **kw):
+        if str(raw).endswith("secret.txt"):
+            raise PathDenied("made up")
+        return real(self, raw, **kw)
+
+    monkeypatch.setattr(fs_mod.ToolContext, "resolve", refuse)  # not counted once refused
+    obs = everywhere(env)
+    assert obs.data["root"] == {str(env.root): 1, str(env.outside): 2, str(inner): 1}

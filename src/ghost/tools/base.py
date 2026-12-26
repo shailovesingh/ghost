@@ -243,8 +243,8 @@ def unmarked_path_fields(model: type[BaseModel]) -> list[str]:
     """Registration guard, an allow-list: it returns a problem for every field that is not
     one of the shapes the policy can inspect, so unknown shapes fail closed.
 
-    Allowed: a field-level `FsPath` (on a `str`); a `WindowRef`/`ElementRef` (on a `str` or an
-    optional `str`); plain scalars, `Literal`, `Enum` and
+    Allowed: a field-level `FsPath` (on a `str`; `FsPath.read` also optional); a
+    `WindowRef`/`ElementRef` (on a `str` or an optional `str`); plain scalars, `Literal`, `Enum` and
     list/Optional of those; a `ToolArgs` subclass or `list[ToolArgs subclass]`, checked
     recursively. Everything else (tuple, dict, TypedDict, dataclass, NamedTuple, type aliases,
     `list[FsPath]`, ...) could hide a path from `iter_path_args`. Names that look like paths
@@ -256,9 +256,10 @@ def unmarked_path_fields(model: type[BaseModel]) -> list[str]:
     for name, info in model.model_fields.items():
         where = f"{model.__name__}.{name}"
         ann = info.annotation
-        if any(isinstance(m, PathArg) for m in info.metadata):
-            if ann is not str:
-                problems.append(f"{where} (FsPath must be a plain str)")
+        if (path := _marker_of(info, PathArg)) is not None:
+            # A path left out is a scope the tool checks itself: allowed for reading only (A310)
+            if not (ann is str or (path.mode == "read" and _is_str_or_optional_str(ann))):
+                problems.append(f"{where} (FsPath must be a str; a str or None only to read)")
         elif _marker_of(info, TargetArg) is not None:
             if not _is_str_or_optional_str(ann):
                 problems.append(f"{where} (WindowRef/ElementRef must be a str, or a str or None)")
